@@ -75,6 +75,22 @@ struct Sources {
     audio: Option<Rc<crate::services::audio::View>>,
     tray: Option<Rc<crate::services::tray::View>>,
     media: Option<Rc<crate::services::media::View>>,
+    windows: Option<Windows>,
+}
+
+/// What the rows of `Windows` and `Workspaces` were last made from, and Qt
+/// took: nothing here is shared, so a pass compares what it would make them
+/// from with this rather than an address (#216). Compared and not counted,
+/// since a row says things a client changes with a commit and the compositor
+/// with a focus, a move or an animation, and a count somebody forgot to move
+/// is a bar that shows a window's old title.
+/// `state::tests::real_client::reflow_on_close::hosted::a_pass_with_no_change_makes_no_window_rows`.
+#[derive(Debug, PartialEq)]
+struct Windows {
+    listed: Vec<windows::Listed>,
+    /// The monitor whose group's workspaces read `focused`.
+    active: Option<String>,
+    declared: Option<workspaces::Declared>,
 }
 
 /// Send what is made from `now` with `send`, unless Qt has already taken
@@ -102,7 +118,8 @@ impl crate::state::Solium {
         self.publish_ext_workspaces();
         // The windows a dock that is its own program sees, from the same list
         // the models below are built from (#50).
-        self.publish_toplevels();
+        let seen = self.seen_windows();
+        self.publish_toplevels_from(&seen);
         // The monitors a program that arranges them sees (#51).
         self.publish_output_heads();
         // The caret each decoration is told this frame:
@@ -299,38 +316,60 @@ impl crate::state::Solium {
             monitors,
             crate::qml::hosted::apply_rows,
         );
-        let windows = windows::rows(self);
-        let workspaces = workspaces::joined(self, &windows);
-        publish(
-            Model::Windows,
-            &mut self.published.windows,
-            windows,
-            crate::qml::hosted::apply_rows,
-        );
-        // The workspaces Lua declared, `Solium.status` and
-        // `Workspaces.arrangement`, each when it changed:
+        // The windows, and the workspaces Lua declared joined with them, made
+        // into rows again only when something a row says has changed
+        // (`Windows`).
+        let listed = windows::listed(self, &seen);
+        let active = self.active_output().map(|output| output.name());
+        let unchanged = self.published.sources.windows.as_ref().is_some_and(|last| {
+            last.listed == listed && last.active == active && last.declared == self.workspaces
+        });
+        if !unchanged {
+            let windows = windows::made(&listed);
+            let workspaces = workspaces::joined(self, &windows);
+            let windows = publish(
+                Model::Windows,
+                &mut self.published.windows,
+                windows,
+                crate::qml::hosted::apply_rows,
+            );
+            let workspaces = publish(
+                Model::Workspaces,
+                &mut self.published.workspaces,
+                workspaces,
+                crate::qml::hosted::apply_rows,
+            );
+            // `Workspaces.arrangement`, when it changed.
+            let arrangement = self
+                .workspaces
+                .as_ref()
+                .map(|declared| declared.arrangement_json().render())
+                .is_none_or(|arrangement| {
+                    if self.published.arrangement.as_deref() == Some(arrangement.as_str()) {
+                        return true;
+                    }
+                    let taken = crate::qml::hosted::set_arrangement(&arrangement);
+                    if taken {
+                        self.published.arrangement = Some(arrangement);
+                    }
+                    taken
+                });
+            // Only what Qt took of all three: refused, the next pass sends it
+            // again.
+            self.published.sources.windows =
+                (windows && workspaces && arrangement).then(|| Windows {
+                    listed,
+                    active,
+                    declared: self.workspaces.clone(),
+                });
+        }
+        // `Solium.status`, when it changed:
         // `tests::publish_models_carries_the_workspaces_the_status_and_the_arrangement`.
-        publish(
-            Model::Workspaces,
-            &mut self.published.workspaces,
-            workspaces,
-            crate::qml::hosted::apply_rows,
-        );
         let status = self.status.as_str();
         if self.published.status.as_deref() != Some(status)
             && crate::qml::hosted::set_status(status)
         {
             self.published.status = Some(status.to_owned());
-        }
-        let arrangement = self
-            .workspaces
-            .as_ref()
-            .map(|declared| declared.arrangement_json().render());
-        if let Some(arrangement) = arrangement
-            && self.published.arrangement.as_deref() != Some(arrangement.as_str())
-            && crate::qml::hosted::set_arrangement(&arrangement)
-        {
-            self.published.arrangement = Some(arrangement);
         }
         // The `Keyboard` singleton:
         // `keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`.
