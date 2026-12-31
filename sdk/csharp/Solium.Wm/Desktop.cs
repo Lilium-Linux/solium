@@ -36,6 +36,12 @@ public sealed class Desktop
     /// <summary>Where the pointer is.</summary>
     public Point Cursor { get; private set; } = new();
 
+    /// <summary>
+    /// The window the pointer is over; none over the desk, a bar or a
+    /// panel, and at the lock screen.
+    /// </summary>
+    public ulong? PointerWindow { get; private set; }
+
     public Keyboard? Keyboard { get; private set; }
 
     /// <summary>The window that holds the shortcuts, when one does.</summary>
@@ -105,6 +111,9 @@ public sealed class Desktop
                 break;
             case Change.KindOneofCase.Service:
                 _services[change.Service.Name] = change.Service.Document;
+                break;
+            case Change.KindOneofCase.PointerWindow:
+                PointerWindow = change.PointerWindow.HasValue ? change.PointerWindow.Value : null;
                 break;
             // A change a newer compositor has and this package does not: no
             // part of this copy.

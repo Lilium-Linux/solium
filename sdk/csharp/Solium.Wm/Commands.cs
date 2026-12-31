@@ -58,6 +58,40 @@ public static class Commands
         Place = new Place { Id = id, Rect = rect, Motion = motion ?? new Motion(), Tile = tile },
     };
 
+    /// <summary>
+    /// The order the windows are stacked in, the lowest first, kept until it
+    /// is said again. With none, the last one focused is on top.
+    /// </summary>
+    public static Command Stack(IEnumerable<ulong> windows)
+    {
+        var order = new Command { Stack = new() };
+        order.Stack.Items.AddRange(windows);
+        return order;
+    }
+
+    /// <summary>
+    /// A plain border round a window, as wide on every side, outside its
+    /// rectangle: leave room for it. 0 takes it away.
+    /// </summary>
+    public static Command Border(ulong id, int width, Colour colour) => new()
+    {
+        Border = new Border
+        {
+            Id = id,
+            Width = new Insets { Top = width, Right = width, Bottom = width, Left = width },
+            Colour = colour,
+        },
+    };
+
+    /// <summary>
+    /// Take the pointer to move or resize a window: what it does is told as
+    /// <c>operation</c> until the button comes up.
+    /// </summary>
+    public static Command StartOperation(string cursor = "grabbing", bool free = false) => new()
+    {
+        OperationStart = new Operation { Cursor = cursor, Free = free },
+    };
+
     /// <summary>Give a window the keyboard.</summary>
     public static Command Focus(ulong id, FocusCause cause = FocusCause.Script) => new()
     {

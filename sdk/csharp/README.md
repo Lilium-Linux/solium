@@ -52,8 +52,8 @@ how that reads in C#.
 |---|---|
 | The protocol's types | `Command`, `Event`, `Window`, `Place` and the rest. They are not written here: protobuf's own generator writes them from [`solium_wm.proto`](../../crates/wm-protocol/proto/solium_wm.proto) when the project is built. |
 | `WindowManager` | The conversation: the handshake, every batch answered once and in order, a reload, the goodbye. You write `Setup` and `Handle`. `Changing` shows a change before it is taken, `Submit` sends commands no batch asked for, and `Ask` asks the compositor a question. |
-| `Desktop` | Your copy of the desktop, kept current from each batch before `Handle` is called: `Windows`, `Stacking`, `Monitors`, `WorkArea`, `Focused` and the rest. |
-| `Commands` | The commands written most, each in one call: `Bind`, `Listen`, `Configure`, `Place`, `Focus`, `Close`, `Spawn`, `Every`. Every other command is written as its type has it. |
+| `Desktop` | Your copy of the desktop, kept current from each batch before `Handle` is called: `Windows`, `Stacking`, `Monitors`, `WorkArea`, `Focused`, `PointerWindow` and the rest. |
+| `Commands` | The commands written most, each in one call: `Bind`, `Listen`, `Configure`, `Place`, `Stack`, `Border`, `StartOperation`, `Focus`, `Close`, `Spawn`, `Every`. Every other command is written as its type has it. |
 | `Document` | A settings section from an object: `Commands.Configure("idle", new { lock_after = 0 })`. |
 | `Connection` | The socket and its frames, for a program that wants to keep the conversation itself. |
 

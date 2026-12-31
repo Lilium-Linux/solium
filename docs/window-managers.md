@@ -154,7 +154,10 @@ an `answer` naming the batch's serial:
 - `decision`: for a `notification` event, what becomes of it.
 
 The first batch is `startup`, sent once `hello-answer`'s commands are applied:
-its changes are the whole desktop, every window and monitor there is.
+its changes are the whole desktop, every window and monitor there is. If one
+of those commands caused an event the window manager listens to (settings for
+the monitors cause `relayout`), that event comes first, and the whole desktop
+with it.
 
 A window is the window manager's to place from its `opened` event, and the
 answer to that event is where to place it. A window's row can come in an
@@ -180,13 +183,14 @@ command, which lists all of them each time. Until it has sent one, it listens
 to none. An event nobody listens to is not sent at all: the compositor treats
 it as one nobody handled and does its own thing.
 
-Eight events need no listening, because each answers something the window
+Nine events need no listening, because each answers something the window
 manager itself asked for, or is the moment it starts: `startup`, `key`,
-`timers`, `runs`, `files`, `attempts-settled`, `notify-action` and
-`notify-forget`.
+`timers`, `runs`, `files`, `attempts-settled`, `notify-action`,
+`notify-forget` and `operation`.
 
 Listen to what you use. A window manager that listens to `dragged` is woken
-for every motion of a dragged window and must answer each one.
+for every motion of a dragged window and must answer each one, and one that
+listens to `pointer-moved` for every frame the pointer moves in.
 
 ### 4. Key bindings
 
@@ -204,6 +208,16 @@ A binding can also be `repeating` (fired again while held), `locked` (fired at
 the lock screen) and `inhibited` (fired over a window that holds the
 compositor's shortcuts, as a virtual machine does). `declare` is sent whole
 each time it changes.
+
+The key may be a **button** of the pointer: `super+button-left`,
+`button-side`, or `button-` and its number in Linux's input codes. A bound
+button is the window manager's wherever the pointer is, over a window, a bar
+or the desk, and no application hears it. So bind one with a modifier: a bare
+`button-left` takes every click there is.
+
+A window manager that listens to `key-released` is told when a bound key or
+button comes up, once for each press, by the combination it was told then:
+`super+t` is released when `t` is, whether or not super is still held.
 
 ### 5. Commands of its own
 
@@ -309,7 +323,89 @@ The compositor may already have sent the next batch when it reads the
 question, so other messages can arrive before the reply. Keep them, and handle
 them after the batch you are in.
 
-### 9. Reload
+### 9. Moving and resizing with the pointer
+
+By default the compositor moves and resizes windows itself, and tells of it
+with `dragged` and `resizing`. A window manager that wants to do it takes the
+pointer for an **operation**:
+
+1. Something starts it: a bound button, or an application whose titlebar was
+   pressed ([below](#11-what-applications-ask)).
+2. It sends `operation-start`, with the cursor to show. From then on no
+   application has the pointer.
+3. It is told `operation` as the pointer moves, at most once a frame: where
+   the pointer is, and `dx` and `dy`, **how far that is from where the
+   operation began**. The whole way and not the last step, so one that was
+   never sent loses nothing: add it to where the window was at the start.
+4. The button comes up, and it is told the phase `released`, with the last
+   figures. When the session locks, or something else has the pointer, the
+   phase is `cancelled` instead.
+
+`operation-end` ends it early. An operation started by a key has no button to
+wait for: with `free` it goes on until the next click.
+
+Moving a window with super and the left button is this, in Rust:
+
+```rust
+Event::Key(combo) if combo == "super+button-left" => {
+    if let Some(id) = mirror.pointer_window {
+        held = Some((id, mirror.windows()[&id].rect));
+        commands.push(Command::OperationStart(Operation { cursor: None, free: false }));
+    }
+}
+Event::Operation(told) => {
+    if let Some((id, start)) = held {
+        let rect = Rect { x: start.x + told.dx, y: start.y + told.dy, ..start };
+        commands.push(Command::Place(Place { id, rect, ..Place::default() }));
+    }
+    if told.phase != OperationPhase::Moved {
+        held = None;
+    }
+}
+```
+
+The desktop says which window the pointer is over (`pointer-window`), and
+`pointer-over` when that changes, which is what focus that follows the mouse
+needs. `pointer-moved` tells every place it goes; an operation does not need
+it.
+
+### 10. Order and borders
+
+The window the keyboard moves to is raised over the others, unless the window
+manager says the order: `stack` lists the windows, the lowest first, and holds
+until it is sent again. A window not in the list is over those that are. An
+empty list gives the order back to the compositor.
+
+Three things stay over the order whatever it says: a modal dialog over the
+window it belongs to, a window kept above over those that are not, and the
+focused window while it is fullscreen.
+
+`border` draws a band of one colour round a window, as wide on each side as
+it says, outside the window's rectangle. It moves and fades with the window
+and takes no input. The window is placed as if it had none, so **leave room
+for it** between two windows, or it is drawn over the neighbour. For anything
+richer than a band there are frame styles, which are QML
+([making it yours](ricing.md)).
+
+A reload forgets both: say them again in `loaded`.
+
+### 11. What applications ask
+
+An application can ask to be fullscreen, maximised or minimized, and one that
+draws its own titlebar asks to be moved or resized when that is pressed. The
+compositor does these by itself. A window manager that listens to `requested`
+is asked first:
+
+- answered `handled`, the request is the window manager's, to do or to leave
+  undone: `set-fullscreen` for a fullscreen, `operation-start` for a move or a
+  resize;
+- otherwise the compositor does it, as with no window manager listening.
+
+`set-fullscreen` says how a window is to be, and on which monitor. Prefer it to
+`toggle-fullscreen`, which turns round whatever the window is by the time the
+command arrives.
+
+### 12. Reload
 
 `reload` asks the window manager to load its configuration again, from
 wherever it found it: the user pressed the reload key, or a file changed under
@@ -324,7 +420,7 @@ wherever it found it: the user pressed the reload key, or a file changed under
 A window manager with no configuration of its own to read answers `loaded`
 with what it said at the start.
 
-### 10. Goodbye
+### 13. Goodbye
 
 Either side may say `goodbye`, with why. The compositor says it as the session
 ends, waits a second for the window manager to exit, and then stops it.
@@ -338,8 +434,9 @@ event in one of two ways.
 
 Some events decide what the compositor does next, or a handler goes on from
 their answer: a bound key, a window opening or closing, a fullscreen or a
-maximise, a notification, a press while the window manager holds input, a
-modified wheel turn, a window's own resize, a scene's or a frame's action.
+maximise, what an application asks of its window, a notification, a press
+while the window manager holds input, a modified wheel turn, a window's own
+resize, a scene's or a frame's action.
 Each is sent at once, in a batch of its own, and its answer is waited for:
 
 - The compositor waits **one frame**: `wm.ask_ms`, 4 ms, which is a frame at
@@ -355,7 +452,7 @@ Each is sent at once, in a batch of its own, and its answer is waited for:
   | a window opening | places it plainly, centred and cascaded |
   | a notification | shows it |
   | a fullscreen or maximise | moves the window with its default motion |
-  | a wheel turn, or a window's own resize | does as it did for the last one |
+  | a wheel turn, a window's own resize, or what an application asks | does as it did for the last one |
   | anything else | nothing |
 
 - The late answer is **applied when it comes**. A window the compositor placed
@@ -368,16 +465,19 @@ Each is sent at once, in a batch of its own, and its answer is waited for:
 ### What it only tells
 
 Other events can come many times a frame, and nothing waits on one where it
-happens: `touch`, `dragged`, `resizing`, `timers`, `runs`, `files`, `renamed`,
-and the services' `notifications`, `audio`, `tray` and `media`. These are
+happens: `touch`, `dragged`, `resizing`, `operation`, `pointer-over`,
+`pointer-moved`, `key-released`, `timers`, `runs`, `files`, `renamed`, and the
+services' `notifications`, `audio`, `tray` and `media`. These are
 notices:
 
 - **They are sent together.** The notices of one pass of the compositor's
   loop are one batch, so a batch's `events` can hold several. Answer it once,
   as any batch.
-- **Only one batch of them is unanswered at a time.** While it is, the next
-  ones wait for its answer, and a later position takes the place of an
-  earlier one: a `touch` of kind `motion` for the same finger, a `dragged` or
+- **Only one batch of them is unanswered at a time**, unless something is
+  asked meanwhile: those that wait are sent ahead of it, so everything is told
+  in its order. While one is, the next ones wait for its answer, and a later
+  position takes the place of an earlier one: an `operation` that moved, a
+  `pointer-moved`, a `pointer-over`, a `touch` of kind `motion` for the same finger, a `dragged` or
   a `resizing` of phase `move` for the same window, a `renamed` for the same
   window. A finger going down or lifting, and a drag's beginning and end, are
   each told. So a window manager that is slow is sent fewer batches, and
@@ -423,10 +523,16 @@ Then:
 4. It is told the desktop from the start (every window and monitor, as
    changes), and sent `restored`.
 
-The timers, runs and file watches of the one that stopped are gone with it.
+What the one that stopped had asked for goes with it: its timers, runs and
+file watches, its key bindings, its trees of boxes, the order of the windows
+and their borders, and a pointer operation.
 
-A window manager that stops `wm.restarts` times inside `wm.restart_window_s`
-is not started a fourth time. The **shipped window manager** runs in its
+While the new one starts, until it answers `hello`, no frame is drawn: a
+program that takes a second to start is a second in which nothing moves. The
+same goes for `reload`.
+
+A window manager that stops more than `wm.restarts` times inside
+`wm.restart_window_s` is not started again. The **shipped window manager** runs in its
 place, started safe (`hello.safe`), so it reads nothing of yours, and the
 overlay says so. A reload tries yours again. If the shipped one stops as
 often, none runs.
@@ -459,8 +565,8 @@ a list because WIT has no recursive types: the first node is the root, and a
 table names its children by their index in the list. A table has a list part
 (the values at 1, 2, 3…), named fields, and numbered fields.
 
-A section the compositor cannot read is left as it was, and the mistake is a
-problem on the overlay with the key named.
+A section the compositor cannot read is left as it was, and the log says why,
+with the key named. A mistake in `effects` is also a problem on the overlay.
 
 ## The wire format
 
@@ -554,7 +660,7 @@ one:
 
 ```rust
 client.hello()?;
-client.ready(setup())?;            // declare the bindings, listen to three events
+client.ready(setup(), None)?;      // declare the bindings, listen to three events
 loop {
     match client.next()? {
         Heard::Batch(batch) => {
@@ -562,7 +668,7 @@ loop {
             let (handled, commands) = handle(batch.events);
             client.reply(batch.serial, handled, commands)?;
         }
-        Heard::Reload(_) => client.reloaded(/* what `setup()` said */)?,
+        Heard::Reload => client.reloaded(/* what `setup()` said */)?,
         Heard::Goodbye(_) => return Ok(()),
     }
 }
@@ -649,20 +755,29 @@ protocol = "river"
 ```
 
 The program is started as an ordinary Wayland client of Solium's, and binds
-`river_window_manager_v1` (version 4) and `river_xkb_bindings_v1` (version 3).
-Only that program, or one it starts, is answered; any other client that binds
-the global is told `unavailable`. Inside the compositor a bridge speaks this
-page's protocol for it, so waiting, restarting and the problems overlay work
-as for any window manager: it tells the river window manager the desktop as
-river's windows, outputs and seat, and turns its manage and render sequences
-into `place`, `focus`, `close`, `toggle-fullscreen` and `declare`. A key
-binding it asks for is declared as a binding, and its press is followed by a
-manage sequence, as river's protocol says.
+`river_window_manager_v1` (version 4), `river_xkb_bindings_v1` (version 2) and
+`river_layer_shell_v1` (version 1). Only that program, or one it starts, is
+answered; any other client that binds the global is told `unavailable`. Inside
+the compositor a bridge speaks this page's protocol for it, so waiting,
+restarting and the problems overlay work as for any window manager. It tells
+the river window manager the desktop as river's windows, outputs and seat, and
+turns its manage and render sequences into this page's commands:
 
-Tried nested: river's own `tinyrwm` (a stacking window manager: windows open at
-a size of their own, focus cycles, a window closes), and `rrwm` (a tiling one:
-windows split the output, focus moves, a closed window's space is given to the
-rest, and its own animation runs one placement per render sequence).
+| In river | Here |
+|---|---|
+| `propose_dimensions`, `set_position` | `place` |
+| `place_top`, `place_above` and the other orders of a node | `stack` |
+| `set_borders` | `border` |
+| `get_xkb_binding`, `get_pointer_binding` | `declare` |
+| `op_start_pointer`, `op_delta`, `op_release`, `op_end` | `operation-start`, `operation`, `operation-end` |
+| `fullscreen_requested`, `pointer_move_requested` and the other requests | `requested` |
+| `fullscreen`, `exit_fullscreen` | `set-fullscreen` |
+| `focus_window`, `clear_focus` | `focus`, `unfocus` |
+| `non_exclusive_area` | what bars leave of the monitor |
+
+A window manager that breaks river's protocol gets river's protocol error, and
+one that never finishes a sequence counts as stopped after `strikes` ×
+`hard_ms`, as any other.
 
 Where Solium is not river:
 
@@ -670,17 +785,23 @@ Where Solium is not river:
   once the application has taken them; Solium draws a tiled window in its
   rectangle at once, so a render sequence is told the dimensions proposed, and
   a size the application takes of its own starts another one.
-- **Stacking, frames and the pointer are Solium's.** `place_top` and the
-  other stacking requests change nothing, and the window the keyboard moves to
-  is raised as any is. Frames are QML, so windows are drawn bare and
-  `set_borders`, decoration surfaces and shell surfaces are taken and not
-  drawn. There is no stream of pointer motion in this protocol, so a pointer
-  operation (an interactive move or resize) ends as soon as it starts.
+- **Some things stay over the order of the nodes**: a modal dialog over its
+  window, and the focused window while it is fullscreen.
+- **Frames are QML.** Windows are drawn bare, with river's borders. Decoration
+  surfaces, shell surfaces and clip boxes are taken and not drawn.
+- **What a window is told it is** (`inform_maximized`, `set_tiled`,
+  `set_capabilities`, `use_csd` and the rest) is Solium's to say, from where
+  the window is.
+- **Not carried out:** a binding's `set_layout_override`, eating the next key
+  (`ensure_next_key_eaten`), a layer surface's `set_default`, and operations
+  by touch.
 - **Not sent:** a `river_output_v1`'s or `river_seat_v1`'s `wl_output` and
-  `wl_seat` names, which the Wayland backend Solium uses does not give.
-- **Not offered:** river's other protocols (`river-layer-shell-v1`,
-  `river-input-management-v1`, `river-xkb-config-v1`). A window manager that
-  needs one for a bar of its own, input settings or a keymap does without it.
+  `wl_seat` names, which the Wayland library Solium is built on cannot give
+  from there. A window manager that draws a bar of its own finds its output by
+  position instead.
+- **Not offered:** `river-input-management-v1` and `river-xkb-config-v1`. A
+  window manager that needs one for input settings or a keymap does without
+  it.
 
 ## Checking and debugging
 
