@@ -732,6 +732,14 @@ message Binding {
   // and `super`, and one key by its XKB name, joined by `+`, in any
   // order and either case: `super+shift+e`. The `key` event names
   // it as it is written here.
+  //
+  // The key may be a button of the pointer instead: `button-left`,
+  // `button-right`, `button-middle`, `button-side`, `button-extra`,
+  // `button-forward`, `button-back`, `button-task`, or `button-` and
+  // its number in Linux's input codes. A press of a bound button is
+  // the window manager's wherever the pointer is: no window, bar or
+  // frame has it, so one bound with no modifier takes every click
+  // there is. `repeating` and `locked` say nothing of a button.
   string combo = 1;
   // What it does, as the window manager says it.
   optional string note = 2;
@@ -1043,6 +1051,47 @@ message Store {
   string content = 2;
 }
 
+// A colour, each channel from 0 to 1, not multiplied by its alpha.
+message Colour {
+  float r = 1;
+  float g = 2;
+  float b = 3;
+  float a = 4;
+}
+
+// A plain border round a window: a band of one colour on each side,
+// outside the window's rectangle.
+message Border {
+  // The window.
+  uint64 id = 1;
+  // How wide it is on each side, in logical pixels: 0 is none there,
+  // and 0 all round takes the border away.
+  Insets width = 2;
+  Colour colour = 3;
+}
+
+// A pointer operation to start.
+message Operation {
+  // The cursor shown while it lasts, by its CSS name (`grabbing`,
+  // `nwse-resize`); none for `grabbing`.
+  optional string cursor = 1;
+  // Whether it goes on with no button held, as a move started by a
+  // key does, until the next click is let go. Otherwise it lasts as
+  // long as the press that started it: started when that button has
+  // already come up, it is told `released` at once, with the whole
+  // way the pointer went.
+  bool free = 2;
+}
+
+// Whether a window is fullscreen, and where.
+message SetFullscreen {
+  // The window.
+  uint64 id = 1;
+  bool on = 2;
+  // The monitor it covers, by its name; none for the one it is on.
+  optional string monitor = 3;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1058,8 +1107,9 @@ message Command {
     // `event`: all of them, each time the list changes. No other is
     // sent, but for those that answer what the window manager itself
     // asked for, which need no listening: `startup`, `key`, `runs`,
-    // `timers`, `files`, `attempts-settled`, `notify-action` and
-    // `notify-forget`. Until it has said, it listens to none.
+    // `timers`, `files`, `attempts-settled`, `notify-action`,
+    // `notify-forget` and `operation`. Until it has said, it listens
+    // to none.
     StringList listen = 3;
     // What the window manager declares, whole: its key bindings above
     // all.
@@ -1190,6 +1240,41 @@ message Command {
     Arrange arrange = 54;
     // Grow a window in its tree by moving a seam.
     Grow grow = 55;
+    // The order the windows are stacked in, whole, the lowest first,
+    // by their ids: kept until it is said again, so neither the
+    // keyboard moving to a window nor placing one raises it. A window
+    // not listed is over every one that is, those among themselves as
+    // they were last raised; an empty list, as at the start, leaves
+    // the whole stack so. Whatever the list says, a modal dialog is
+    // over the window it belongs to, a window kept above
+    // (`keep-above`) over those that are not, the focused window over
+    // all of them while it is fullscreen, and a window that is closing,
+    // or shrinking back from fullscreen or maximised, over the listed
+    // ones until it has. A reload starts with no list.
+    U64List stack = 56;
+    // Draw a plain border round a window, or take it away. It moves,
+    // scales and fades with the window and takes no input; the window
+    // is placed as if it had none, so room for it is the window
+    // manager's to leave. It is not drawn while the window is
+    // fullscreen. A reload starts with none.
+    Border border = 57;
+    // Take the pointer for an operation of the window manager's own, a
+    // window moved or resized: until it is over no application has the
+    // pointer, and what it does is told as `operation`. Ignored while
+    // one runs; told `cancelled` when the pointer cannot be taken.
+    Operation operation_start = 58;
+    // The operation is over for the window manager: nothing more of it
+    // is told. The pointer goes back to what it is over once no button
+    // is held.
+    Unit operation_end = 59;
+    // Make a window fullscreen on a monitor, or let it out: a window
+    // that is there already stays, where `toggle-fullscreen` would
+    // turn it round, and one that is fullscreen on another monitor
+    // moves.
+    SetFullscreen set_fullscreen = 60;
+    // Take the keyboard from the window that has it, and give it to
+    // none.
+    Unit unfocus = 61;
   }
 }
 
@@ -1271,6 +1356,9 @@ message Change {
     // `notifications`, `audio`, `tray`, `media` and `apps`, each a
     // document of the rows the service has.
     ServiceView service = 12;
+    // The window the pointer is over, by its id; none over the desk, a
+    // bar or a panel, and at the lock screen.
+    OptionalU64 pointer_window = 13;
   }
 }
 
@@ -1444,6 +1532,62 @@ message Scrolled {
   double dy = 2;
 }
 
+// The things an application may ask of its own window.
+message Request {
+  oneof kind {
+    // To be fullscreen, on the monitor of this name when it named one.
+    OptionalString fullscreen = 1;
+    // To leave fullscreen.
+    Unit exit_fullscreen = 2;
+    // To be maximised.
+    Unit maximize = 3;
+    // To be let out of it.
+    Unit unmaximize = 4;
+    // To be minimized.
+    Unit minimize = 5;
+    // To be moved by the pointer, as one that draws its own titlebar
+    // asks when that is pressed. Taken, it is normally answered with
+    // `operation-start`.
+    Unit move = 6;
+    // To be resized by the pointer, by this edge or corner, named as
+    // `touch-action`'s are.
+    string resize = 7;
+  }
+}
+
+// What an application asked of its own window.
+message ClientRequest {
+  // The window.
+  uint64 id = 1;
+  Request what = 2;
+}
+
+// What a pointer operation did.
+enum OperationPhase {
+  // The pointer moved. A later one takes the place of one not sent
+  // yet.
+  OPERATION_PHASE_MOVED = 0;
+  // The last button came up: the operation is over, and these are
+  // its last figures.
+  OPERATION_PHASE_RELEASED = 1;
+  // It was refused, or taken away: the session locked, or something
+  // else has the pointer. It is over.
+  OPERATION_PHASE_CANCELLED = 2;
+}
+
+// A pointer operation, as far as it has got.
+message OperationTold {
+  OperationPhase phase = 1;
+  // Where the pointer is.
+  double x = 2;
+  double y = 3;
+  // How far that is from where the operation began: the whole way,
+  // and not the way since the last one told, so one that is never
+  // sent loses nothing.
+  double dx = 4;
+  double dy = 5;
+}
+
 // Where a split's seam was left: the tree's key, the split's id, and
 // each of its children's share, in order, as shares of one.
 message SeamMoved {
@@ -1490,7 +1634,8 @@ message Event {
     // A key combination the window manager bound was pressed, named
     // as it wrote it in its `binding`. Sent without being listened
     // to. An answer that is `handled` keeps the key from the window
-    // under it.
+    // under it. A bound button of the pointer is told the same way,
+    // and is kept from the window whatever the answer.
     string key = 2;
     // A window's life began. An answer that is `handled` and places
     // it is where it opens; otherwise the compositor places it
@@ -1622,6 +1767,28 @@ message Event {
     // moved by `grow`: where. Its next `arrange` of that tree carries
     // these shares, so nothing moves.
     SeamMoved seam_moved = 44;
+    // A key or a button whose press was told as `key` came up: the
+    // combination as it was told then, whatever modifiers are held
+    // now. Told once a press, however often the binding repeated, and
+    // also when the compositor stops hearing the device while it is
+    // down: the session locks, or another VT is shown.
+    string key_released = 45;
+    // An application asked something of its own window: to be
+    // fullscreen, maximised or minimized, moved or resized by the
+    // pointer. Answered `handled`, that is the window manager's to do
+    // or to leave undone; otherwise the compositor does it. Unanswered
+    // in time, it is taken as the last one was.
+    ClientRequest requested = 46;
+    // How the pointer operation this window manager started is going.
+    // Sent without being listened to.
+    OperationTold operation = 47;
+    // The pointer is over another window, or over none: it moved
+    // there, or a window moved under it.
+    OptionalU64 pointer_over = 48;
+    // The pointer moved: where it is now. At most one a frame, and only
+    // the latest when the window manager is behind. Not told at the
+    // lock screen.
+    Point pointer_moved = 49;
   }
 }
 
@@ -1644,8 +1811,8 @@ message Batch {
 message Answer {
   // The batch this answers.
   uint64 serial = 1;
-  // Whether it took the batch's key, press or scroll; one it did not
-  // take goes to the client.
+  // Whether it took the batch's key, press, scroll or request; one it
+  // did not take is the client's, or the compositor's to do.
   bool handled = 2;
   // Applied in order, all at once.
   repeated Command commands = 3;

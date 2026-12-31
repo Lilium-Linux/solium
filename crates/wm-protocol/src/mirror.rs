@@ -17,6 +17,8 @@ pub struct Mirror {
     pub cursor: (f64, f64),
     pub keyboard: Option<Keyboard>,
     pub shortcuts_owner: Option<u64>,
+    /// The window the pointer is over.
+    pub pointer_window: Option<u64>,
     pub text_field: Option<TextField>,
     pub problems: Vec<Problem>,
     pub locked: bool,
@@ -50,6 +52,7 @@ impl Mirror {
             Change::Cursor(at) => self.cursor = (at.x, at.y),
             Change::Keyboard(keyboard) => self.keyboard = Some(keyboard),
             Change::ShortcutsOwner(owner) => self.shortcuts_owner = owner,
+            Change::PointerWindow(over) => self.pointer_window = over,
             Change::TextField(field) => self.text_field = field,
             Change::Problems(problems) => self.problems = problems,
             Change::Locked(locked) => self.locked = locked,

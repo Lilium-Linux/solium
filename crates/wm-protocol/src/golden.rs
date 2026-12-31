@@ -258,6 +258,33 @@ fn commands_of_every_shape_are_written_as_protoc_writes_them() {
             by: -0.05,
             motion: motion(120.0, Easing::OutCubic),
         }),
+        Command::Stack(vec![9, 7]),
+        Command::Border(Border {
+            id: 7,
+            width: Insets {
+                top: 3,
+                right: 3,
+                bottom: 3,
+                left: 3,
+            },
+            colour: Colour {
+                r: 0.25,
+                g: 0.5,
+                b: 1.0,
+                a: 1.0,
+            },
+        }),
+        Command::OperationStart(Operation {
+            cursor: Some("nwse-resize".to_owned()),
+            free: true,
+        }),
+        Command::OperationEnd,
+        Command::SetFullscreen(SetFullscreen {
+            id: 7,
+            on: true,
+            monitor: Some("DP-1".to_owned()),
+        }),
+        Command::Unfocus,
     ]);
     golden(
         "commands",
@@ -316,6 +343,7 @@ fn a_batch_is_written_as_protoc_writes_it() {
                 name: "audio".to_owned(),
                 document: Vec::new(),
             }),
+            Change::PointerWindow(Some(1)),
         ],
         events: vec![
             Event::Startup,
@@ -360,6 +388,24 @@ fn a_batch_is_written_as_protoc_writes_it() {
                 cause: FocusCause::Hover,
                 changed: true,
             }),
+            Event::KeyReleased("super+t".to_owned()),
+            Event::Requested(ClientRequest {
+                id: 1,
+                what: Request::Resize("bottom_right".to_owned()),
+            }),
+            Event::Requested(ClientRequest {
+                id: 1,
+                what: Request::Maximize,
+            }),
+            Event::Operation(OperationTold {
+                phase: OperationPhase::Released,
+                x: 40.0,
+                y: 20.0,
+                dx: 30.0,
+                dy: -5.0,
+            }),
+            Event::PointerOver(None),
+            Event::PointerMoved(Point { x: 1.0, y: 2.0 }),
         ],
     });
     golden("batch", include_bytes!("../proto/golden/batch.bin"), &batch);

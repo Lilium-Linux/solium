@@ -44,6 +44,7 @@ batch {
   }
   changes { locked: false }
   changes { service { name: "audio" } }
+  changes { pointer_window { value: 1 } }
   events { startup {} }
   events { key: "super+t" }
   events { fullscreen { id: 1 entering: true } }
@@ -62,4 +63,10 @@ batch {
   }
   events { sized { id: 1 size { w: 640 h: 480 } } }
   events { focused { id: 1 cause: FOCUS_CAUSE_HOVER changed: true } }
+  events { key_released: "super+t" }
+  events { requested { id: 1 what { resize: "bottom_right" } } }
+  events { requested { id: 1 what { maximize {} } } }
+  events { operation { phase: OPERATION_PHASE_RELEASED x: 40 y: 20 dx: 30 dy: -5 } }
+  events { pointer_over {} }
+  events { pointer_moved { x: 1 y: 2 } }
 }

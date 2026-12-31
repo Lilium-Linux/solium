@@ -44,6 +44,10 @@ const HEARD: &[(&str, &str)] = &[
     ("drop", "dropped"),
     ("scroll", "scrolled"),
     ("seam", "seam-moved"),
+    ("released", "key-released"),
+    ("request", "requested"),
+    ("pointer_over", "pointer-over"),
+    ("pointer", "pointer-moved"),
 ];
 
 /// Heard whatever the configuration listens to: the stores and the keeps

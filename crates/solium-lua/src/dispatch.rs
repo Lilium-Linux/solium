@@ -110,6 +110,21 @@ fn json_value(lua: &Lua, text: &str) -> Value {
         .unwrap_or(Value::Nil)
 }
 
+/// What an application asked of its window, as a configuration is told it:
+/// the word for it, and the monitor or the edge it named.
+fn requested(what: wire::Request) -> (&'static str, Option<String>) {
+    use wire::Request as R;
+    match what {
+        R::Fullscreen(monitor) => ("fullscreen", monitor),
+        R::ExitFullscreen => ("exit_fullscreen", None),
+        R::Maximize => ("maximize", None),
+        R::Unmaximize => ("unmaximize", None),
+        R::Minimize => ("minimize", None),
+        R::Move => ("move", None),
+        R::Resize(edges) => ("resize", Some(edges)),
+    }
+}
+
 /// One event's listeners, run: whether it was handled.
 fn run(
     lua: &Lua,
@@ -452,6 +467,16 @@ fn run(
             let shares = lua.create_sequence_from(shares)?;
             call_listeners(lua, "seam", (key, id, shares))
         }
+        E::KeyReleased(combo) => call_listeners(lua, "released", combo),
+        E::Requested(wire::ClientRequest { id, what }) => {
+            let (what, detail) = requested(what);
+            call_listeners(lua, "request", (id, what, detail))
+        }
+        // Told of an operation the window manager started, and nothing here
+        // starts one: a configuration steers the compositor's own drags.
+        E::Operation(_) => Ok(false),
+        E::PointerOver(id) => call_listeners(lua, "pointer_over", id),
+        E::PointerMoved(wire::Point { x, y }) => call_listeners(lua, "pointer", (x, y)),
         E::SaveStores => {
             // Read whole before what was sent is looked at: reading them
             // borrows the Lua state's app data too.

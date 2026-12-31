@@ -40,6 +40,11 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::Unplace(_)
         | C::Arrange(_)
         | C::Grow(_)
+        | C::Stack(_)
+        | C::OperationStart(_)
+        | C::OperationEnd
+        | C::SetFullscreen(_)
+        | C::Unfocus
         | C::Close(_)
         | C::Quit => true,
         // Declaring the workspaces moves windows between them.
@@ -64,6 +69,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::PaneValues(_)
         // What a frame shows, which is nothing over a lock.
         | C::FrameValues(_)
+        | C::Border(_)
         | C::Surface(_)
         | C::SurfaceGone(_)
         | C::Power(_)

@@ -421,6 +421,14 @@ interface commands {
         /// and `super`, and one key by its XKB name, joined by `+`, in any
         /// order and either case: `super+shift+e`. The `key` event names
         /// it as it is written here.
+        ///
+        /// The key may be a button of the pointer instead: `button-left`,
+        /// `button-right`, `button-middle`, `button-side`, `button-extra`,
+        /// `button-forward`, `button-back`, `button-task`, or `button-` and
+        /// its number in Linux's input codes. A press of a bound button is
+        /// the window manager's wherever the pointer is: no window, bar or
+        /// frame has it, so one bound with no modifier takes every click
+        /// there is. `repeating` and `locked` say nothing of a button.
         combo: string,
         /// What it does, as the window manager says it.
         note: option<string>,
@@ -718,6 +726,47 @@ interface commands {
         content: string,
     }
 
+    /// A colour, each channel from 0 to 1, not multiplied by its alpha.
+    record colour {
+        r: f32,
+        g: f32,
+        b: f32,
+        a: f32,
+    }
+
+    /// A plain border round a window: a band of one colour on each side,
+    /// outside the window's rectangle.
+    record border {
+        /// The window.
+        id: u64,
+        /// How wide it is on each side, in logical pixels: 0 is none there,
+        /// and 0 all round takes the border away.
+        width: insets,
+        colour: colour,
+    }
+
+    /// A pointer operation to start.
+    record operation {
+        /// The cursor shown while it lasts, by its CSS name (`grabbing`,
+        /// `nwse-resize`); none for `grabbing`.
+        cursor: option<string>,
+        /// Whether it goes on with no button held, as a move started by a
+        /// key does, until the next click is let go. Otherwise it lasts as
+        /// long as the press that started it: started when that button has
+        /// already come up, it is told `released` at once, with the whole
+        /// way the pointer went.
+        free: bool,
+    }
+
+    /// Whether a window is fullscreen, and where.
+    record set-fullscreen {
+        /// The window.
+        id: u64,
+        on: bool,
+        /// The monitor it covers, by its name; none for the one it is on.
+        monitor: option<string>,
+    }
+
     /// One thing asked of the compositor.
     variant command {
         /// A settings section, as a document: `idle`, `input`, `effects`,
@@ -732,8 +781,9 @@ interface commands {
         /// `event`: all of them, each time the list changes. No other is
         /// sent, but for those that answer what the window manager itself
         /// asked for, which need no listening: `startup`, `key`, `runs`,
-        /// `timers`, `files`, `attempts-settled`, `notify-action` and
-        /// `notify-forget`. Until it has said, it listens to none.
+        /// `timers`, `files`, `attempts-settled`, `notify-action`,
+        /// `notify-forget` and `operation`. Until it has said, it listens
+        /// to none.
         listen(list<string>),
         /// What the window manager declares, whole: its key bindings above
         /// all.
@@ -869,5 +919,41 @@ interface commands {
         arrange(arrange),
         /// Grow a window in its tree by moving a seam.
         grow(grow),
+
+        /// The order the windows are stacked in, whole, the lowest first,
+        /// by their ids: kept until it is said again, so neither the
+        /// keyboard moving to a window nor placing one raises it. A window
+        /// not listed is over every one that is, those among themselves as
+        /// they were last raised; an empty list, as at the start, leaves
+        /// the whole stack so. Whatever the list says, a modal dialog is
+        /// over the window it belongs to, a window kept above
+        /// (`keep-above`) over those that are not, the focused window over
+        /// all of them while it is fullscreen, and a window that is closing,
+        /// or shrinking back from fullscreen or maximised, over the listed
+        /// ones until it has. A reload starts with no list.
+        stack(list<u64>),
+        /// Draw a plain border round a window, or take it away. It moves,
+        /// scales and fades with the window and takes no input; the window
+        /// is placed as if it had none, so room for it is the window
+        /// manager's to leave. It is not drawn while the window is
+        /// fullscreen. A reload starts with none.
+        border(border),
+        /// Take the pointer for an operation of the window manager's own, a
+        /// window moved or resized: until it is over no application has the
+        /// pointer, and what it does is told as `operation`. Ignored while
+        /// one runs; told `cancelled` when the pointer cannot be taken.
+        operation-start(operation),
+        /// The operation is over for the window manager: nothing more of it
+        /// is told. The pointer goes back to what it is over once no button
+        /// is held.
+        operation-end,
+        /// Make a window fullscreen on a monitor, or let it out: a window
+        /// that is there already stays, where `toggle-fullscreen` would
+        /// turn it round, and one that is fullscreen on another monitor
+        /// moves.
+        set-fullscreen(set-fullscreen),
+        /// Take the keyboard from the window that has it, and give it to
+        /// none.
+        unfocus,
     }
 }

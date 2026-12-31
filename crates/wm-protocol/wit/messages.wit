@@ -89,6 +89,9 @@ interface messages {
         /// `notifications`, `audio`, `tray`, `media` and `apps`, each a
         /// document of the rows the service has.
         service(service-view),
+        /// The window the pointer is over, by its id; none over the desk, a
+        /// bar or a panel, and at the lock screen.
+        pointer-window(option<u64>),
     }
 
 
@@ -262,7 +265,8 @@ interface messages {
         /// A key combination the window manager bound was pressed, named
         /// as it wrote it in its `binding`. Sent without being listened
         /// to. An answer that is `handled` keeps the key from the window
-        /// under it.
+        /// under it. A bound button of the pointer is told the same way,
+        /// and is kept from the window whatever the answer.
         key(string),
         /// A window's life began. An answer that is `handled` and places
         /// it is where it opens; otherwise the compositor places it
@@ -394,6 +398,82 @@ interface messages {
         /// moved by `grow`: where. Its next `arrange` of that tree carries
         /// these shares, so nothing moves.
         seam-moved(seam-moved),
+        /// A key or a button whose press was told as `key` came up: the
+        /// combination as it was told then, whatever modifiers are held
+        /// now. Told once a press, however often the binding repeated, and
+        /// also when the compositor stops hearing the device while it is
+        /// down: the session locks, or another VT is shown.
+        key-released(string),
+        /// An application asked something of its own window: to be
+        /// fullscreen, maximised or minimized, moved or resized by the
+        /// pointer. Answered `handled`, that is the window manager's to do
+        /// or to leave undone; otherwise the compositor does it. Unanswered
+        /// in time, it is taken as the last one was.
+        requested(client-request),
+        /// How the pointer operation this window manager started is going.
+        /// Sent without being listened to.
+        operation(operation-told),
+        /// The pointer is over another window, or over none: it moved
+        /// there, or a window moved under it.
+        pointer-over(option<u64>),
+        /// The pointer moved: where it is now. At most one a frame, and only
+        /// the latest when the window manager is behind. Not told at the
+        /// lock screen.
+        pointer-moved(point),
+    }
+
+    /// What an application asked of its own window.
+    record client-request {
+        /// The window.
+        id: u64,
+        what: request,
+    }
+
+    /// The things an application may ask of its own window.
+    variant request {
+        /// To be fullscreen, on the monitor of this name when it named one.
+        fullscreen(option<string>),
+        /// To leave fullscreen.
+        exit-fullscreen,
+        /// To be maximised.
+        maximize,
+        /// To be let out of it.
+        unmaximize,
+        /// To be minimized.
+        minimize,
+        /// To be moved by the pointer, as one that draws its own titlebar
+        /// asks when that is pressed. Taken, it is normally answered with
+        /// `operation-start`.
+        move,
+        /// To be resized by the pointer, by this edge or corner, named as
+        /// `touch-action`'s are.
+        resize(string),
+    }
+
+    /// What a pointer operation did.
+    enum operation-phase {
+        /// The pointer moved. A later one takes the place of one not sent
+        /// yet.
+        moved,
+        /// The last button came up: the operation is over, and these are
+        /// its last figures.
+        released,
+        /// It was refused, or taken away: the session locked, or something
+        /// else has the pointer. It is over.
+        cancelled,
+    }
+
+    /// A pointer operation, as far as it has got.
+    record operation-told {
+        phase: operation-phase,
+        /// Where the pointer is.
+        x: f64,
+        y: f64,
+        /// How far that is from where the operation began: the whole way,
+        /// and not the way since the last one told, so one that is never
+        /// sent loses nothing.
+        dx: f64,
+        dy: f64,
     }
 
     /// Where a split's seam was left: the tree's key, the split's id, and
@@ -447,8 +527,8 @@ interface messages {
     record answer {
         /// The batch this answers.
         serial: u64,
-        /// Whether it took the batch's key, press or scroll; one it did not
-        /// take goes to the client.
+        /// Whether it took the batch's key, press, scroll or request; one it
+        /// did not take is the client's, or the compositor's to do.
         handled: bool,
         /// Applied in order, all at once.
         commands: list<command>,

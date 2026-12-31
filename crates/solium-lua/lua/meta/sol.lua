@@ -616,6 +616,10 @@
 ---| "seam" # A seam of a tree was left somewhere, by a drag once it is let go, or by `sol.grow`: `(key, id, shares)`, the tree's key, the split's id and each of its children's share, as fractions of one. Arranging the tree again with these shares moves nothing.
 ---| "resizing" # A window is being resized by a border, the drag modifier, or a finger: `(id, phase, x, y)`, `phase` being `"begin"` or `"end"` and `x, y` the pointer. `"begin"` is told before the first motion is offered to the `"resize"` listeners, so a listener can hold the window (`sol.resize_hold`); `"end"` after the release and after the last motion is offered. Its motion is the `"resize"` event's.
 ---| "scroll" # The wheel turned with Super held: `(dx, dy)`.
+---| "released" # A key or a button bound with `sol.bind` came up: `(combo)`, as `sol.bind` has it, whatever modifiers are held by then. Told once a press, however often a repeating binding ran, and also when the session locks or another VT is shown while it is down.
+---| "request" # An application asked something of its own window, before the compositor does it: `(id, what, detail)`, `what` being `"fullscreen"` (`detail` the monitor it named, if any), `"exit_fullscreen"`, `"maximize"`, `"unmaximize"`, `"minimize"`, `"move"` or `"resize"` (`detail` the edge or corner: `"left"`, `"bottom_right"`). With a listener it is the configuration's to answer, with `sol.toggle_fullscreen` and the like, or to leave undone: the compositor does nothing of it.
+---| "pointer_over" # The pointer is over another window, or over none: `(id)`, or `(nil)`.
+---| "pointer" # The pointer moved: `(x, y)`. Once a frame at most, and never while the session is locked.
 ---| "click" # A pointer or finger press while a script holds input: `(x, y)`.
 ---| "touch" # A raw finger event: `(event)`, a `sol.TouchEvent`. Down precedes delivery so Lua can claim it with `sol.touch`; without a claim it observes normal delivery. Never delivered while locked, nor replayed on unlock.
 ---| "surface" # A hosted scene sent an action: `(surface, action, data)`, `data` a table, a value or `nil`. Every action is heard, in the order sent, in a dispatch after the one that sent it; a scene that sets an `action` string property is heard the same way, with `data` `nil`.
@@ -2101,6 +2105,10 @@ function sol.unknown(key, meant) end
 ---@overload fun(event: "resize", handler: fun(id: integer, edge_x: number, edge_y: number, horizontal_side: "left"|"right"|nil, vertical_side: "top"|"bottom"|nil))
 ---@overload fun(event: "scroll", handler: fun(dx: number, dy: number))
 ---@overload fun(event: "seam", handler: fun(key: string, id: integer, shares: number[]))
+---@overload fun(event: "released", handler: fun(combo: string))
+---@overload fun(event: "request", handler: fun(id: integer, what: "fullscreen"|"exit_fullscreen"|"maximize"|"unmaximize"|"minimize"|"move"|"resize", detail: string|nil))
+---@overload fun(event: "pointer_over", handler: fun(id: integer|nil))
+---@overload fun(event: "pointer", handler: fun(x: number, y: number))
 ---@overload fun(event: "click", handler: fun(x: number, y: number))
 ---@overload fun(event: "touch", handler: fun(event: sol.TouchEvent))
 ---@overload fun(event: "surface", handler: fun(surface: string, action: string, data: any))

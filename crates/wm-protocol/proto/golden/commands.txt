@@ -164,4 +164,16 @@ submit {
       motion { duration_ms: 120 easing { out_cubic {} } }
     }
   }
+  items { stack { items: 9 items: 7 } }
+  items {
+    border {
+      id: 7
+      width { top: 3 right: 3 bottom: 3 left: 3 }
+      colour { r: 0.25 g: 0.5 b: 1 a: 1 }
+    }
+  }
+  items { operation_start { cursor: "nwse-resize" free: true } }
+  items { operation_end {} }
+  items { set_fullscreen { id: 7 on: true monitor: "DP-1" } }
+  items { unfocus {} }
 }
