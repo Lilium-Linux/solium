@@ -194,8 +194,16 @@ fn finite(value: f64) -> bool {
     value.is_finite()
 }
 
-fn finite_rect(rect: &Rect) -> bool {
-    finite(rect.x) && finite(rect.y) && finite(rect.w) && finite(rect.h)
+/// The furthest from the first monitor's corner anything is put, and the
+/// largest anything is made, in logical pixels: far past any desktop, and
+/// within the whole numbers a compositor keeps windows' places in.
+pub const FARTHEST: f64 = 1_000_000.0;
+
+/// Whether `rect` is a place on a desktop: numbers, none past [`FARTHEST`].
+fn a_place(rect: &Rect) -> bool {
+    [rect.x, rect.y, rect.w, rect.h]
+        .iter()
+        .all(|side| side.abs() <= FARTHEST)
 }
 
 /// The most and least of two numbers, a NaN giving way to the other.
@@ -322,7 +330,7 @@ impl Tree {
 
     /// The tree `boxes` describe over `area`.
     pub fn of(area: &Rect, boxes: &[SpaceBox]) -> Result<Self, String> {
-        if !finite_rect(area) {
+        if !a_place(area) {
             return Err("its area is not a rectangle of numbers".to_owned());
         }
         if boxes.is_empty() {
@@ -385,7 +393,7 @@ impl Tree {
             if !finite(each.share) || each.share < 0.0 {
                 return Err(format!("box {index}'s share is not a share"));
             }
-            if each.at.as_ref().is_some_and(|at| !finite_rect(at)) {
+            if each.at.as_ref().is_some_and(|at| !a_place(at)) {
                 return Err(format!("box {index}'s place is not a rectangle of numbers"));
             }
             nodes.push(Node {

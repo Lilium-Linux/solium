@@ -3372,8 +3372,12 @@ mod reload {
         assert!(scripts.take_keeps().is_empty());
         drop(scripts);
 
-        let mut again =
-            Scripts::start_again(crate::wm::Which::from(&entry), keeps).expect("started again");
+        let mut again = Scripts::start_again(
+            crate::wm::Which::from(&entry),
+            keeps,
+            crate::wm::Settings::default().load,
+        )
+        .expect("started again");
         let _ = again.startup();
         let mut commands = again.restored(now.clone()).commands;
         commands.extend(again.monitors_changed(now.clone()).commands);

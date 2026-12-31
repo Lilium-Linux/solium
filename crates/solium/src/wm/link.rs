@@ -15,10 +15,12 @@
 
 use std::cell::RefCell;
 use std::io::Read as _;
+use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use smithay::reexports::rustix;
 use solium_wm_protocol::frame;
 use solium_wm_protocol::{self as wire, Message};
 
@@ -35,16 +37,29 @@ pub(crate) fn set_wayland_socket(name: &std::ffi::OsStr) {
     let _ = WAYLAND_SOCKET.set(name.to_owned());
 }
 
-/// How long a write to the window manager may block. Its socket's buffer
-/// holds hundreds of batches, so a write blocks only when the window manager
-/// has read none of them: that one has stopped, and the compositor does not
-/// stop with it.
-const WRITING: Duration = Duration::from_secs(1);
+/// The most that waits to be written to a window manager that is not
+/// reading, in bytes. Its socket's buffer holds hundreds of batches, and
+/// [`crate::wm::Scripts::stalled`] gives up on one that says nothing long
+/// before this much has come after them.
+const UNREAD: usize = 2 * frame::DEFAULT_MAX;
 
-/// The connection, and the window manager at its other end.
+/// The most that is read from the window manager at one go when nothing is
+/// waited for, in bytes. One that writes without a pause is read a part at a
+/// time, with what it asked for applied and the screen drawn in between:
+/// the socket wakes the loop again for the rest.
+const AT_ONCE: usize = 1 << 20;
+
+/// The connection, and the window manager at its other end. The socket is
+/// never waited on for a write: what it will not take now goes out as the
+/// connection is next read ([`Self::fill`]), so a window manager that is
+/// not reading holds nothing up.
 pub(crate) struct Link {
+    /// Non-blocking.
     stream: UnixStream,
     reader: RefCell<frame::Reader>,
+    writer: RefCell<frame::Writer>,
+    /// What is left of [`AT_ONCE`] since [`Self::begin`].
+    room: std::cell::Cell<usize>,
     peer: Peer,
     /// The connection failed: the window manager is stopped without a
     /// goodbye it would not read.
@@ -114,6 +129,9 @@ impl Link {
         within: Duration,
     ) -> Result<(Self, wire::HelloAnswer)> {
         let link = self;
+        // One that does not get as far as an answer is stopped, not said
+        // goodbye to and waited for: the next is waiting to start.
+        link.abandon();
         // What goes wrong on the socket is said as what the window manager
         // did, for whoever reports it to put a name to.
         let named = |err: anyhow::Error| anyhow!("the window manager {err:#}");
@@ -139,6 +157,7 @@ impl Link {
                         wire::VERSION
                     );
                 }
+                link.abandoned.set(false);
                 Ok((link, answer))
             }
             Some(Message::Goodbye(why)) => Err(anyhow!(why)),
@@ -150,17 +169,54 @@ impl Link {
     /// Write `message` to the window manager, whole. An error here, and
     /// from [`Self::next`], says what the window manager did: it follows
     /// "the window manager" wherever it is reported.
+    ///
+    /// Nothing here waits: what the socket has no room for is kept, and
+    /// written when there is
+    /// (`script::tests::waits::a_window_manager_that_does_not_read_holds_nothing_up`).
     pub(crate) fn send(&self, message: &Message) -> Result<()> {
-        frame::write(&mut &self.stream, message).context("could not be written to")?;
-        // The bridge answers as it reads, so the answer is there before
-        // anyone waits for it.
-        if let Peer::River { bridge, .. } = &self.peer {
-            bridge.borrow_mut().pump();
-        }
+        self.write(message)?;
         if !matches!(message, Message::Hello(_)) {
             self.wake();
         }
         Ok(())
+    }
+
+    fn write(&self, message: &Message) -> Result<()> {
+        self.writer.borrow_mut().push(message);
+        self.push_out()?;
+        if self.writer.borrow().waiting() > UNREAD {
+            bail!("has read nothing of what it was sent");
+        }
+        Ok(())
+    }
+
+    /// Write what is waiting, as far as the socket takes it.
+    fn push_out(&self) -> Result<()> {
+        loop {
+            let waiting = {
+                let mut writer = self.writer.borrow_mut();
+                writer
+                    .flush(&mut &self.stream)
+                    .context("could not be written to")?;
+                writer.waiting()
+            };
+            // The bridge reads on this thread, and answers as it reads: the
+            // answer is there before anyone waits for it, and its reading
+            // is what makes room for the rest.
+            let Peer::River { bridge, .. } = &self.peer else {
+                return Ok(());
+            };
+            bridge.borrow_mut().pump();
+            if waiting == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Before what has come is read without waiting: the most that is taken
+    /// before the caller has its turn is [`AT_ONCE`] from here.
+    pub(crate) fn begin(&self) {
+        self.room.set(AT_ONCE);
     }
 
     /// The window manager's next message, its questions answered from
@@ -190,11 +246,7 @@ impl Link {
                     let reply = answers
                         .ask(query.clone())
                         .unwrap_or_else(|| unanswered(&query));
-                    frame::write(
-                        &mut &self.stream,
-                        &Message::Reply(wire::Replied { serial, reply }),
-                    )
-                    .context("could not be answered")?;
+                    self.write(&Message::Reply(wire::Replied { serial, reply }))?;
                 }
                 Ok(Some(other)) => return Ok(Some(other)),
                 Ok(None) => {
@@ -210,6 +262,13 @@ impl Link {
     /// Read more of what the window manager wrote: `false` when nothing
     /// came by `until`, or, with none, when nothing is there to read.
     fn fill(&self, until: Option<Instant>) -> Result<bool> {
+        // What an earlier write left, now that there may be room.
+        if self.writer.borrow().waiting() > 0 {
+            self.push_out()?;
+        }
+        if until.is_none() && self.room.get() == 0 {
+            return Ok(false);
+        }
         // A river window manager's process is not at the other end of the
         // socket: its going is seen here.
         if let Peer::River {
@@ -219,42 +278,72 @@ impl Link {
         {
             bail!("exited: {status}");
         }
+        if let Some(until) = until
+            && !self.wait(until)?
+        {
+            return Ok(false);
+        }
         let mut chunk = [0u8; 64 * 1024];
-        let read = match until {
-            Some(until) => {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return Ok(false);
-                }
-                self.stream.set_read_timeout(Some(left))?;
-                (&self.stream).read(&mut chunk)
-            }
-            None => {
-                self.stream.set_nonblocking(true)?;
-                let read = (&self.stream).read(&mut chunk);
-                self.stream.set_nonblocking(false)?;
-                read
-            }
-        };
-        match read {
-            Ok(0) => bail!("closed its connection"),
+        match (&self.stream).read(&mut chunk) {
+            Ok(0) => match self.exited(LEAVING) {
+                Some(status) => bail!("closed its connection ({status})"),
+                None => bail!("closed its connection"),
+            },
             Ok(count) => {
                 self.heard.set(Instant::now());
+                self.room.set(self.room.get().saturating_sub(count));
                 self.reader
                     .borrow_mut()
                     .push(chunk.get(..count).unwrap_or_default());
                 Ok(true)
             }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                Ok(false)
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                // Its end of the socket may be held open by a program it
+                // started and gave its own standard input. With nothing
+                // left to read, its process says whether it has gone.
+                if let Some(status) = self.exited(Duration::ZERO) {
+                    bail!("exited: {status}");
+                }
+                // Waited for, and woken with only room to write.
+                Ok(until.is_some())
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => Ok(true),
             Err(err) => bail!("could not be read from: {err}"),
+        }
+    }
+
+    /// Wait for the window manager to write, or to make room for what
+    /// waits to be written to it: `false` when neither came by `until`.
+    fn wait(&self, until: Instant) -> Result<bool> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        let wanted = if self.writer.borrow().waiting() > 0 {
+            PollFlags::IN | PollFlags::OUT
+        } else {
+            PollFlags::IN
+        };
+        let left = Timespec {
+            tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX),
+            tv_nsec: left.subsec_nanos().into(),
+        };
+        match poll(
+            &mut [PollFd::from_borrowed_fd(self.stream.as_fd(), wanted)],
+            Some(&left),
+        ) {
+            Ok(ready) => Ok(ready > 0),
+            Err(rustix::io::Errno::INTR) => Ok(true),
+            Err(err) => bail!("could not be waited for: {err}"),
+        }
+    }
+
+    /// How the window manager's process ended, if it has within `patience`.
+    fn exited(&self, patience: Duration) -> Option<std::process::ExitStatus> {
+        match &self.peer {
+            Peer::Process(child) => ended(&mut child.borrow_mut(), patience),
+            _ => None,
         }
     }
 
@@ -353,11 +442,13 @@ impl Link {
     /// The compositor's end of `stream`, with `peer` at the other.
     fn connected(stream: UnixStream, peer: Peer) -> Result<Self> {
         stream
-            .set_write_timeout(Some(WRITING))
-            .context("bounding a write to the window manager")?;
+            .set_nonblocking(true)
+            .context("never waiting on the window manager's socket")?;
         Ok(Self {
             stream,
             reader: RefCell::new(frame::Reader::default()),
+            writer: RefCell::new(frame::Writer::default()),
+            room: std::cell::Cell::new(AT_ONCE),
             peer,
             abandoned: std::cell::Cell::new(false),
             heard: std::cell::Cell::new(Instant::now()),
@@ -405,6 +496,9 @@ impl Drop for Link {
     /// Say goodbye, and wait a moment for the window manager to go: one that
     /// does not is stopped.
     fn drop(&mut self) {
+        if matches!(self.peer, Peer::Process(_)) && !self.abandoned.get() {
+            let _ = self.send(&Message::Goodbye("the compositor is closing".to_owned()));
+        }
         match &mut self.peer {
             Peer::Process(child) => {
                 let child = child.get_mut();
@@ -413,10 +507,6 @@ impl Drop for Link {
                     let _ = child.wait();
                     return;
                 }
-                let _ = frame::write(
-                    &mut &self.stream,
-                    &Message::Goodbye("the compositor is closing".to_owned()),
-                );
                 let until = Instant::now() + Duration::from_secs(1);
                 while Instant::now() < until {
                     if let Ok(Some(_)) = child.try_wait() {
@@ -449,6 +539,24 @@ impl Drop for Link {
                 }
             }
         }
+    }
+}
+
+/// How long a process whose socket has closed is given to be seen to have
+/// ended, so what stopped it can be said. It is on its way out.
+const LEAVING: Duration = Duration::from_millis(20);
+
+/// How `child` ended, if it has within `patience`.
+fn ended(child: &mut std::process::Child, patience: Duration) -> Option<std::process::ExitStatus> {
+    let until = Instant::now() + patience;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

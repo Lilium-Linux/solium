@@ -1231,7 +1231,10 @@ impl Solium {
             // going on if it will not.
             Some(scripts) if scripts.safe() || scripts.chosen_another() => {
                 match Scripts::load(which) {
-                    Ok(loaded) => Ok(loaded),
+                    Ok(loaded) => {
+                        self.forget_wm(true);
+                        Ok(loaded)
+                    }
                     Err(err) => {
                         self.scripts = Some(scripts);
                         Err(err)
@@ -1246,16 +1249,29 @@ impl Solium {
                     scripts.load_next(path);
                 }
                 let reloaded = scripts.reload();
-                match reloaded {
-                    Ok(()) => Ok(scripts),
-                    Err(err) => {
-                        self.scripts = Some(scripts);
-                        Err(err)
+                // What it answered before that was the old configuration's:
+                // applied now, before the old one's timers, runs and watches
+                // end, so none it asked for lives on into the new one
+                // (`tests::an_answer_owed_at_a_reload_is_the_old_configurations`).
+                self.scripts = Some(scripts);
+                self.apply_late();
+                match (reloaded, self.scripts.take()) {
+                    (Ok(()), Some(scripts)) => Ok(scripts),
+                    (reloaded, scripts) => {
+                        self.scripts = scripts;
+                        Err(reloaded
+                            .err()
+                            .unwrap_or_else(|| anyhow::anyhow!("the window manager has gone")))
                     }
                 }
             }
             None => Scripts::load(which),
         };
+        self.take_on_reloaded(reloaded);
+    }
+
+    /// Take on what a reload came to.
+    fn take_on_reloaded(&mut self, reloaded: anyhow::Result<Scripts>) {
         if reloaded.is_ok() {
             // A reload that loads is the user's word that this is the
             // window manager to run: what the last one's stops said is
@@ -1265,6 +1281,68 @@ impl Solium {
             self.wm_restarts = crate::wm::Restarts::default();
         }
         self.take_on(reloaded);
+    }
+
+    /// Take on the configuration a reload loaded, when the window manager
+    /// answered after the reload was waited for
+    /// ([`Scripts::take_late_reload`],
+    /// `tests::a_reload_answered_late_is_still_taken_on`).
+    pub(crate) fn take_late_reload(&mut self) {
+        let loaded = self.scripts.as_mut().is_some_and(Scripts::take_late_reload);
+        if loaded && let Some(scripts) = self.scripts.take() {
+            self.take_on_reloaded(Ok(scripts));
+        }
+    }
+
+    /// Let go of what a window manager that has gone was holding: input it
+    /// had grabbed for a mode nobody is in any more, the mode's name, and
+    /// the trees it arranged, whose seams nobody would be told of.
+    /// `tests::a_grab_goes_with_the_window_manager_that_took_it`.
+    ///
+    /// And when `another` program takes its place, what that one has no
+    /// name for: the groups it posed, the scenes it declared, and the
+    /// windows it presented somewhere they are not, or not at all. The same
+    /// one started again is handed what it kept, and picks these up.
+    /// `tests::what_a_window_manager_posed_is_undone_when_another_takes_its_place`.
+    fn forget_wm(&mut self, another: bool) {
+        self.script_grab = false;
+        self.status.clear();
+        self.trees = super::trees::Trees::default();
+        self.redraw = true;
+        if !another {
+            return;
+        }
+        let at_once = AnimationSpec {
+            duration: std::time::Duration::ZERO,
+            easing: present::Curve::Linear,
+        };
+        let mut commands: Vec<Command> = self
+            .groups
+            .poses(self.clock.now())
+            .map(|(name, _)| Command::Group {
+                name: name.to_owned(),
+                parent: None,
+                selection: None,
+                animation: at_once,
+            })
+            .collect();
+        commands.extend(
+            self.surfaces
+                .iter()
+                .map(|surface| Command::SurfaceGone(surface.name().to_owned())),
+        );
+        for pane in self.panes.iter().filter(|pane| !pane.leaving()) {
+            let id = pane.id().get();
+            commands.push(Command::ShowMinimized { id, shown: false });
+            commands.push(Command::Clear {
+                id,
+                animation: at_once,
+            });
+        }
+        self.apply(Outcome {
+            commands,
+            ..Outcome::default()
+        });
     }
 
     /// The window manager a session starts with: the one `which` says, or,
@@ -1281,7 +1359,9 @@ impl Solium {
             Err(err) => err,
         };
         tracing::error!(?err, "the window manager would not start");
-        let (scripts, said) = match Scripts::start_again(crate::wm::Which::Safe, Vec::new()) {
+        let within = crate::wm::Settings::default().load;
+        let shipped = Scripts::start_again(crate::wm::Which::Safe, Vec::new(), within);
+        let (scripts, said) = match shipped {
             Ok(scripts) => (
                 Some(scripts),
                 format!(
@@ -1322,6 +1402,10 @@ impl Solium {
     /// that stops as often, by nothing.
     /// `tests::a_window_manager_that_goes_is_started_again_and_a_problem_says_so`.
     pub(crate) fn restart_wm(&mut self) {
+        // The session is ending: nothing is started for the moment left.
+        if matches!(self.request, Some(Request::Quit)) {
+            return;
+        }
         let Some(mut scripts) = self.scripts.take() else {
             return;
         };
@@ -1334,25 +1418,43 @@ impl Solium {
         let named_in = scripts.named_in();
         let shipped_only = scripts.safe();
         let window = scripts.settings.restart_window.as_secs_f64();
+        let within = scripts.settings.load;
         let start =
             self.wm_restarts
                 .stopped(std::time::Instant::now(), &scripts.settings, shipped_only);
         drop(scripts);
         self.watch_wm();
         tracing::error!(why, ?start, "the window manager stopped");
+        self.forget_wm(!matches!(start, crate::wm::Start::Again));
         let again = format!("the window manager {why}. It was started again.");
-        let shipped = |keeps: crate::wm::Keeps| Scripts::start_again(crate::wm::Which::Safe, keeps);
+        let shipped = |keeps: crate::wm::Keeps| {
+            Scripts::start_again(
+                crate::wm::Which::Safe,
+                keeps,
+                crate::wm::Settings::default().load,
+            )
+        };
         let (started, said) = match start {
             crate::wm::Start::Again if shipped_only => (Some(shipped(keeps)), again),
-            crate::wm::Start::Again => (
-                // One that will not start at all is no better than one
-                // that keeps stopping.
-                Some(Scripts::start_again(which, keeps.clone()).or_else(|err| {
-                    tracing::error!("{err:#}");
-                    shipped(keeps)
-                })),
-                again,
-            ),
+            crate::wm::Start::Again => {
+                match Scripts::start_again(which, keeps.clone(), within) {
+                    Ok(scripts) => (Some(Ok(scripts)), again),
+                    // One that will not start at all is no better than one
+                    // that keeps stopping.
+                    Err(err) => {
+                        tracing::error!("{err:#}");
+                        self.forget_wm(true);
+                        (
+                            Some(shipped(keeps)),
+                            format!(
+                                "the window manager {why}, and would not start again: {err:#}. \
+                                 The shipped configuration is running in its place: reload to \
+                                 run yours again."
+                            ),
+                        )
+                    }
+                }
+            }
             crate::wm::Start::Shipped => (
                 Some(shipped(keeps)),
                 format!(

@@ -247,7 +247,7 @@ interface types {
 
     /// A document: a tree of tables, numbers, text and booleans, as a
     /// settings section and a kept table are. Its nodes, the first the
-    /// root.
+    /// root, each of the others in one table and no more.
     type doc = list<doc-node>;
 
     /// A document the compositor holds for the window manager under a name

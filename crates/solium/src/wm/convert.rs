@@ -5,15 +5,24 @@
 use solium_wm_protocol as wire;
 
 /// A settings document off the wire as the compositor's own, or why it is
-/// not one: a node index past the end, or a table that holds itself.
+/// not one: a node index past the end, a table that holds itself, or a node
+/// in two tables, which a few hundred bytes of would be read as billions.
 pub(crate) fn doc(nodes: &[wire::DocNode]) -> Result<crate::script::Doc, String> {
-    doc_at(nodes, 0, 0)
+    let mut unread = nodes.len();
+    doc_at(nodes, 0, 0, &mut unread)
 }
 
 /// How deep a document is followed: the depth its Lua conversion allows.
 const DOC_DEPTH: usize = 32;
 
-fn doc_at(nodes: &[wire::DocNode], at: u32, depth: usize) -> Result<crate::script::Doc, String> {
+/// `unread` is how many more nodes a tree of these could still have: each
+/// is in one table, so none is read twice.
+fn doc_at(
+    nodes: &[wire::DocNode],
+    at: u32,
+    depth: usize,
+    unread: &mut usize,
+) -> Result<crate::script::Doc, String> {
     use crate::script::{Doc, DocTable};
     if depth > DOC_DEPTH {
         return Err(format!("a document nested deeper than {DOC_DEPTH}"));
@@ -22,6 +31,9 @@ fn doc_at(nodes: &[wire::DocNode], at: u32, depth: usize) -> Result<crate::scrip
         .ok()
         .and_then(|at| nodes.get(at))
         .ok_or_else(|| format!("a document's node {at} is past its end"))?;
+    *unread = unread
+        .checked_sub(1)
+        .ok_or("a document with a node in two tables")?;
     Ok(match node {
         wire::DocNode::Nil => Doc::Nil,
         wire::DocNode::Boolean(on) => Doc::Bool(*on),
@@ -32,15 +44,19 @@ fn doc_at(nodes: &[wire::DocNode], at: u32, depth: usize) -> Result<crate::scrip
         wire::DocNode::Table(table) => {
             let mut read = DocTable::default();
             for item in &table.list {
-                read.list.push(doc_at(nodes, *item, depth + 1)?);
+                read.list.push(doc_at(nodes, *item, depth + 1, unread)?);
             }
             for field in &table.fields {
-                read.fields
-                    .insert(field.name.clone(), doc_at(nodes, field.node, depth + 1)?);
+                read.fields.insert(
+                    field.name.clone(),
+                    doc_at(nodes, field.node, depth + 1, unread)?,
+                );
             }
             for numbered in &table.numbered {
-                read.numbered
-                    .insert(numbered.key, doc_at(nodes, numbered.node, depth + 1)?);
+                read.numbered.insert(
+                    numbered.key,
+                    doc_at(nodes, numbered.node, depth + 1, unread)?,
+                );
             }
             Doc::Table(read)
         }
@@ -133,10 +149,16 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         W::ResizeHold(wire::WindowFlag { id, on: held }) => Command::ResizeHold { id, held },
         W::DragGrip(grip) => Command::DragGrip {
             id: grip.id,
-            along: (grip.share_x, grip.share_y),
-            by: (grip.dx, grip.dy),
+            along: (
+                number("a grip", grip.share_x)?,
+                number("a grip", grip.share_y)?,
+            ),
+            by: (number("a grip", grip.dx)?, number("a grip", grip.dy)?),
         },
-        W::Click(wire::Point { x, y }) => Command::Click { x, y },
+        W::Click(wire::Point { x, y }) => Command::Click {
+            x: place("a click", x)?,
+            y: place("a click", y)?,
+        },
         W::Power(wire::Power { monitor, on }) => Command::Power { monitor, on },
         W::Decoration(name) => Command::Decoration { name },
         W::SurfaceGone(name) => Command::SurfaceGone(name),
@@ -152,21 +174,24 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         }
         W::Present(present) => Command::Present {
             id: present.id,
-            rect: present.rect.map(rect),
-            opacity: present.opacity,
-            client_opacity: present.client_opacity,
+            rect: present.rect.map(rect).transpose()?,
+            opacity: opacity(present.opacity)?,
+            client_opacity: opacity(present.client_opacity)?,
             matrix: present.matrix.map(matrix).transpose()?,
             deform: present.deform.map(deform).transpose()?,
-            z: present.z,
-            pivot: (present.pivot.x, present.pivot.y),
+            z: number("a depth", present.z)?,
+            pivot: (
+                number("a pivot", present.pivot.x)?,
+                number("a pivot", present.pivot.y)?,
+            ),
             animation: animation(&present.motion)?,
             channels: channels(&present.channels, &present.motion)?,
         },
         W::PresentFrom(present) => Command::PresentFrom {
             id: present.id,
-            rect: rect(present.rect),
-            opacity: present.opacity,
-            client_opacity: present.client_opacity,
+            rect: rect(present.rect)?,
+            opacity: opacity(present.opacity)?,
+            client_opacity: opacity(present.client_opacity)?,
             animation: animation(&present.motion)?,
             channels: channels(&present.channels, &present.motion)?,
             deform: present.deform.map(deform).transpose()?,
@@ -220,7 +245,7 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         },
         W::Place(place) => Command::Place {
             id: place.id,
-            rect: rect(place.rect),
+            rect: rect(place.rect)?,
             animation: animation(&place.motion)?,
             tile: place.tile,
             moved: place.moved,
@@ -529,12 +554,42 @@ fn configure(
     })
 }
 
-fn rect(rect: wire::Rect) -> crate::script::Rect {
-    crate::script::Rect {
-        x: rect.x,
-        y: rect.y,
-        w: rect.w,
-        h: rect.h,
+/// The furthest from the first monitor's corner anything is put, and the
+/// largest anything is made, in logical pixels: far past any desktop, and
+/// near enough that the compositor's own whole numbers hold it, with its
+/// sums. A division by a monitor of no width is a place past it.
+const FARTHEST: f64 = solium_wm_protocol::space::FARTHEST;
+
+/// A number of the window manager's, or why it is none.
+fn number<T: Into<f64> + Copy>(what: &str, value: T) -> Result<T, String> {
+    if value.into().is_finite() {
+        Ok(value)
+    } else {
+        Err(format!("{what} of {}", value.into()))
+    }
+}
+
+fn opacity<T: Into<f64> + Copy>(value: Option<T>) -> Result<Option<T>, String> {
+    value.map(|value| number("an opacity", value)).transpose()
+}
+
+/// A coordinate or a length on the desktop.
+fn place(what: &str, value: f64) -> Result<f64, String> {
+    if value.abs() <= FARTHEST {
+        Ok(value)
+    } else {
+        Err(format!("{what} at {value}, which is no place"))
+    }
+}
+
+fn rect(rect: wire::Rect) -> Result<crate::script::Rect, String> {
+    let wire::Rect { x, y, w, h } = rect;
+    if [x, y, w, h].iter().all(|side| side.abs() <= FARTHEST) {
+        Ok(crate::script::Rect { x, y, w, h })
+    } else {
+        Err(format!(
+            "a rectangle of {w} by {h} at {x}, {y}, which is no place"
+        ))
     }
 }
 
@@ -698,6 +753,9 @@ fn matrix(matrix: wire::Matrix) -> Result<crate::mat4::Mat4, String> {
     let values: [f32; 16] = matrix
         .try_into()
         .map_err(|values: Vec<f32>| format!("a matrix of {} numbers, not 16", values.len()))?;
+    if !values.iter().all(|value| value.is_finite()) {
+        return Err("a matrix with a number that is not one".to_owned());
+    }
     Ok(crate::mat4::Mat4(values))
 }
 
@@ -765,7 +823,7 @@ pub(crate) fn deform(deform: wire::Deform) -> Result<crate::script::DeformSpec, 
         axis: deform.axis,
         progress: deform.progress,
         aim: match deform.aim {
-            wire::Aim::Rect(at) => crate::script::Aim::Rect(rect(at)),
+            wire::Aim::Rect(at) => crate::script::Aim::Rect(rect(at)?),
             wire::Aim::Window(id) => crate::script::Aim::Window(id),
             wire::Aim::Surface(name) => crate::script::Aim::Surface(name),
         },
@@ -782,10 +840,14 @@ fn warp(warp: wire::Warp) -> Result<crate::script::Warp, String> {
     use crate::script::{Interrupt, WarpTo};
     Ok(crate::script::Warp {
         to: match warp.to {
-            wire::WarpTo::Point(wire::Point { x, y }) => WarpTo::Point { x, y },
-            wire::WarpTo::Window(wire::WindowSpot { id, x, y }) => {
-                WarpTo::Window { id, at: (x, y) }
-            }
+            wire::WarpTo::Point(wire::Point { x, y }) => WarpTo::Point {
+                x: place("a warp", x)?,
+                y: place("a warp", y)?,
+            },
+            wire::WarpTo::Window(wire::WindowSpot { id, x, y }) => WarpTo::Window {
+                id,
+                at: (number("a warp", x)?, number("a warp", y)?),
+            },
         },
         motion: warp.motion.as_ref().map(animation).transpose()?,
         interrupt: match warp.interrupt {
@@ -916,6 +978,50 @@ mod tests {
         for edge in wire::touch::RESIZE_EDGES {
             assert!(super::resize_edge(edge).is_some(), "{edge}");
         }
+    }
+
+    /// **A place that is none is refused, and named**: a window manager
+    /// that divides by a monitor of no width asks for one at infinity, which
+    /// the compositor's whole numbers do not hold.
+    #[test]
+    fn a_rectangle_that_is_no_place_is_refused() {
+        let place = |x: f64, w: f64| {
+            super::commands_of(wire::Command::Place(wire::Place {
+                id: 1,
+                rect: wire::Rect {
+                    x,
+                    y: 0.0,
+                    w,
+                    h: 600.0,
+                },
+                motion: wire::Motion::default(),
+                tile: true,
+                moved: false,
+            }))
+            .len()
+        };
+        assert_eq!(place(f64::INFINITY, 800.0), 0);
+        assert_eq!(place(f64::NAN, 800.0), 0);
+        assert_eq!(place(0.0, 1e12), 0);
+        assert_eq!(place(-5000.0, 800.0), 1, "off every screen is a place");
+    }
+
+    /// **A document is a tree**: tables that share their children are a few
+    /// nodes that would be read as a million.
+    #[test]
+    fn a_document_with_a_node_in_two_tables_is_refused() {
+        let table = |list: Vec<u32>| {
+            wire::DocNode::Table(wire::DocTable {
+                list,
+                fields: Vec::new(),
+                numbered: Vec::new(),
+            })
+        };
+        let mut shared: Vec<_> = (1..=20).map(|next| table(vec![next, next])).collect();
+        shared.push(wire::DocNode::Nil);
+        assert!(super::doc(&shared).is_err());
+        let tree = [table(vec![1, 2]), wire::DocNode::Nil, table(Vec::new())];
+        assert!(super::doc(&tree).is_ok());
     }
 
     #[test]

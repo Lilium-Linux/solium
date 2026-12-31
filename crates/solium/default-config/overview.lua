@@ -133,7 +133,11 @@ end
 
 sol.bind("super+space", overview.toggle)
 
+-- And after this window manager stopped and was started again, which took
+-- its grab with it.
 if overview.active then
+    sol.grab_input(true)
+    sol.status("overview")
     showing(true)
 end
 

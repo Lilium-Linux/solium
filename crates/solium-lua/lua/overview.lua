@@ -175,7 +175,11 @@ sol.bind("super+space", overview.toggle)
 
 -- Still up after a reload, so Escape is still the way out:
 -- `escape_leaves_the_overview_after_a_reload`.
+-- And after this window manager stopped and was started again, which took
+-- its grab with it.
 if overview.active then
+    sol.grab_input(true)
+    sol.status("overview")
     showing(true)
 end
 

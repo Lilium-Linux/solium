@@ -336,7 +336,7 @@ fn a_window_manager_with_nothing_to_answer_is_never_one_that_stopped() {
 /// file.
 #[test]
 fn the_shipped_configuration_loads_by_itself() {
-    let scripts = Scripts::start_again(crate::wm::Which::Safe, Vec::new())
+    let scripts = Scripts::start_again(crate::wm::Which::Safe, Vec::new(), Duration::from_secs(10))
         .expect("the shipped configuration");
     assert!(scripts.safe());
     assert_eq!(
@@ -736,4 +736,93 @@ fn a_frame_waits_for_the_notices_of_a_window_manager_that_keeps_up() {
         1,
         "it answered in time, so it is waited for again"
     );
+}
+
+/// **A window manager that does not read holds nothing up**: what its
+/// socket has no room for is kept, whole and in order, and goes out as it
+/// reads. It is given up on for saying nothing (`stalled`), and not for a
+/// write that did not fit.
+#[test]
+fn a_window_manager_that_does_not_read_holds_nothing_up() {
+    let (mut scripts, mut hand) = Hand::with(Vec::new());
+    scripts.settings.ask = Duration::ZERO;
+    // Each window's title is part of what is told of it, so a batch is a
+    // few kilobytes and a hundred of them are more than a socket holds.
+    let desk = |turn: usize| {
+        let mut snapshot = one_screen(&[1, 2]);
+        for window in &mut snapshot.windows {
+            window.title = format!("{turn} {}", "x".repeat(4000));
+        }
+        snapshot
+    };
+    let told = Instant::now();
+    let reading = std::thread::spawn(move || {
+        // Long enough that a write that waits for it is seen to have.
+        std::thread::sleep(Duration::from_secs(1));
+        (0..200).map(|_| hand.batch()).collect::<Vec<_>>()
+    });
+    for turn in 0..200 {
+        scripts.relayout(desk(turn));
+    }
+    assert!(
+        told.elapsed() < Duration::from_millis(900),
+        "a write waited: {:?}",
+        told.elapsed()
+    );
+    assert!(!scripts.down(), "{:?}", scripts.why_down());
+    while !reading.is_finished() {
+        scripts.hear_ready();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let serials = reading.join().expect("read");
+    assert!(serials.into_iter().eq(1..=200), "each of them, in order");
+}
+
+/// **A window manager that never stops writing gives the compositor its
+/// turn**: what it wrote is read a part at a time, so a loop with no pause
+/// in it slows the desktop down and does not stop it.
+#[test]
+fn a_window_manager_that_never_stops_writing_gives_the_compositor_its_turn() {
+    let (mut scripts, mut hand) = Hand::with(Vec::new());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = std::sync::Arc::clone(&stop);
+    let begun = Instant::now();
+    let writing = std::thread::spawn(move || {
+        let status = wire::Command::Status("x".repeat(100_000));
+        // At most a few seconds, so that a failure is a failure and not a
+        // test that never ends.
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed)
+            && begun.elapsed() < Duration::from_secs(3)
+        {
+            hand.write(&Message::Submit(vec![status.clone()]));
+        }
+        hand
+    });
+    while scripts.late.is_empty() {
+        scripts.hear_ready();
+    }
+    let turn = Instant::now();
+    scripts.hear_ready();
+    let took = turn.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Room for the write it may be in the middle of.
+    while !writing.is_finished() {
+        scripts.hear_ready();
+    }
+    drop(writing.join().expect("written"));
+    assert!(took < Duration::from_secs(1), "one turn took {took:?}");
+}
+
+/// **A frame does not wait for a window manager that already owes an
+/// answer**, whatever was sent to it since: that wait has been had.
+#[test]
+fn a_frame_waits_for_nothing_while_an_older_answer_is_owed() {
+    let (mut scripts, _hand) = Hand::with(Vec::new());
+    let wait = Duration::from_millis(150);
+    scripts.settings.ask = wait;
+    scripts.relayout(empty_snapshot());
+    scripts.timers_due(&[(1, true)], empty_snapshot());
+    let told = Instant::now();
+    scripts.before_frame();
+    assert!(told.elapsed() < wait / 2, "{:?}", told.elapsed());
 }

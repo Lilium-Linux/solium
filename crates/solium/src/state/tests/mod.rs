@@ -555,6 +555,193 @@ fn a_window_manager_that_goes_is_started_again_and_a_problem_says_so() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// What the overlay says of the window manager.
+fn wm_problems(state: &Solium) -> Vec<String> {
+    state
+        .effects
+        .problems()
+        .iter()
+        .filter(|problem| problem.effect == "wm")
+        .map(|problem| problem.message.clone())
+        .collect()
+}
+
+/// The window manager ends as one that crashed does.
+fn end_wm(state: &mut Solium) {
+    state
+        .scripts
+        .as_mut()
+        .expect("a window manager")
+        .link
+        .end_peer();
+    crate::wm::settle(state);
+}
+
+/// **A grab goes with the window manager that took it**: the one started
+/// in its place knows of no mode to leave, and with the grab still held no
+/// window would have the keyboard or the pointer again. Its status, the
+/// mode's name, goes too.
+#[test]
+fn a_grab_goes_with_the_window_manager_that_took_it() {
+    let (_display, mut state, directory) = state_running(
+        "state-wm-grab",
+        r#"sol.bind("super+g", function() sol.grab_input(true) sol.status("mode") end)"#,
+    );
+    assert!(state.trigger("super+g"));
+    assert!(state.script_grab);
+    assert_eq!(state.status, "mode");
+    end_wm(&mut state);
+    assert!(state.scripts.is_some());
+    assert!(!state.script_grab);
+    assert_eq!(state.status, "");
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// **What a window manager posed is undone when another takes its place**:
+/// the shipped configuration, started when the user's will not start again,
+/// has no name for its groups. And the overlay says which is running.
+#[test]
+fn what_a_window_manager_posed_is_undone_when_another_takes_its_place() {
+    let (_display, mut state, directory) = state_running(
+        "state-wm-posed",
+        r#"sol.group("mine", { windows = { 1 } })"#,
+    );
+    let posed = |state: &Solium| {
+        state
+            .groups
+            .poses(state.clock.now())
+            .any(|(name, _)| name == "mine")
+    };
+    assert!(posed(&state));
+    std::fs::write(directory.join("init.lua"), "this is not Lua").expect("writing");
+    end_wm(&mut state);
+    let scripts = state.scripts.as_ref().expect("the shipped one");
+    assert!(scripts.safe());
+    assert!(!posed(&state));
+    let said = wm_problems(&state);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("would not start again")
+            && said[0].ends_with("reload to run yours again."),
+        "{said:?}"
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// A state whose window manager is played by hand, taken on as a session
+/// takes one.
+fn state_by_hand(
+    settings: impl FnOnce(&mut crate::wm::Settings),
+) -> (TestDisplay, Solium, crate::wm::link::tests::Hand) {
+    let display = TestDisplay::new().expect("creating a test wayland display");
+    let mut state = Solium::new(display.handle());
+    let (mut scripts, hand) =
+        crate::wm::link::tests::Hand::with(vec![solium_wm_protocol::Command::Listen(Vec::new())]);
+    scripts.settings.ask = std::time::Duration::from_millis(5);
+    settings(&mut scripts.settings);
+    state.start_scripts(Some(scripts));
+    (display, state, hand)
+}
+
+/// **The last word of a window manager that goes is taken**: one that asks
+/// for the session's end and exits has ended it, and is not started again.
+#[test]
+fn the_last_word_of_a_window_manager_that_goes_is_taken() {
+    let (_display, mut state, mut hand) = state_by_hand(|_| {});
+    hand.write(&solium_wm_protocol::Message::Submit(vec![
+        solium_wm_protocol::Command::Quit,
+    ]));
+    drop(hand);
+    crate::wm::settle(&mut state);
+    assert!(matches!(state.request, Some(Request::Quit)));
+    assert_eq!(wm_problems(&state), Vec::<String>::new());
+}
+
+/// Read what the compositor sent up to its next `reload`, and the serial of
+/// the last batch before it.
+fn until_reload(hand: &mut crate::wm::link::tests::Hand) -> u64 {
+    let mut last = 0;
+    loop {
+        match hand.read() {
+            solium_wm_protocol::Message::Batch(batch) => last = batch.serial,
+            solium_wm_protocol::Message::Reload => return last,
+            other => panic!("neither a batch nor a reload: {other:?}"),
+        }
+    }
+}
+
+/// An answer to a reload that binds `combo`.
+fn loaded_binding(combo: &str) -> solium_wm_protocol::Message {
+    use solium_wm_protocol as wire;
+    wire::Message::Reloaded(wire::Reloaded::Loaded(wire::Answer {
+        commands: vec![wire::Command::Declare(wire::Declarations {
+            bindings: vec![wire::Binding {
+                combo: combo.to_owned(),
+                note: None,
+                repeating: false,
+                locked: false,
+                inhibited: false,
+            }],
+            unbound: Vec::new(),
+            unknown: Vec::new(),
+            notes: Vec::new(),
+        })],
+        ..wire::Answer::default()
+    }))
+}
+
+/// **A reload answered late is still taken on**: the window manager runs
+/// what it loaded, so its keys are the ones it declared then. And of two
+/// reloads the last is the one that counts, whichever answer comes first.
+#[test]
+fn a_reload_answered_late_is_still_taken_on() {
+    let (_display, mut state, mut hand) =
+        state_by_hand(|wm| wm.load = std::time::Duration::from_millis(5));
+    state.reload();
+    until_reload(&mut hand);
+    state.reload();
+    until_reload(&mut hand);
+    let binds = |state: &Solium, combo: &str| {
+        state
+            .scripts
+            .as_ref()
+            .is_some_and(|scripts| scripts.has_binding(combo))
+    };
+    hand.write(&loaded_binding("super+1"));
+    crate::wm::settle(&mut state);
+    assert!(!binds(&state, "super+1"), "another was asked for since");
+    hand.write(&loaded_binding("super+2"));
+    crate::wm::settle(&mut state);
+    assert!(binds(&state, "super+2"));
+    assert!(!binds(&state, "super+1"));
+}
+
+/// **An answer owed at a reload is the old configuration's**: what it asks
+/// for is applied before the old one's timers end, so none of them is left
+/// running for a configuration that never set it.
+#[test]
+fn an_answer_owed_at_a_reload_is_the_old_configurations() {
+    use solium_wm_protocol as wire;
+    let (_display, mut state, mut hand) = state_by_hand(|_| {});
+    // `startup`'s, the first batch, which nothing has answered.
+    hand.answer(
+        1,
+        false,
+        vec![
+            wire::Command::Timer(wire::Timer {
+                id: 5,
+                after_ms: 100.0,
+                period_ms: Some(100.0),
+            }),
+            wire::Command::Status("old".to_owned()),
+        ],
+    );
+    hand.write(&loaded_binding("super+n"));
+    state.reload();
+    assert_eq!(state.status, "old", "it was applied");
+    assert!(state.timers.is_empty());
+}
+
 /// **A window manager that will not start gives way to the shipped
 /// configuration, and a problem says why**: a session starts with the
 /// shipped bindings and the reason on screen, never with no window manager

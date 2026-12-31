@@ -55,6 +55,45 @@ pub fn write(writer: &mut impl Write, message: &Message) -> io::Result<()> {
     writer.write_all(&encode(message))
 }
 
+/// Frames on their way to a socket that is not waited for: what it will not
+/// take now is kept, whole and in order, for when it will. A peer that has
+/// stopped reading costs the writer memory, and never a wait.
+#[derive(Debug, Default)]
+pub struct Writer {
+    unsent: Vec<u8>,
+}
+
+impl Writer {
+    /// Add a message after the ones waiting.
+    pub fn push(&mut self, message: &Message) {
+        self.unsent.extend_from_slice(&encode(message));
+    }
+
+    /// Write what a non-blocking socket takes, and keep the rest.
+    pub fn flush(&mut self, socket: &mut impl Write) -> io::Result<()> {
+        let mut sent = 0;
+        let written = loop {
+            let Some(left) = self.unsent.get(sent..).filter(|left| !left.is_empty()) else {
+                break Ok(());
+            };
+            match socket.write(left) {
+                Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => sent += count,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                Err(err) => break Err(err),
+            }
+        };
+        self.unsent.drain(..sent);
+        written
+    }
+
+    /// How many bytes wait to be written.
+    pub fn waiting(&self) -> usize {
+        self.unsent.len()
+    }
+}
+
 /// Frames read so far, and the part of one still arriving.
 #[derive(Debug)]
 pub struct Reader {
@@ -174,7 +213,7 @@ impl Reader {
 mod tests {
     use std::os::unix::net::UnixStream;
 
-    use super::{FrameError, Reader, encode, write};
+    use super::{FrameError, Reader, Writer, encode, write};
     use crate::{Answer, Batch, Change, Command, Event, Message, Rect};
 
     fn batch() -> Message {
@@ -277,6 +316,31 @@ mod tests {
             reader.next_message().expect("decodes"),
             Some(Message::Goodbye("x".repeat(300)))
         );
+    }
+
+    /// A socket takes a couple of hundred kilobytes before a write to it
+    /// waits. A writer that does not wait keeps what is left, and a reader
+    /// that comes to it late reads every message, whole and in order.
+    #[test]
+    fn what_a_full_socket_will_not_take_is_kept_and_sent_later() {
+        let (mut ours, mut theirs) = UnixStream::pair().expect("a socket pair");
+        ours.set_nonblocking(true).expect("non-blocking");
+        theirs.set_nonblocking(true).expect("non-blocking");
+        let mut writer = Writer::default();
+        let message = |index: usize| Message::Goodbye(format!("{index}:{}", "x".repeat(300_000)));
+        for index in 0..4 {
+            writer.push(&message(index));
+            writer.flush(&mut ours).expect("written, or kept");
+        }
+        assert!(writer.waiting() > 0, "more than a socket holds");
+        let mut reader = Reader::default();
+        let mut read = Vec::new();
+        while read.len() < 4 {
+            read.extend(reader.read_ready(&mut theirs).expect("read"));
+            writer.flush(&mut ours).expect("written, or kept");
+        }
+        assert_eq!(writer.waiting(), 0);
+        assert!((0..4).map(message).eq(read));
     }
 
     #[test]

@@ -92,8 +92,14 @@ pub(crate) fn settle(state: &mut Solium) {
     // them while the loop sleeps.
     scripts.flush();
     scripts.stalled(std::time::Instant::now());
-    if scripts.down() {
+    let down = scripts.down();
+    // What it said before it went, or before its new configuration, is
+    // applied before either: its last word may be `quit`.
+    state.apply_late();
+    if down {
         state.restart_wm();
+    } else {
+        state.take_late_reload();
     }
     state.apply_late();
 }

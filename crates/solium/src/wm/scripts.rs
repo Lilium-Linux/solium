@@ -32,7 +32,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use solium_wm_protocol::{self as wire, Message};
@@ -212,6 +212,10 @@ pub(crate) struct Scripts {
     spellings: std::collections::HashMap<String, String>,
     /// How long its answers took.
     timing: crate::wm::timing::Timing,
+    /// The reloads it was asked for and has not answered.
+    reloads: u32,
+    /// The answer to the last of them, which came after it was waited for.
+    reloaded_late: Option<wire::Reloaded>,
 }
 
 /// What a window manager kept, by name, as the compositor holds it.
@@ -225,14 +229,16 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 impl Scripts {
     /// Start the window manager `which` says, cold.
     pub(crate) fn load(which: impl Into<Which>) -> Result<Self> {
-        Self::load_reading(which.into(), StoreReads::default(), Vec::new())
+        let within = Settings::default().load;
+        Self::load_reading(which.into(), StoreReads::default(), Vec::new(), within)
     }
 
     /// Start the window manager `which` says in place of one that stopped,
-    /// handing it what that one kept. Started safe ([`Which::Safe`]) it is
+    /// handing it what that one kept, and wait `within` for it, which is
+    /// how long that one said its configuration takes to load. Started safe ([`Which::Safe`]) it is
     /// the shipped one, reading nothing of the user's own.
-    pub(crate) fn start_again(which: Which, keeps: Keeps) -> Result<Self> {
-        Self::load_reading(which, StoreReads::default(), keeps)
+    pub(crate) fn start_again(which: Which, keeps: Keeps, within: Duration) -> Result<Self> {
+        Self::load_reading(which, StoreReads::default(), keeps, within)
     }
 
     /// Start the window manager for `solium --check`: as [`Self::load`]
@@ -240,16 +246,21 @@ impl Scripts {
     /// broken file stays where it is and is said in [`Self::check_notes`]
     /// (#473).
     pub(crate) fn load_for_check(which: impl Into<Which>) -> Result<Self> {
-        Self::load_reading(which.into(), StoreReads::checking(), Vec::new())
+        let within = Settings::default().load;
+        Self::load_reading(which.into(), StoreReads::checking(), Vec::new(), within)
     }
 
-    fn load_reading(which: Which, stores: StoreReads, keeps: Keeps) -> Result<Self> {
+    fn load_reading(
+        which: Which,
+        stores: StoreReads,
+        keeps: Keeps,
+        within: Duration,
+    ) -> Result<Self> {
         let stores = Rc::new(stores);
         let answers = Answers {
             snapshot: None,
             stores: Rc::clone(&stores),
         };
-        let within = Settings::default().load;
         let (chosen, said) = Chosen::read();
         for line in &said {
             tracing::warn!(file = ?Chosen::file(), "{line}");
@@ -344,6 +355,8 @@ impl Scripts {
             at: 0.0,
             spellings: std::collections::HashMap::new(),
             timing: crate::wm::timing::Timing::default(),
+            reloads: 0,
+            reloaded_late: None,
         };
         scripts.declarations_in(&loaded);
         scripts.listens_in(&loaded);
@@ -497,7 +510,8 @@ impl Scripts {
         let Some(serial) = self.flying else {
             return;
         };
-        if self.slow || self.down() {
+        // Nor while an answer from before is owed: that wait has been had.
+        if self.slow || self.down() || self.behind() {
             return;
         }
         let Some(sent) = self
@@ -585,8 +599,17 @@ impl Scripts {
                         change: pending.change,
                     });
                 }
-                Ok(Some(Message::Reloaded(reloaded))) if awaited == Awaited::Reloaded => {
-                    return Some(Heard::Reloaded(reloaded));
+                // Reloads are answered in the order they were asked for, so
+                // the one waited for is the last of them.
+                Ok(Some(Message::Reloaded(reloaded))) if self.reloads > 0 => {
+                    self.reloads -= 1;
+                    if self.reloads > 0 {
+                        tracing::debug!("a reload asked for again since, answered; left out");
+                    } else if awaited == Awaited::Reloaded {
+                        return Some(Heard::Reloaded(reloaded));
+                    } else {
+                        self.reloaded_late = Some(reloaded);
+                    }
                 }
                 Ok(Some(Message::Submit(commands))) => self.submitted(commands),
                 Ok(Some(Message::Goodbye(why))) => {
@@ -610,6 +633,7 @@ impl Scripts {
     /// without waiting: its answers are in [`Self::late`] afterwards.
     pub(crate) fn hear_ready(&mut self) {
         if !self.down() {
+            self.link.begin();
             self.hear(Awaited::Nothing, None);
         }
     }
@@ -776,22 +800,51 @@ impl Scripts {
         if self.down() {
             bail!("the window manager has stopped");
         }
-        self.link.send(&Message::Reload)?;
-        let within = {
-            #[cfg(test)]
-            {
-                self.settings.load.max(PATIENCE)
-            }
-            #[cfg(not(test))]
-            {
-                self.settings.load
-            }
-        };
+        if let Err(err) = self.link.send(&Message::Reload) {
+            self.failed(&err);
+            return Err(err);
+        }
+        self.reloads += 1;
+        self.reloaded_late = None;
+        let within = self.settings.load;
+        #[cfg(test)]
+        let within = if self.patient { PATIENCE } else { within };
         let loaded = match self.hear(Awaited::Reloaded, Some(Instant::now() + within)) {
             Some(Heard::Reloaded(wire::Reloaded::Loaded(loaded))) => loaded,
             Some(Heard::Reloaded(wire::Reloaded::Failed(why))) => bail!(why),
+            _ if self.down() => bail!(
+                "the window manager {}",
+                self.why_down().unwrap_or("has stopped")
+            ),
+            // Taken when it comes ([`Self::take_late_reload`]).
             _ => bail!("the window manager did not load the configuration again within {within:?}"),
         };
+        self.reloaded_with(loaded);
+        Ok(())
+    }
+
+    /// Take the answer to a reload that came after it was waited for,
+    /// if one has: whether the window manager now runs what it loaded, and
+    /// is to be started on it as [`Self::reload`]'s caller does. It says
+    /// which keys it binds and what it listens to, so left out, the window
+    /// manager and the compositor would be on two configurations.
+    pub(crate) fn take_late_reload(&mut self) -> bool {
+        match self.reloaded_late.take() {
+            Some(wire::Reloaded::Loaded(loaded)) => {
+                self.reloaded_with(loaded);
+                true
+            }
+            Some(wire::Reloaded::Failed(why)) => {
+                tracing::warn!(why, "the configuration did not load again");
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// The window manager loaded its configuration again, `loaded` being
+    /// what that asked for: nothing of the old one's is kept.
+    fn reloaded_with(&mut self, loaded: wire::Answer) {
         self.loaded_stores = self.stores.take_read();
         self.declare(wire::Declarations {
             bindings: Vec::new(),
@@ -810,7 +863,6 @@ impl Scripts {
         // what the old one kept under a name this one never asks for is
         // nobody's.
         self.keeps.clear();
-        Ok(())
     }
 
     /// What the window manager keeps, as it last said, taken from it: for
