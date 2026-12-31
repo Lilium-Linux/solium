@@ -145,6 +145,8 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             Command::ShowMinimized { id, shown }
         }
         W::KeepAbove(wire::KeepAbove { id, on }) => Command::KeepAbove { id, on },
+        W::Stack(order) => Command::Stack(order),
+        W::Border(border) => a_border(border)?,
         W::DragHold(wire::WindowFlag { id, on: held }) => Command::DragHold { id, held },
         W::ResizeHold(wire::WindowFlag { id, on: held }) => Command::ResizeHold { id, held },
         W::DragGrip(grip) => Command::DragGrip {
@@ -593,6 +595,44 @@ fn rect(rect: wire::Rect) -> Result<crate::script::Rect, String> {
     }
 }
 
+/// The widest side a border may have, in logical pixels: a mistake in a
+/// window manager covers no monitor with it.
+const WIDEST_BORDER: i32 = 1024;
+
+/// A window's plain border, its colour multiplied by its alpha as it is
+/// drawn. A channel past 0 or 1 is the nearer of them; one that is no number
+/// refuses the command.
+/// `tests::a_border_is_held_to_what_can_be_drawn`.
+fn a_border(border: wire::Border) -> Result<crate::script::Command, String> {
+    let wire::Border {
+        id,
+        width,
+        colour: wire::Colour { r, g, b, a },
+    } = border;
+    if ![r, g, b, a].iter().all(|channel| channel.is_finite()) {
+        return Err(format!(
+            "the colour of window {id}'s border is not a colour"
+        ));
+    }
+    let a = a.clamp(0.0, 1.0);
+    let side = |width: i32| width.clamp(0, WIDEST_BORDER);
+    Ok(crate::script::Command::Border {
+        id,
+        widths: crate::decoration::Insets {
+            top: side(width.top),
+            right: side(width.right),
+            bottom: side(width.bottom),
+            left: side(width.left),
+        },
+        colour: [
+            r.clamp(0.0, 1.0) * a,
+            g.clamp(0.0, 1.0) * a,
+            b.clamp(0.0, 1.0) * a,
+            a,
+        ],
+    })
+}
+
 fn curve(easing: &wire::Easing) -> crate::present::Curve {
     use crate::present::Curve;
     match easing {
@@ -978,6 +1018,37 @@ mod tests {
         for edge in wire::touch::RESIZE_EDGES {
             assert!(super::resize_edge(edge).is_some(), "{edge}");
         }
+    }
+
+    /// **A border is held to what can be drawn**: its colour multiplied by
+    /// its alpha, a channel past 1 at 1, a side below nothing none, and one
+    /// wider than a monitor held; a colour with no number in it is refused.
+    #[test]
+    fn a_border_is_held_to_what_can_be_drawn() {
+        let border = |width: i32, r: f32| {
+            super::commands_of(wire::Command::Border(wire::Border {
+                id: 7,
+                width: wire::Insets {
+                    top: width,
+                    left: -4,
+                    ..wire::Insets::default()
+                },
+                colour: wire::Colour {
+                    r,
+                    g: 0.5,
+                    b: 0.0,
+                    a: 0.5,
+                },
+            }))
+        };
+        match border(2_000_000, 7.0).as_slice() {
+            [crate::script::Command::Border { id, widths, colour }] => {
+                assert_eq!((*id, widths.top, widths.left), (7, 1024, 0));
+                assert_eq!(*colour, [0.5, 0.25, 0.0, 0.5]);
+            }
+            other => panic!("one border, not {other:?}"),
+        }
+        assert!(border(3, f32::NAN).is_empty(), "no colour");
     }
 
     /// **A place that is none is refused, and named**: a window manager

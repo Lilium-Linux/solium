@@ -301,6 +301,11 @@ pub(crate) struct Solium {
     /// `tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`.
     pub(crate) focus_history: Vec<u64>,
 
+    /// The order the window manager has the windows in, the lowest first, by
+    /// script id: `stack`. Empty when it leaves that to what was last
+    /// raised. See `Self::stack_in_order`.
+    pub(crate) stacking: Vec<u64>,
+
     /// Where the keyboard goes when the window that has it closes, word by
     /// word until one finds a window: `config.focus.after_close` for the
     /// mode in charge, handed over with `focus_mode` (#128). With no
@@ -1541,6 +1546,7 @@ impl Solium {
             surfaces: crate::scripted::Surfaces::default(),
             published: crate::models::Published::default(),
             focus_history: Vec::new(),
+            stacking: Vec::new(),
             after_close: crate::successor::Successor::UNCONFIGURED.to_vec(),
             keyboard_left: None,
             urgent: std::collections::HashSet::new(),
@@ -2355,10 +2361,10 @@ impl Solium {
         // window in the space and in the space's order — the ordering is the
         // other half of what this call is for.
         //
-        // Put in order first for the windows kept above (#424), so the order
-        // the panes take, and so what is drawn and what is clicked, has them
-        // over the rest: `Self::stack_kept_above`.
-        self.stack_kept_above();
+        // Put in order first for the windows kept above (#424) and the order
+        // a window manager gave, so the order the panes take, and so what is
+        // drawn and what is clicked, is that one: `Self::stack_in_order`.
+        self.stack_in_order();
         let stack: Vec<(Window, Rectangle<i32, Logical>)> = self
             .space
             .elements()

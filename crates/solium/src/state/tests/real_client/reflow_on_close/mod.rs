@@ -4797,6 +4797,126 @@ mod above {
         let screen = Rectangle::new((0, 0).into(), (1920, 1080).into());
         assert_eq!(desk.state.lifted_on(screen), Some(b.pane), "and is lifted");
     }
+
+    /// The windows stacked in this order from now on, the lowest first, and
+    /// the frame's stack taken.
+    fn stacked(desk: &mut Desk, order: &[&Opened]) {
+        let order = order.iter().map(|opened| opened.pane.get()).collect();
+        desk.state.stack(order);
+        desk.state.sync_panes();
+    }
+
+    /// **A window the window manager's order has under another stays under
+    /// it**, whatever raises it: the keyboard, a place of it, a click. What
+    /// is drawn on top is what is clicked, so the press where the two
+    /// overlap is the upper one's.
+    #[test]
+    fn a_listed_window_stays_where_the_list_has_it_whatever_raises_it() {
+        let (mut desk, a, b) = two();
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "`b` was raised last");
+
+        stacked(&mut desk, &[&b, &a]);
+        assert_eq!(under(&desk, BOTH), Some(a.pane), "as the list has them");
+
+        focus(&mut desk, b.pane);
+        assert_eq!(under(&desk, BOTH), Some(a.pane), "the keyboard raises none");
+        assert!(
+            desk.state.is_focused(&window_of(&desk, b.pane)),
+            "and is `b`'s all the same"
+        );
+
+        let window = window_of(&desk, b.pane);
+        desk.state.space.raise_element(&window, false);
+        desk.state.sync_panes();
+        assert_eq!(under(&desk, BOTH), Some(a.pane), "nor does the space");
+
+        // With no list, the last raised is over the rest again.
+        stacked(&mut desk, &[]);
+        assert_eq!(under(&desk, BOTH), Some(a.pane), "nothing jumps");
+        focus(&mut desk, b.pane);
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "and a raise raises");
+    }
+
+    /// A window the list does not have, a new one, is over every one it has;
+    /// and one kept above is over the others whatever the list says.
+    #[test]
+    fn an_unlisted_window_and_a_kept_one_are_over_the_listed() {
+        let (mut desk, a, b) = two();
+        stacked(&mut desk, &[&b]);
+        assert_eq!(under(&desk, BOTH), Some(a.pane), "`a` is not listed");
+
+        stacked(&mut desk, &[&b, &a]);
+        desk.state.keep_above(b.pane, Some(true));
+        desk.state.sync_panes();
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "`b` is kept above");
+    }
+
+    /// **A modal dialog is never under the window it belongs to**, however
+    /// the list has the two.
+    #[test]
+    fn a_listed_dialog_is_never_under_its_window() {
+        let (mut desk, a, b) = two();
+        b.toplevel.set_parent(Some(&a.toplevel));
+        desk.pump();
+        // As `xdg_dialog_v1.set_modal` leaves it.
+        smithay::wayland::compositor::with_states(
+            window_of(&desk, b.pane)
+                .toplevel()
+                .expect("an xdg window")
+                .wl_surface(),
+            |states| {
+                states
+                    .data_map
+                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .expect("its toplevel")
+                    .lock()
+                    .expect("its attributes")
+                    .modal = true;
+            },
+        );
+
+        stacked(&mut desk, &[&b, &a]);
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "over its window");
+    }
+
+    /// **A reload starts with no order and no borders**: a window the last
+    /// configuration listed is raised by a click again, and none is left in
+    /// a border nobody will take away.
+    #[test]
+    fn a_reload_forgets_the_order_and_the_borders() {
+        let (mut desk, a, b) = two();
+        stacked(&mut desk, &[&b, &a]);
+        let widths = crate::decoration::Insets {
+            top: 3,
+            right: 3,
+            bottom: 3,
+            left: 3,
+        };
+        let colour = [1.0, 0.0, 0.0, 1.0];
+        let border = crate::script::Command::Border {
+            id: a.pane.get(),
+            widths,
+            colour,
+        };
+        desk.state.apply(crate::script::Outcome {
+            commands: vec![border],
+            ..crate::script::Outcome::default()
+        });
+        let shown = |desk: &Desk| {
+            desk.state
+                .panes
+                .get(a.pane)
+                .and_then(Pane::shown_border)
+                .map(|border| (border.widths, border.colour))
+        };
+        assert_eq!(shown(&desk), Some((widths, colour)), "drawn");
+
+        desk.state.reload();
+        desk.pump();
+        assert_eq!(shown(&desk), None, "and gone with who drew it");
+        focus(&mut desk, b.pane);
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "the raise raises");
+    }
 }
 
 mod frames;

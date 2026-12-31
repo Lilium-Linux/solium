@@ -952,6 +952,15 @@ impl Solium {
                         self.redraw = true;
                     }
                 }
+                Command::Border { id, widths, colour } => {
+                    let pane = self.panes.by_script_id(id).map(Pane::id);
+                    if let Some(pane) = pane.and_then(|pane| self.panes.get_mut(pane))
+                        && pane.set_border(widths, colour)
+                    {
+                        self.redraw = true;
+                    }
+                }
+                Command::Stack(order) => self.stack(order),
                 Command::Spawn { program, args } => self.spawn(&program, &args),
                 Command::Run { program, args } => self.run(&program, &args),
                 Command::RunRead(request) => self.run_read(request),
@@ -1475,6 +1484,9 @@ impl Solium {
             self.runs.stop_all();
             self.timers.clear();
             self.files.reload();
+            // And what it held over the windows is nobody's: a window it
+            // listed would never be raised by a click again.
+            self.forget_stack_and_borders();
         }
         self.effects.clear_problems_of("wm");
         self.effects
@@ -1534,6 +1546,7 @@ impl Solium {
                 // over is not left on screen
                 // (`decoration::tests::a_reload_starts_the_frames_values_afresh`).
                 self.decorations.clear_values(&mut self.panes);
+                self.forget_stack_and_borders();
                 // Likewise: the old declaration is the previous session's,
                 // and a configuration that stops calling `workspaces`
                 // must publish none, not what it last said. `workspaces.lua`

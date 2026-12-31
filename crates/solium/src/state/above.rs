@@ -1,12 +1,15 @@
-//! A window kept above the others (#424): `keep-above`, and the one place
-//! the stack is put in order for it.
+//! A window kept above the others (#424), `keep-above`, the order a window
+//! manager gives the windows, `stack`, and the one place the stack is put in
+//! order for both.
 //!
 //! The stack is the space's order, which `sync_panes` hands to the panes and
 //! so to both the renderer and every hit test. Kept-above windows are moved
 //! over the rest there, once, before it is read: so what is drawn on top is
 //! what is clicked, and a click or the keyboard raising a window -- which
 //! raises it to the very top of the space -- raises it only among its own
-//! kind. Fullscreen, the bars and the lock are bands of their own
+//! kind. A window manager's order is held the same way: whatever raises a
+//! window it listed, it is back in its place before anything reads the
+//! stack. Fullscreen, the bars and the lock are bands of their own
 //! (`crate::stack`) and are not touched.
 
 use crate::script::Parentage;
@@ -28,7 +31,39 @@ enum Band {
     FocusedFullscreen,
 }
 
+/// Where the window manager's list has a window within its [`Band`], and how
+/// many dialogs deep over that place it is.
+type Rank = (usize, usize);
+
+/// A window the list does not have: over every one it has, in the usual
+/// order among themselves.
+const UNLISTED: Rank = (usize::MAX, 0);
+
 impl Solium {
+    /// Have the windows stacked in `order`, the lowest first, from now on.
+    /// `tests::real_client::reflow_on_close::above::a_listed_window_stays_where_the_list_has_it_whatever_raises_it`.
+    pub(crate) fn stack(&mut self, order: Vec<u64>) {
+        if self.stacking == order {
+            return;
+        }
+        self.stacking = order;
+        self.stack_in_order();
+        self.redraw = true;
+    }
+
+    /// Let go of what a window manager held over the windows' looks: the
+    /// order it gave them, which leaves each where it is, and the borders it
+    /// drew round them.
+    /// `tests::real_client::reflow_on_close::above::a_reload_forgets_the_order_and_the_borders`.
+    pub(crate) fn forget_stack_and_borders(&mut self) {
+        self.stacking.clear();
+        for pane in self.panes.iter_mut() {
+            if pane.set_border(crate::decoration::Insets::NONE, [0.0; 4]) {
+                self.redraw = true;
+            }
+        }
+    }
+
     /// Keep `pane`'s window above every window that is not, or stop; `None`
     /// toggles it. The space's stack is put in order at once, and the
     /// frame's layers are told `keptAbove` at their next draw.
@@ -48,34 +83,74 @@ impl Solium {
         // raise. Turned off, it stays where it is in the stack, which is over
         // them, until something else is raised over it, as a window clicked
         // last would.
-        self.stack_kept_above();
+        self.stack_in_order();
         self.redraw = true;
     }
 
-    /// Put the space's stack in order for the windows kept above: every
-    /// window of a higher [`Band`] over every window of a lower one, each
-    /// band in the order it had. Nothing at all when no window is kept above,
-    /// which is every desktop that never asks. Called by `sync_panes` before
-    /// it reads the stack.
+    /// Put the space's stack in order: every window of a higher [`Band`] over
+    /// every window of a lower one, each band in the window manager's order
+    /// ([`Rank`]), and otherwise in the order it had. Nothing at all when no
+    /// window is kept above and no order was given, which is every desktop
+    /// that never asks. Called by `sync_panes` before it reads the stack.
     /// `tests::real_client::reflow_on_close::above::a_focused_fullscreen_window_covers_one_kept_above`.
-    pub(crate) fn stack_kept_above(&mut self) {
-        if !self.panes.iter().any(Pane::above) {
+    pub(crate) fn stack_in_order(&mut self) {
+        if self.stacking.is_empty() && !self.panes.iter().any(Pane::above) {
             return;
         }
         // Bottom to top, as the space has them.
-        let stack: Vec<(Band, Window)> = self
+        let deep = self.panes.iter().count();
+        let stack: Vec<((Band, Rank), Window)> = self
             .space
             .elements()
-            .map(|window| (self.band_of(window), window.clone()))
+            .map(|window| {
+                let place = (self.band_of(window), self.rank_of(window, deep));
+                (place, window.clone())
+            })
             .collect();
         if stack.windows(2).all(|pair| pair[0].0 <= pair[1].0) {
             return;
         }
         let mut ordered = stack;
-        // Stable, so each band keeps the order it had.
-        ordered.sort_by_key(|(band, _)| *band);
+        // Stable, so windows of one place keep the order they had.
+        ordered.sort_by_key(|(place, _)| *place);
         for (_, window) in &ordered {
             self.space.raise_element(window, false);
+        }
+    }
+
+    /// Where the window manager's order has `window`. A modal dialog is
+    /// never under the window it belongs to, whatever the list says, up its
+    /// chain of parents and no further than `deep`, so a cycle of them ends.
+    /// A window on its way out, or shrinking back from fullscreen or
+    /// maximised, is over the listed ones until it has: they are what it is
+    /// uncovering.
+    /// `tests::real_client::reflow_on_close::above::a_listed_dialog_is_never_under_its_window`.
+    fn rank_of(&self, window: &Window, deep: usize) -> Rank {
+        let Some(pane) = self.panes.of(window) else {
+            return UNLISTED;
+        };
+        if pane.leaving() || pane.shrinking().is_some() {
+            return UNLISTED;
+        }
+        let Some(own) = self
+            .stacking
+            .iter()
+            .position(|listed| *listed == pane.id().get())
+        else {
+            return UNLISTED;
+        };
+        if deep == 0 || !self.is_modal(window) {
+            return (own, 0);
+        }
+        let Parentage::Window(parent) = self.parent_of(window) else {
+            return (own, 0);
+        };
+        let Some(parent) = self.panes.by_script_id(parent).and_then(Pane::client) else {
+            return (own, 0);
+        };
+        match self.rank_of(parent, deep - 1) {
+            UNLISTED => UNLISTED,
+            (under, depth) => (own, 0).max((under, depth + 1)),
         }
     }
 

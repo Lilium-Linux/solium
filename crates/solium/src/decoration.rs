@@ -1426,7 +1426,9 @@ impl Decoration {
             // The client is in the order because the order is the frame's, and
             // a walk that left it out would be a second list. It has no
             // property to take.
-            crate::render::Piece::Client | crate::render::Piece::Slot(..) => {}
+            crate::render::Piece::Client
+            | crate::render::Piece::Border
+            | crate::render::Piece::Slot(..) => {}
         });
         asked.first().copied()
     }
@@ -2931,7 +2933,7 @@ fn say_what_was_built(dir: &Path, decoration: &Decoration) {
     crate::render::pane_pieces(&mut order, |into, piece| match piece {
         crate::render::Piece::Layers(depth) => into.extend(decoration.layers_at(depth)),
         crate::render::Piece::Client => into.push("<the client>"),
-        crate::render::Piece::Slot(..) => {}
+        crate::render::Piece::Border | crate::render::Piece::Slot(..) => {}
     });
     // The reach as well as the order, because a style that looks wrong raises
     // two questions and neither is answerable from the screen. "The spikes are

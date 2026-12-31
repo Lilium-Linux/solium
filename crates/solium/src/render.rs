@@ -458,22 +458,46 @@ pub(crate) fn over_part(
     }
 }
 
-/// What a pane's warp capture holds past its outer rectangle: its style's
-/// layers' bleed, all of them, a dormant layer's too, so one waking during
-/// a flight is not cut and does not change the capture's size; none for a
-/// bare pane. The same while its window loads as once its application has
+/// What is drawn of a pane past its outer rectangle, and so what its warp's
+/// capture holds there: its style's layers' bleed, all of them, a dormant
+/// layer's too, so one waking during a flight is not cut and does not change
+/// the capture's size; the window manager's border; none for a bare pane. The same while its window loads as once its application has
 /// arrived, so a present across that handover keeps its part and its grid.
 /// A decoration needs Qt, so what is done with the bleed is what is tested
 /// ([`pane_part`], `offscreen::pane_capture`).
 pub(crate) fn capture_bleed(state: &Solium, pane: crate::pane::PaneId) -> crate::style::Bleed {
-    state
-        .panes
-        .get(pane)
-        .and_then(Pane::decoration)
-        .map_or_else(
-            crate::style::Bleed::default,
-            crate::decoration::Decoration::bleed,
-        )
+    let Some(pane) = state.panes.get(pane) else {
+        return crate::style::Bleed::default();
+    };
+    let style = pane.decoration().map_or_else(
+        crate::style::Bleed::default,
+        crate::decoration::Decoration::bleed,
+    );
+    pane.shown_border()
+        .map_or(style, |border| with_border(style, border.widths))
+}
+
+/// The room `style`'s layers and a border of these `widths` take past a
+/// pane's rectangle. A pixel more than the border is wide: its edges are
+/// rounded to the monitor's pixels, and a capture's size is not.
+/// `tests::fitting::a_warped_panes_capture_has_room_for_its_border`.
+fn with_border(
+    style: crate::style::Bleed,
+    widths: crate::decoration::Insets,
+) -> crate::style::Bleed {
+    let room = |bleed: i32, width: i32| {
+        if width > 0 {
+            bleed.max(width + 1)
+        } else {
+            bleed
+        }
+    };
+    crate::style::Bleed {
+        top: room(style.top, widths.top),
+        right: room(style.right, widths.right),
+        bottom: room(style.bottom, widths.bottom),
+        left: room(style.left, widths.left),
+    }
 }
 
 /// `outer` grown by `bleed` on every side: the rectangle a warped pane's
@@ -4649,12 +4673,15 @@ pub(crate) enum Piece {
     /// The client's own surface and the popups above it — or, for a pane whose
     /// application has not arrived, the scene standing in for one.
     Client,
+    /// The window manager's plain border, outside the pane's rectangle.
+    Border,
     /// An effect's slot around a part of the pane (Ruling 15). Only
     /// [`pane_walk`] yields one.
     Slot(PaneSlot, Slot),
 }
 
-/// A pane's pieces, topmost first: `above`, `frame`, the client, `behind`.
+/// A pane's pieces, topmost first: `above`, `frame`, the client, the window
+/// manager's plain border, `behind`.
 ///
 /// **The order is stated here and nowhere else.** It is the whole point of the
 /// feature — a client's surface sitting *between* two layers the same style
@@ -4668,10 +4695,11 @@ pub(crate) enum Piece {
 /// for the offscreen pass a deformed window is drawn through. A tilted window
 /// has to carry its layers in the order it would have had flat, which is the
 /// second reason this is one array rather than three sequences of calls.
-pub(crate) const PANE_ORDER: [Piece; 4] = [
+pub(crate) const PANE_ORDER: [Piece; 5] = [
     Piece::Layers(Depth::Above),
     Piece::Layers(Depth::Frame),
     Piece::Client,
+    Piece::Border,
     Piece::Layers(Depth::Behind),
 ];
 
@@ -5731,6 +5759,7 @@ pub(crate) fn standing_elements(
         }
         Piece::Layers(_) | Piece::Slot(..) => (),
         Piece::Client => elements.extend(scene.take().into_iter().flatten()),
+        Piece::Border => elements.extend(border_elements(state.panes.get(pane), drawing)),
     });
     elements
 }
@@ -6748,14 +6777,7 @@ fn panes(
                 scale,
                 now,
             },
-            state
-                .panes
-                .get(pane)
-                .and_then(Pane::decoration)
-                .map_or_else(
-                    crate::style::Bleed::default,
-                    crate::decoration::Decoration::bleed,
-                ),
+            capture_bleed(state, pane),
         )
         .drawn;
         if frame.matrix.is_identity()
@@ -6793,6 +6815,9 @@ fn panes(
                     );
                 }
                 Piece::Client => elements.extend(client.take().into_iter().flatten()),
+                Piece::Border => {
+                    elements.extend(border_elements(state.panes.get(pane), drawing));
+                }
                 Piece::Slot(..) => {}
             });
             continue;
@@ -6849,6 +6874,9 @@ fn panes(
                     );
                 }
                 Piece::Layers(_) | Piece::Slot(..) => (),
+                Piece::Border => {
+                    elements.extend(border_elements(state.panes.get(pane), drawing));
+                }
                 Piece::Client => {
                     scene(
                         state, renderer, elements, pane, frame, outer.size, now, scale,
@@ -7133,6 +7161,7 @@ fn panes(
                 depth,
                 drawing,
             ),
+            Piece::Border => elements.extend(border_elements(state.panes.get(pane), drawing)),
             Piece::Slot(part, slot) => {
                 // The client's slots at the client's alpha, and none once it
                 // shows nothing; the pane's own at the pane's (#296).
@@ -7873,6 +7902,10 @@ fn flat_pane(
                     );
                 }
             }
+            Piece::Border => elements.extend(border_elements(
+                pane.and_then(|pane| state.panes.get(pane)),
+                drawing,
+            )),
             // A slot's result over its part at rest, unfaded: the client's
             // hole for the client, the pane's outer rectangle for the rest,
             // as the flat path's masks are at a zoom of one
@@ -8510,6 +8543,75 @@ pub(crate) fn background_elements(
                 ),
                 _ => Element::Solid(solid),
             }
+        })
+        .collect()
+}
+
+/// The four bands of a plain border of these `widths` round a pane drawn as
+/// `drawing` says, outside its rectangle: above and below, which have the
+/// corners, then the two sides. Scaled with the pane, each side by its own
+/// zoom, and never thinner than a pixel of the monitor.
+///
+/// The rectangle's corner and size are rounded apart, as a surface's are, so
+/// the bands meet the window with neither a gap nor an overlap at any scale.
+/// `tests::fitting::a_border_meets_its_window_at_every_scale`.
+pub(crate) fn border_strips(
+    drawing: crate::decoration::Drawing,
+    widths: crate::decoration::Insets,
+) -> [Rectangle<i32, Physical>; 4] {
+    let at: Point<i32, Physical> = drawing.rect.loc.to_physical_precise_round(drawing.scale);
+    let size: Size<i32, Physical> = drawing.rect.size.to_physical_precise_round(drawing.scale);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a border is held to 1024 logical pixels as it is asked for"
+    )]
+    let thick = |width: i32, zoom: f64| {
+        if width <= 0 {
+            0
+        } else {
+            (f64::from(width) * zoom * drawing.scale).round().max(1.0) as i32
+        }
+    };
+    let across = ratio(drawing.rect.size.w, drawing.outer.w);
+    let down = ratio(drawing.rect.size.h, drawing.outer.h);
+    let (top, bottom) = (thick(widths.top, down), thick(widths.bottom, down));
+    let (left, right) = (thick(widths.left, across), thick(widths.right, across));
+    let wide = left + size.w + right;
+    [
+        Rectangle::new((at.x - left, at.y - top).into(), (wide, top).into()),
+        Rectangle::new((at.x - left, at.y + size.h).into(), (wide, bottom).into()),
+        Rectangle::new((at.x - left, at.y).into(), (left, size.h).into()),
+        Rectangle::new((at.x + size.w, at.y).into(), (right, size.h).into()),
+    ]
+}
+
+/// The window manager's plain border round `pane`, at the pane's opacity:
+/// nothing when it has none, or when the pane is not seen.
+/// `tests::fitting::a_border_is_drawn_at_its_panes_opacity`.
+pub(crate) fn border_elements(
+    pane: Option<&Pane>,
+    drawing: crate::decoration::Drawing,
+) -> Vec<Element> {
+    let Some(border) = pane
+        .and_then(Pane::shown_border)
+        .filter(|_| drawing.alpha > 0.0)
+    else {
+        return Vec::new();
+    };
+    border_strips(drawing, border.widths)
+        .into_iter()
+        .zip(&border.ids)
+        .filter(|(strip, _)| strip.size.w > 0 && strip.size.h > 0)
+        .map(|(strip, id)| {
+            Element::Solid(
+                smithay::backend::renderer::element::solid::SolidColorRenderElement::new(
+                    id.clone(),
+                    strip,
+                    border.commit,
+                    border.colour.map(|channel| channel * drawing.alpha),
+                    Kind::Unspecified,
+                ),
+            )
         })
         .collect()
 }
@@ -10913,6 +11015,179 @@ pub(crate) mod tests {
             );
         }
 
+        /// How `rect` of a window composed at `outer` is drawn.
+        fn drawing(
+            rect: Rectangle<f64, Logical>,
+            outer: (i32, i32),
+            scale: f64,
+            alpha: f32,
+        ) -> crate::decoration::Drawing {
+            crate::decoration::Drawing {
+                rect,
+                outer: outer.into(),
+                alpha,
+                scale,
+                now: std::time::Duration::ZERO,
+            }
+        }
+
+        const THREE: crate::decoration::Insets = crate::decoration::Insets {
+            top: 3,
+            right: 3,
+            bottom: 3,
+            left: 3,
+        };
+
+        /// A pane at rest with a border `widths` wide of `colour`.
+        fn bordered(widths: crate::decoration::Insets, colour: [f32; 4]) -> crate::pane::Pane {
+            let mut pane = crate::pane::Pane::loading(
+                "kitty",
+                None,
+                Rectangle::new((100, 50).into(), (600, 400).into()),
+                std::path::PathBuf::new(),
+                None,
+                std::time::Duration::ZERO,
+            );
+            pane.set_border(widths, colour);
+            pane
+        }
+
+        /// **A border meets its window at every scale**: no gap, no overlap,
+        /// each side as thick as the others, and the corners covered once,
+        /// wherever the window stands.
+        #[test]
+        fn a_border_meets_its_window_at_every_scale() {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for at in [0.0, 7.0, 13.0, 101.0, 333.0] {
+                    let rect = Rectangle::<f64, Logical>::new(
+                        (at, at + 1.0).into(),
+                        (401.0, 303.0).into(),
+                    );
+                    let window: Rectangle<i32, Physical> = Rectangle::new(
+                        rect.loc.to_physical_precise_round(scale),
+                        rect.size.to_physical_precise_round(scale),
+                    );
+                    let strips =
+                        crate::render::border_strips(drawing(rect, (401, 303), scale, 1.0), THREE);
+                    let thick = strips[0].size.h;
+                    let around = Rectangle::<i32, Physical>::new(
+                        (window.loc.x - thick, window.loc.y - thick).into(),
+                        (window.size.w + 2 * thick, window.size.h + 2 * thick).into(),
+                    );
+                    let area = |rect: &Rectangle<i32, Physical>| rect.size.w * rect.size.h;
+                    let said = format!("at {at}, scale {scale}: {strips:?} round {window:?}");
+                    assert_eq!(
+                        strips.iter().map(area).sum::<i32>() + area(&window),
+                        area(&around),
+                        "everything covered once, {said}"
+                    );
+                    for (index, strip) in strips.iter().enumerate() {
+                        assert!(around.contains_rect(*strip), "inside, {said}");
+                        assert!(!strip.overlaps(window), "clear of the window, {said}");
+                        for other in &strips[index + 1..] {
+                            assert!(!strip.overlaps(*other), "and of each other, {said}");
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Drawn small, its border is as much thinner, and never gone; a
+        /// side with no width has no band.
+        #[test]
+        fn a_border_is_scaled_with_its_window() {
+            let small = Rectangle::new((10.0, 10.0).into(), (200.0, 100.0).into());
+            let strips = crate::render::border_strips(drawing(small, (600, 300), 1.0, 1.0), THREE);
+            assert_eq!(strips[0], physical(9, 9, 202, 1), "a third of three");
+            let tiny = Rectangle::new((10.0, 10.0).into(), (60.0, 30.0).into());
+            let strips = crate::render::border_strips(drawing(tiny, (600, 300), 1.0, 1.0), THREE);
+            assert_eq!(strips[2].size.w, 1, "and never under a pixel");
+
+            let top = crate::decoration::Insets {
+                top: 3,
+                ..crate::decoration::Insets::NONE
+            };
+            let pane = bordered(top, [1.0; 4]);
+            assert_eq!(
+                crate::render::border_elements(Some(&pane), drawing(small, (200, 100), 1.0, 1.0))
+                    .len(),
+                1,
+                "the one side asked for"
+            );
+        }
+
+        /// The colour each band of `pane`'s border is drawn in.
+        fn painted(pane: &crate::pane::Pane, alpha: f32) -> Vec<[f32; 4]> {
+            let rect = Rectangle::new((100.0, 50.0).into(), (600.0, 400.0).into());
+            crate::render::border_elements(Some(pane), drawing(rect, (600, 400), 1.0, alpha))
+                .iter()
+                .map(|element| match element {
+                    crate::render::Element::Solid(solid) => {
+                        let painted = solid.color();
+                        [painted.r(), painted.g(), painted.b(), painted.a()]
+                    }
+                    _ => panic!("a border is plain solids"),
+                })
+                .collect()
+        }
+
+        /// **A border fades with its window**, and is not there for one that
+        /// is not seen.
+        #[test]
+        fn a_border_is_drawn_at_its_panes_opacity() {
+            let pane = bordered(THREE, [1.0, 0.5, 0.0, 1.0]);
+            assert_eq!(painted(&pane, 0.5), vec![[0.5, 0.25, 0.0, 0.5]; 4]);
+            assert!(painted(&pane, 0.0).is_empty(), "gone with it");
+            assert!(
+                painted(&bordered(THREE, [0.0; 4]), 1.0).is_empty(),
+                "and one seen through entirely is none"
+            );
+        }
+
+        /// **A new colour is damage**: the tracker compares where an element
+        /// is and how opaque, not its colour, so the border says it changed.
+        /// Its bands stay the elements they were.
+        #[test]
+        fn a_new_colour_of_a_border_is_damage() {
+            let mut pane = bordered(THREE, [1.0, 0.0, 0.0, 1.0]);
+            let rect = Rectangle::new((100.0, 50.0).into(), (600.0, 400.0).into());
+            let drawn = |pane: &crate::pane::Pane| -> Vec<(Id, CommitCounter)> {
+                crate::render::border_elements(Some(pane), drawing(rect, (600, 400), 1.0, 1.0))
+                    .iter()
+                    .map(|element| (element.id().clone(), element.current_commit()))
+                    .collect()
+            };
+            let before = drawn(&pane);
+            assert!(!pane.set_border(THREE, [1.0, 0.0, 0.0, 1.0]), "the same");
+            assert_eq!(drawn(&pane), before, "is no damage");
+
+            assert!(pane.set_border(THREE, [0.0, 1.0, 0.0, 1.0]), "another");
+            for ((id, commit), (was, before)) in drawn(&pane).into_iter().zip(before) {
+                assert_eq!(id, was, "the same band");
+                assert_ne!(commit, before, "drawn again");
+            }
+        }
+
+        /// A warped pane's capture has room for the border, and a pixel for
+        /// its rounding; a side with none takes no more than its style does.
+        #[test]
+        fn a_warped_panes_capture_has_room_for_its_border() {
+            let style = crate::style::Bleed {
+                top: 10,
+                ..crate::style::Bleed::default()
+            };
+            let widths = crate::decoration::Insets { left: 0, ..THREE };
+            assert_eq!(
+                crate::render::with_border(style, widths),
+                crate::style::Bleed {
+                    top: 10,
+                    right: 4,
+                    bottom: 4,
+                    left: 0,
+                }
+            );
+        }
+
         /// **The background is drawn where the picture does not reach, and
         /// only there** (#233): one solid per strip that is not empty, in the
         /// background's colour, each under the pane's own identity for that
@@ -11525,6 +11800,7 @@ pub(crate) mod tests {
             super::pane_pieces(&mut order, |into, piece| match piece {
                 super::Piece::Layers(depth) => into.extend(decoration.layers_at(depth)),
                 super::Piece::Client => into.push("<client>"),
+                super::Piece::Border => {}
                 super::Piece::Slot(..) => into.push("<slot>"),
             });
 
@@ -11582,6 +11858,7 @@ pub(crate) mod tests {
                 into.extend(decoration.layers_at(depth).map(ToOwned::to_owned));
             }
             super::Piece::Client => into.push("<client>".to_owned()),
+            super::Piece::Border => {}
             super::Piece::Slot(part, slot) => into.push(format!("<{part:?} {slot:?}>")),
         });
         order
@@ -11619,6 +11896,7 @@ pub(crate) mod tests {
                                 .map(|name| (name.to_owned(), alpha)),
                         ),
                         super::Piece::Client => into.push(("<client>".to_owned(), alpha)),
+                        super::Piece::Border => {}
                         super::Piece::Slot(part, slot) => {
                             into.push((format!("<{part:?} {slot:?}>"), alpha));
                         }

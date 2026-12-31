@@ -234,6 +234,17 @@ pub(crate) enum Command {
         id: u64,
         fields: std::collections::BTreeMap<String, crate::json::Json>,
     },
+    /// Draw a plain border round a window, or take it away with no width:
+    /// `border`. `colour` is multiplied by its alpha, as it is drawn. See
+    /// `crate::pane::Border`.
+    Border {
+        id: u64,
+        widths: crate::decoration::Insets,
+        colour: [f32; 4],
+    },
+    /// The order the windows are stacked in, the lowest first, until it is
+    /// said again: `stack`. See `Solium::stack`.
+    Stack(Vec<u64>),
     /// End the session.
     Quit,
     /// Read the configuration again.

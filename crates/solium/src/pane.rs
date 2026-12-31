@@ -605,7 +605,7 @@ pub(crate) struct Pane {
     /// Whether this window is kept above every window that is not (#424):
     /// `keep-above`. The window's own state and not the configuration's,
     /// so a reload keeps it, and it goes with the pane when the window
-    /// closes. Read by `Solium::stack_kept_above`. See `WindowInfo::above`.
+    /// closes. Read by `Solium::stack_in_order`. See `WindowInfo::above`.
     above: bool,
     /// A window shrinking back out of fullscreen or maximised, until its
     /// shrink lands. `None` for every other pane, and cleared once it has
@@ -639,6 +639,36 @@ pub(crate) struct Pane {
     /// picture's own edge over, the default: `crate::edge::pieces`, at most
     /// `crate::edge::PIECES`. Read by `crate::edge::elements`.
     edges: [smithay::backend::renderer::element::Id; crate::edge::PIECES],
+    /// The plain border the window manager drew round this window: `border`.
+    border: Border,
+}
+
+/// A plain border round a window, outside its rectangle: a band of one
+/// colour on each side, `render::border_elements`.
+#[derive(Debug)]
+pub(crate) struct Border {
+    /// How wide each side is, in logical pixels.
+    pub(crate) widths: crate::decoration::Insets,
+    /// Multiplied by its alpha, as it is drawn.
+    pub(crate) colour: [f32; 4],
+    /// The damage tracker's identities for the bands: above, below, and the
+    /// two sides.
+    pub(crate) ids: [smithay::backend::renderer::element::Id; 4],
+    /// Moved on with the border: the tracker compares where a band is and
+    /// how opaque, and not its colour.
+    /// `render::tests::fitting::a_new_colour_of_a_border_is_damage`.
+    pub(crate) commit: smithay::backend::renderer::utils::CommitCounter,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self {
+            widths: crate::decoration::Insets::NONE,
+            colour: [0.0; 4],
+            ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            commit: smithay::backend::renderer::utils::CommitCounter::default(),
+        }
+    }
 }
 
 /// A window going back from fullscreen or maximised, for as long as it is
@@ -707,6 +737,7 @@ impl Pane {
             x11_refused_once: false,
             background: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             edges: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            border: Border::default(),
         }
     }
 
@@ -750,7 +781,34 @@ impl Pane {
             x11_refused_once: false,
             background: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             edges: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            border: Border::default(),
         }
+    }
+
+    /// Draw this border from now on: whether that is another than it had.
+    pub(crate) fn set_border(
+        &mut self,
+        widths: crate::decoration::Insets,
+        colour: [f32; 4],
+    ) -> bool {
+        if self.border.widths == widths && self.border.colour == colour {
+            return false;
+        }
+        self.border.widths = widths;
+        self.border.colour = colour;
+        self.border.commit.increment();
+        true
+    }
+
+    /// The border as it is drawn now: none with no width, seen through
+    /// entirely, or round a fullscreen window, which has nothing round it.
+    pub(crate) fn shown_border(&self) -> Option<&Border> {
+        let shown = self.border.widths != crate::decoration::Insets::NONE
+            && self.border.colour[3] > 0.0
+            && !self
+                .client()
+                .is_some_and(|window| crate::state::window_states(window).fullscreen);
+        shown.then_some(&self.border)
     }
 
     /// The client size limits the layouts were last told about. See the
