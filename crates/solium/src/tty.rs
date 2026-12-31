@@ -2671,6 +2671,9 @@ fn handle_input(
         _ => {}
     }
 
+    // Asked before the event is given away.
+    let blanket = asks_for_a_frame(&event);
+
     // The same entry point the nested backend uses: a binding, a profile or a
     // grab must not behave differently because libinput is underneath.
     crate::input::handle(&mut state.solium, region, event);
@@ -2707,7 +2710,22 @@ fn handle_input(
     // `settle_resize`, and the client heard where an edge was dragged that much
     // later: a frame of the glass style is 2.5 to 6.5 ms in the 2026-10-16 TTY
     // trace. This wiring needs a GPU, and no test reaches it.
-    state.solium.redraw = true;
+    if blanket {
+        state.solium.redraw = true;
+    }
+}
+
+/// Whether an event asks for a frame whatever came of it.
+///
+/// Every one but a mouse's movement, which asks for its own when the pointer
+/// moved (`input::pointer_relative`): a game that has locked the pointer has
+/// nothing drawn for it here, and a frame asked for on its behalf found
+/// nothing to draw and held the monitor until its next vblank, with the
+/// game's own frame behind it.
+/// `tests::a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does`,
+/// `state::tests::real_client::follow::a_mouse_moving_under_a_locked_pointer_asks_for_no_frame`.
+fn asks_for_a_frame<B: smithay::backend::input::InputBackend>(event: &InputEvent<B>) -> bool {
+    !matches!(event, InputEvent::PointerMotion { .. })
 }
 
 /// What a device got, for the log -- the issue's own "log what each device
@@ -2869,6 +2887,23 @@ pub(crate) fn answer_in(
 #[cfg(test)]
 mod tests {
     use super::{gone, nothing_in_flight, on_first_pass};
+
+    /// **A mouse's movement asks for its own frame, and no other event
+    /// does**: a button, and a device arriving, are drawn for whatever the
+    /// input path made of them.
+    #[test]
+    fn a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does() {
+        use crate::synth::{Synthetic, events_for_test};
+        let [motion, button] = events_for_test();
+        let arrived = smithay::backend::input::InputEvent::<Synthetic>::DeviceAdded {
+            device: crate::synth::SynthDevice,
+        };
+        assert_eq!(
+            [&motion, &button, &arrived].map(super::asks_for_a_frame),
+            [false, true, true],
+            "(a mouse moved, a button pressed, a device plugged in)"
+        );
+    }
 
     #[test]
     fn device_lifecycle_is_routed_without_outputs_but_positional_input_is_not() {
