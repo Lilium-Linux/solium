@@ -536,6 +536,10 @@ impl crate::render::Painted for LayerScene {
         self.scene.animation_in_flight()
     }
 
+    fn animation_unasked(&self) {
+        self.scene.animation_unasked();
+    }
+
     fn pacing(&self) -> crate::pacing::SceneId {
         self.scene.pacing()
     }
@@ -1041,12 +1045,20 @@ impl Decoration {
     /// effect's slots around that layer go (`render::around_layer`). With
     /// nothing to add it pushes nothing, so the list is what it was
     /// (`render::tests::with_no_slots_the_pane_walk_is_pane_order`).
+    ///
+    /// `owed` is whether the pass owes the next frame already, and no layer is
+    /// then asked whether it is still moving (`Drawn::drawing_owed`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what a pane's layers are drawn from, and what the pass already knows"
+    )]
     pub(crate) fn layer_elements(
         &mut self,
         renderer: &mut GlesRenderer,
         depth: Depth,
         look: &Look<'_>,
         drawing: Drawing,
+        owed: bool,
         into: &mut Vec<Element>,
         around: &mut dyn FnMut(&mut Vec<Element>, usize, bool),
     ) -> bool {
@@ -1120,7 +1132,14 @@ impl Decoration {
                 alpha: drawing.alpha * layer.opacity(),
                 kind: Kind::Unspecified,
             };
-            let drawn = layer.element(renderer, insets, size, placement, drawing.scale);
+            let drawn = layer.element(
+                renderer,
+                insets,
+                size,
+                placement,
+                drawing.scale,
+                owed || animating,
+            );
             around(into, layer.index, true);
             into.extend(drawn.element);
             around(into, layer.index, false);
@@ -2060,6 +2079,7 @@ impl LayerScene {
         size: (i32, i32),
         placement: Placement,
         scale: f64,
+        owed: bool,
     ) -> Drawn {
         let resized = self.buffer_size != size;
         self.buffer_size = size;
@@ -2069,7 +2089,7 @@ impl LayerScene {
         // title, a focus change -- counts as something to draw; an animation
         // step marked by `qml::tick` in `render::prepare` counts too, and that
         // is the one that keeps the loop going. See `render::Drawn`.
-        Drawn::drawing(self, |this| {
+        Drawn::drawing_owed(self, owed, |this| {
             // Two fields of one struct, borrowed at once: the scene is what
             // renders and the backing is what holds the result.
             let Self { scene, backing, .. } = this;

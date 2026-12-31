@@ -1315,6 +1315,65 @@ mod tests {
         });
     }
 
+    /// **A Transition not asked about is forgotten**: one that ended while
+    /// the pass owed its next frame anyway, and nobody looked, does not have
+    /// its next run judged by the old one's start and called stuck.
+    ///
+    /// The 100 ms transition is seen running once, ends unseen, and is run
+    /// again long after its length; asked then, the scene must say it moves.
+    #[test]
+    fn a_transition_not_asked_about_is_forgotten() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = build(
+                "solium-qml-test-wake-transition-unasked",
+                r"
+                import QtQuick
+
+                Item {
+                    id: root
+                    property bool go: false
+                    property real value: 0
+                    states: State {
+                        name: 'there'
+                        when: root.go
+                        PropertyChanges {
+                            target: root
+                            value: 1
+                        }
+                    }
+                    transitions: Transition {
+                        NumberAnimation {
+                            property: 'value'
+                            duration: 100
+                        }
+                    }
+                }
+                ",
+            );
+            let frames = |count: u32| {
+                for _ in 0..count {
+                    std::thread::sleep(Duration::from_millis(16));
+                    crate::qml::tick(now());
+                }
+            };
+
+            scene.set_bool("go", true);
+            let first = scene.animation_in_flight();
+            frames(30);
+            scene.animation_unasked();
+            scene.set_bool("go", false);
+            let second = scene.animation_in_flight();
+
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(
+                (first, second),
+                (true, true),
+                "(the transition seen moving, and its next run after one that ended unseen)"
+            );
+        });
+    }
+
     /// **A property is looked for once and read every time**: the names a
     /// frame's layers are asked for on every pass cost one search each, and
     /// what they answer is what the scene holds now, a group's too when the

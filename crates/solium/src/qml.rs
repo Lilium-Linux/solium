@@ -1638,6 +1638,16 @@ impl Scene {
         unsafe { ffi::solium_qml_scene_animating(self.scene, still) != 0 }
     }
 
+    /// The scene is not asked whether it moves this pass: a Transition seen
+    /// running is forgotten, since one that ended while nobody looked would
+    /// have its next run judged by the old one's start, and be called stuck.
+    /// `wake::tests::a_transition_not_asked_about_is_forgotten`.
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn animation_unasked(&self) {
+        // SAFETY: `self.scene` is non-null for the lifetime of `self`.
+        let _nothing = unsafe { ffi::solium_qml_scene_animating(self.scene, 1) };
+    }
+
     /// Keep the scene but stop it ticking, or start it again: its running
     /// Timers stopped and root animations paused, to start again when it is
     /// shown, and its changes asking for no frame. A native lock's scenes
