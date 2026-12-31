@@ -1291,7 +1291,7 @@ pub(crate) struct ResizeRequest {
     pub(crate) edges: ResizeEdge,
 }
 
-/// A request from the input layer that only the backend can honour.
+/// A request from the input layer or a script that only the backend can honour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     /// Switch to this virtual terminal.
