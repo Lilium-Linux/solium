@@ -186,6 +186,8 @@ mod ffi {
         pub(super) fn solium_qml_census_walks() -> u64;
         #[cfg(test)]
         pub(super) fn solium_qml_census_classes_found() -> c_int;
+        #[cfg(test)]
+        pub(super) fn solium_qml_property_lookups() -> u64;
         pub(super) fn solium_qml_scene_pointer(
             scene: *mut Scene,
             x: c_double,
@@ -1645,6 +1647,15 @@ impl Scene {
     pub(crate) fn set_quiet(&mut self, quiet: bool) {
         // SAFETY: `self.scene` is non-null for the lifetime of `self`.
         unsafe { ffi::solium_qml_scene_set_quiet(self.scene, c_int::from(quiet)) }
+    }
+
+    /// How many times a property's name has been looked up to read it, in this
+    /// process. `wake::tests::a_property_is_looked_for_once_and_read_every_time`.
+    #[cfg(test)]
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn property_lookups_for_test() -> u64 {
+        // SAFETY: reads one counter of the host's.
+        unsafe { ffi::solium_qml_property_lookups() }
     }
 
     /// How many scenes the census has walked in this process: what

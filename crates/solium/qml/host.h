@@ -453,6 +453,10 @@ int solium_qml_scene_set_json(SoliumQmlScene *scene, const char *path, const cha
  */
 int solium_qml_scene_get_int(const SoliumQmlScene *scene, const char *name);
 
+/* How many times this process has looked a property's name up to read it, for
+ * the test that it does so once a name and not once a read. */
+unsigned long long solium_qml_property_lookups(void);
+
 /* Read a bool property. Non-clearing: this is state QML owns and we observe.
  * Path-aware, exactly as solium_qml_scene_get_int is and for the same reason. */
 int solium_qml_scene_get_bool(const SoliumQmlScene *scene, const char *name);
