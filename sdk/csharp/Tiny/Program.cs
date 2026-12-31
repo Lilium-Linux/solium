@@ -45,6 +45,15 @@ internal sealed class Tiling : WindowManager
         {
             switch (each.KindCase)
             {
+                case Event.KindOneofCase.Startup:
+                    // The first thing it hears, and again after a reload:
+                    // the windows that are already there, the oldest first.
+                    _tiled.Clear();
+                    _tiled.AddRange(Desktop.Stacking
+                        .Where(id => Desktop.Windows.TryGetValue(id, out var window) && !window.Minimized)
+                        .Reverse());
+                    answer.Commands.Add(Arrange());
+                    break;
                 case Event.KindOneofCase.Opened:
                     // Placed in the answer to its opening, so it opens in
                     // its column and the others make room in the same frame.

@@ -164,6 +164,19 @@ impl Tiny {
         let mut commands = Vec::new();
         for event in events {
             match event {
+                // The first thing it hears, and again after a reload: the
+                // windows that are already there, the oldest first, when it
+                // was started in place of another.
+                Event::Startup => {
+                    self.tiled = self
+                        .mirror
+                        .windows()
+                        .filter(|window| !window.minimized)
+                        .map(|window| window.id)
+                        .collect();
+                    self.tiled.reverse();
+                    commands.extend(self.arrange());
+                }
                 Event::Opened(id) => {
                     self.tiled.push(id);
                     commands.extend(self.arrange());

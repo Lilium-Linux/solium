@@ -46,6 +46,18 @@ fn with_focus(mut snapshot: Snapshot, focused: u64) -> Snapshot {
     snapshot
 }
 
+/// **One started in place of another takes the windows that are there**,
+/// the oldest in the first column: a window manager that crashed, or was
+/// chosen with windows open, is told of no opening.
+#[test]
+fn a_window_manager_in_rust_takes_the_windows_that_are_already_there() {
+    let mut scripts = tiny();
+    let _ = scripts.startup();
+    // Top to bottom, so the first is the newest.
+    let outcome = scripts.started(one_screen(&[2, 1]));
+    assert_eq!(placed(&outcome), [(1, 0.0, 800.0), (2, 800.0, 800.0)]);
+}
+
 /// **A window manager written in Rust binds a key and places a window**:
 /// its bindings are the compositor's to answer a key from, a window that
 /// opens is placed where it says, its key does what it bound it to, and an

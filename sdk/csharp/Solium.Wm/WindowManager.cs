@@ -147,6 +147,8 @@ public abstract class WindowManager
     /// <summary>
     /// Send commands of the window manager's own, asked for by no batch:
     /// from a thread's result, say. They are applied in the order they come.
+    /// Any thread may call this; <see cref="Desktop"/> and <see cref="Ask"/>
+    /// are only for the one that handles batches.
     /// </summary>
     protected void Submit(IEnumerable<Command> commands)
     {

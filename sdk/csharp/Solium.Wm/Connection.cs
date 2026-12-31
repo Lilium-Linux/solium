@@ -18,6 +18,10 @@ public sealed class Connection : IDisposable
     private readonly Socket _socket;
     private readonly NetworkStream _stream;
 
+    /// <summary>Held for the whole of a frame, so that two threads' frames
+    /// never land in each other.</summary>
+    private readonly object _sending = new();
+
     private Connection(Socket socket)
     {
         _socket = socket;
@@ -31,7 +35,7 @@ public sealed class Connection : IDisposable
         return new Connection(new Socket(handle));
     }
 
-    /// <summary>Send one message, whole.</summary>
+    /// <summary>Send one message, whole. Any thread may.</summary>
     public void Send(Message message)
     {
         // Written to memory first, so the frame is one write on the socket
@@ -40,10 +44,13 @@ public sealed class Connection : IDisposable
         message.WriteDelimitedTo(frame);
         var bytes = frame.GetBuffer();
         var length = (int)frame.Length;
-        var sent = 0;
-        while (sent < length)
+        lock (_sending)
         {
-            sent += _socket.Send(bytes, sent, length - sent, SocketFlags.None);
+            var sent = 0;
+            while (sent < length)
+            {
+                sent += _socket.Send(bytes, sent, length - sent, SocketFlags.None);
+            }
         }
     }
 
