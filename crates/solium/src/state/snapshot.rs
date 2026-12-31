@@ -160,16 +160,6 @@ fn up_to_nul(mut name: String) -> String {
     name
 }
 
-#[cfg(test)]
-mod x11_names {
-    #[test]
-    fn a_name_ends_at_its_first_nul() {
-        assert_eq!(super::up_to_nul("b\0c".to_owned()), "b");
-        assert_eq!(super::up_to_nul("firefox".to_owned()), "firefox");
-        assert_eq!(super::up_to_nul("\0".to_owned()), "");
-    }
-}
-
 impl Solium {
     /// A window's application id, as the client set it.
     pub(crate) fn window_app_id(&self, window: &Window) -> String {
@@ -635,5 +625,15 @@ impl Solium {
             })
             .and_then(|element| self.panes.id_of(element))
             .map_or(Parentage::Unknown, |pane| self.parented(pane))
+    }
+}
+
+#[cfg(test)]
+mod x11_names {
+    #[test]
+    fn a_name_ends_at_its_first_nul() {
+        assert_eq!(super::up_to_nul("b\0c".to_owned()), "b");
+        assert_eq!(super::up_to_nul("firefox".to_owned()), "firefox");
+        assert_eq!(super::up_to_nul("\0".to_owned()), "");
     }
 }
