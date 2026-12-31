@@ -333,8 +333,8 @@ pointer for an **operation**:
    pressed ([below](#11-what-applications-ask)).
 2. It sends `operation-start`, with the cursor to show. From then on no
    application has the pointer.
-3. It is told `operation` as the pointer moves, at most once a frame: where
-   the pointer is, and `dx` and `dy`, **how far that is from where the
+3. It is told `operation` as the pointer moves, at most once a pass of the
+   compositor's loop and only the latest when it is behind: where the pointer is, and `dx` and `dy`, **how far that is from where the
    operation began**. The whole way and not the last step, so one that was
    never sent loses nothing: add it to where the window was at the start.
 4. The button comes up, and it is told the phase `released`, with the last
@@ -348,13 +348,14 @@ Moving a window with super and the left button is this, in Rust:
 
 ```rust
 Event::Key(combo) if combo == "super+button-left" => {
-    if let Some(id) = mirror.pointer_window {
-        held = Some((id, mirror.windows()[&id].rect));
+    let over = mirror.pointer_window.and_then(|id| mirror.window(id));
+    if let Some(window) = over {
+        held = Some((window.id, window.rect.clone()));
         commands.push(Command::OperationStart(Operation { cursor: None, free: false }));
     }
 }
 Event::Operation(told) => {
-    if let Some((id, start)) = held {
+    if let Some((id, start)) = held.clone() {
         let rect = Rect { x: start.x + told.dx, y: start.y + told.dy, ..start };
         commands.push(Command::Place(Place { id, rect, ..Place::default() }));
     }

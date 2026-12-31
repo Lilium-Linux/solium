@@ -414,6 +414,14 @@ fn a_window_is_dragged_by_a_bound_button() {
     desk.button(true);
     assert_eq!(desk.told(), ["button"]);
 
+    desk.river.wm.log.clear();
+    desk.mouse(300.3, 200.2);
+    assert_eq!(
+        desk.river.wm.log,
+        Vec::<String>::new(),
+        "less than a pixel is no reason for a sequence"
+    );
+
     desk.river
         .wm
         .rendering

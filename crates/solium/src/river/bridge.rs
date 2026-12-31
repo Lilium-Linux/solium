@@ -494,7 +494,11 @@ impl Bridge {
                 if let Some(operation) = &mut self.operation {
                     operation.by = (rounded(told.dx), rounded(told.dy));
                     operation.released |= told.phase != wire::OperationPhase::Moved;
-                    self.manage_wanted = true;
+                    // River counts whole pixels: less than one is nothing
+                    // to tell, and a sequence with nothing in it is work
+                    // for nothing, a thousand times a second.
+                    self.manage_wanted |= operation.told != operation.by
+                        || (operation.released && !operation.release_told);
                 }
             }
             _ => {}

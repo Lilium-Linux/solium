@@ -1785,9 +1785,9 @@ message Event {
     // The pointer is over another window, or over none: it moved
     // there, or a window moved under it.
     OptionalU64 pointer_over = 48;
-    // The pointer moved: where it is now. At most one a frame, and only
-    // the latest when the window manager is behind. Not told at the
-    // lock screen.
+    // The pointer moved: where it is now. At most one a pass of the
+    // compositor's loop, and only the latest when the window manager is
+    // behind. Not told at the lock screen.
     Point pointer_moved = 49;
   }
 }
