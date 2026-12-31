@@ -571,6 +571,25 @@ pub(crate) struct Solium {
     /// event a hosted scene is told carries.
     /// `tests::real_client::reflow_on_close::hosted::a_right_press_on_a_scene_reaches_it_as_the_right_button_with_shift_held`.
     pub(crate) pointer_buttons: u32,
+    /// Every button down, by its evdev code, the ones Qt has no name for
+    /// and the lock screen's included: what an operation lasts by.
+    pub(crate) buttons_down: std::collections::HashSet<u32>,
+    /// The first press of those held, or the last there was: where an
+    /// operation started now began. See [`crate::input::operation`].
+    pub(crate) last_press: Option<crate::input::operation::Press>,
+    /// The buttons whose press was a binding's, by evdev code, and the
+    /// binding: the release is no application's either, and is told.
+    /// `tests::real_client::follow::operation::a_bound_button_is_no_clients_and_its_release_is_told`.
+    pub(crate) buttons_bound: std::collections::HashMap<u32, String>,
+    /// The keys, by xkb keycode, the same way.
+    pub(crate) keys_bound: std::collections::HashMap<u32, String>,
+    /// The pointer operation the window manager started.
+    pub(crate) operation: Option<crate::input::operation::Operation>,
+    /// What the window manager has still to hear of it and of the bindings
+    /// let go: [`crate::input::operation::settle`].
+    pub(crate) pointer_told: Vec<crate::input::operation::Told>,
+    /// Where the pointer was when it was last told of it.
+    pub(crate) pointer_seen: crate::input::operation::Seen,
     /// A press a scene took, which holds the pointer for it until every
     /// button is up (Ruling 7).
     /// `tests::real_client::reflow_on_close::hosted::a_release_after_dragging_off_a_shell_button_reaches_the_scene`.
@@ -1457,6 +1476,13 @@ impl Solium {
             loading: crate::script::Loading::default(),
             hovered_frame: None,
             pointer_buttons: 0,
+            buttons_down: std::collections::HashSet::new(),
+            last_press: None,
+            buttons_bound: std::collections::HashMap::new(),
+            keys_bound: std::collections::HashMap::new(),
+            operation: None,
+            pointer_told: Vec::new(),
+            pointer_seen: crate::input::operation::Seen::default(),
             scene_press: None,
             touches: std::collections::HashMap::new(),
             touch_frame_pending: false,

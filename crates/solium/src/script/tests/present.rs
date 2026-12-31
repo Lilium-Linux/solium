@@ -319,6 +319,7 @@ fn a_script_binds_a_key_and_its_commands_come_back() {
             h: 866.0,
         },
         cursor: (0.0, 0.0),
+        pointer_window: None,
         screens: Vec::new(),
         text_input: None,
         problems: Vec::new(),

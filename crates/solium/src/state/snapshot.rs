@@ -344,6 +344,7 @@ impl Solium {
             shortcuts_owner: self.shortcuts_owner(),
             work_area: self.work_area().map(to_rect).unwrap_or_default(),
             cursor: (cursor.x, cursor.y),
+            pointer_window: self.window_pointed(),
             screens: self.screens(),
             text_input: self.text_field(),
             problems: self

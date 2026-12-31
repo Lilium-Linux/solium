@@ -94,6 +94,9 @@ fn same_stream(held: &wire::Event, new: &wire::Event) -> bool {
             held.id == new.id
         }
         (E::Renamed(held), E::Renamed(new)) => held == new,
+        (E::Operation(_), E::Operation(_))
+        | (E::PointerOver(_), E::PointerOver(_))
+        | (E::PointerMoved(_), E::PointerMoved(_)) => true,
         _ => false,
     }
 }
@@ -109,7 +112,12 @@ fn replaces(held: &wire::Event, new: &wire::Event) -> bool {
         (E::Dragged(held), E::Dragged(new)) | (E::Resizing(held), E::Resizing(new)) => {
             held.phase == "move" && new.phase == "move"
         }
-        (E::Renamed(_), E::Renamed(_)) => true,
+        (E::Operation(held), E::Operation(new)) => {
+            held.phase == wire::OperationPhase::Moved && new.phase == wire::OperationPhase::Moved
+        }
+        (E::Renamed(_), E::Renamed(_))
+        | (E::PointerOver(_), E::PointerOver(_))
+        | (E::PointerMoved(_), E::PointerMoved(_)) => true,
         _ => false,
     }
 }
@@ -139,6 +147,8 @@ pub(crate) struct Took {
     pub(crate) scroll: bool,
     /// A window's own resize.
     pub(crate) resize: bool,
+    /// What an application asks of its window, each kind by its name.
+    pub(crate) requests: std::collections::BTreeMap<&'static str, bool>,
 }
 
 /// The window manager, as the compositor talks to it: over its socket.

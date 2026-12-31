@@ -741,6 +741,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 // VT, where we never hear it, so a binding repeating on it
                 // stops here.
                 state.solium.held_binding = None;
+                // And every other key and button held, the same way: what a
+                // binding or the window manager's own drag had of it is over.
+                crate::input::operation::let_go(&mut state.solium);
+                state.solium.buttons_down.clear();
                 // Every device has to be handed back, and each one has to be
                 // handed back by us. libinput keeps polling fds the kernel has
                 // revoked otherwise, and the DRM device keeps a master lock
@@ -866,7 +870,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // one is applied once, here, however many times the mouse
             // reported it. See `settle_resize`.
             // And a move drag's last motion, told once (#452).
-            crate::input::grab::settle_drags(&mut state.solium, false);
+            crate::input::operation::end_of_pass(&mut state.solium);
             // What this pass told the window manager without waiting (its
             // fingers, its drags), sent, and answered in time for the
             // frame when one is about to be drawn: `wm::before_frame`.

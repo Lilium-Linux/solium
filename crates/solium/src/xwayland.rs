@@ -1034,8 +1034,8 @@ impl XwmHandler for Solium {
     /// the xdg request it mirrors is
     /// `state::tests::real_client::reflow_on_close::minimize::a_client_asking_to_be_minimized_is_minimized`.
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        if let Some(pane) = self.x11_pane(&window) {
-            self.minimize(pane);
+        if let Some(window) = self.x11_window(&window) {
+            self.client_minimize(&window);
         }
     }
 
@@ -1054,13 +1054,13 @@ impl XwmHandler for Solium {
     /// reading it and nested with `x11-probe`.
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(window) = self.x11_window(&window) {
-            self.fullscreen(&window, None);
+            self.client_fullscreen(&window, None);
         }
     }
 
     fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(window) = self.x11_window(&window) {
-            self.unfullscreen(&window);
+            self.client_unfullscreen(&window);
         }
     }
 

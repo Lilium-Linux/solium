@@ -146,6 +146,20 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         }
         W::KeepAbove(wire::KeepAbove { id, on }) => Command::KeepAbove { id, on },
         W::Stack(order) => Command::Stack(order),
+        W::OperationStart(wire::Operation { cursor, free }) => Command::OperationStart {
+            cursor: match cursor {
+                None => crate::input::grab::SHAPE,
+                Some(name) => name
+                    .parse()
+                    .map_err(|_| format!("`{name}` is not a cursor's name"))?,
+            },
+            free,
+        },
+        W::OperationEnd => Command::OperationEnd,
+        W::SetFullscreen(wire::SetFullscreen { id, on, monitor }) => {
+            Command::SetFullscreen { id, on, monitor }
+        }
+        W::Unfocus => Command::Unfocus,
         W::Border(border) => a_border(border)?,
         W::DragHold(wire::WindowFlag { id, on: held }) => Command::DragHold { id, held },
         W::ResizeHold(wire::WindowFlag { id, on: held }) => Command::ResizeHold { id, held },

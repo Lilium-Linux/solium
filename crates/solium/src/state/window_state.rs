@@ -21,6 +21,8 @@
 
 use super::*;
 
+use solium_wm_protocol::Request;
+
 /// Whether a window is fullscreen and maximised, as the compositor last set
 /// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -484,6 +486,62 @@ impl Solium {
         }
     }
 
+    /// Fullscreen on the monitor of this name, or the one it is on, or out
+    /// of it, whichever it is now: what a window manager says, where
+    /// super+f turns it round.
+    /// `tests::real_client::follow::operation::fullscreen_is_said_and_not_turned_round`.
+    pub(crate) fn set_fullscreen(&mut self, window: &Window, on: bool, monitor: Option<&str>) {
+        if !on {
+            self.unfullscreen(window);
+            return;
+        }
+        let named = monitor.and_then(|name| {
+            self.space
+                .outputs()
+                .find(|output| output.name() == name)
+                .cloned()
+        });
+        if states(window).fullscreen {
+            let there = self
+                .real_geometry(window)
+                .and_then(|real| self.output_of(real));
+            if named.is_none() || named == there {
+                return;
+            }
+        }
+        self.fullscreen(window, named);
+    }
+
+    /// An application asking for its window to be fullscreen, on `output` if
+    /// it named one: the window manager's to do when it takes such requests,
+    /// and otherwise done.
+    pub(crate) fn client_fullscreen(&mut self, window: &Window, output: Option<Output>) {
+        let named = output.as_ref().map(Output::name);
+        if self.offer(window, Request::Fullscreen(named)) {
+            answer_unchanged(window);
+        } else {
+            self.fullscreen(window, output);
+        }
+    }
+
+    /// And to leave it.
+    pub(crate) fn client_unfullscreen(&mut self, window: &Window) {
+        if self.offer(window, Request::ExitFullscreen) {
+            answer_unchanged(window);
+        } else {
+            self.unfullscreen(window);
+        }
+    }
+
+    /// And to be minimized.
+    pub(crate) fn client_minimize(&mut self, window: &Window) {
+        if !self.offer(window, Request::Minimize)
+            && let Some(pane) = self.panes.id_of(window)
+        {
+            self.minimize(pane);
+        }
+    }
+
     /// A client asking to be maximised, or not: [`answer_maximize`]'s answer,
     /// carried out -- the same for an xdg client (#445) and an X11 one
     /// (#361).
@@ -508,6 +566,15 @@ impl Solium {
             return;
         };
         let tiled = pane.placed().is_some() || pane.left_tile().is_some();
+        let asked = if wants {
+            Request::Maximize
+        } else {
+            Request::Unmaximize
+        };
+        if states(window).maximized != wants && self.offer(window, asked) {
+            answer_unchanged(window);
+            return;
+        }
         match answer_maximize(states(window), wants) {
             MaximizeAnswer::Toggle if wants && tiled => answer_unchanged(window),
             MaximizeAnswer::Toggle => self.maximize_toggled(window, Asker::Client),

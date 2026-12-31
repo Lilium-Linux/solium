@@ -529,6 +529,85 @@ impl Scripts {
         }
     }
 
+    /// What an application asks of its own window: handled when the window
+    /// manager takes it on itself. Unanswered in time, it is taken as the
+    /// last of its kind was, and the first is the compositor's to do.
+    /// `script::tests::waits::a_late_request_is_taken_as_the_last_of_its_kind_was`.
+    pub(crate) fn requested(
+        &mut self,
+        id: u64,
+        what: wire::Request,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        let kind = what.case();
+        let event = wire::Event::Requested(wire::ClientRequest { id, what });
+        match self.event(Some(snapshot), event, Wait::Frame, false, false) {
+            Some((_, outcome)) => {
+                self.took.requests.insert(kind, outcome.handled);
+                outcome
+            }
+            None => Outcome {
+                handled: self.took.requests.get(kind).copied().unwrap_or_default(),
+                ..Outcome::default()
+            },
+        }
+    }
+
+    /// The key or button of a binding came up.
+    pub(crate) fn key_released(&mut self, combo: &str, snapshot: Snapshot) -> Outcome {
+        let event = wire::Event::KeyReleased(self.spelled(combo));
+        self.told(snapshot, event)
+    }
+
+    /// The window manager's own pointer operation: what it did, where the
+    /// pointer is, and how far it went in all.
+    pub(crate) fn operation(
+        &mut self,
+        phase: wire::OperationPhase,
+        (x, y): (f64, f64),
+        (dx, dy): (f64, f64),
+        snapshot: Snapshot,
+    ) -> Outcome {
+        let event = wire::Event::Operation(wire::OperationTold {
+            phase,
+            x,
+            y,
+            dx,
+            dy,
+        });
+        self.told(snapshot, event)
+    }
+
+    /// The pointer is over another window, or none, and somewhere else.
+    pub(crate) fn pointer(
+        &mut self,
+        over: Option<Option<u64>>,
+        at: Option<(f64, f64)>,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        let mut outcome = Outcome::default();
+        let events = [
+            over.map(wire::Event::PointerOver),
+            at.map(|(x, y)| wire::Event::PointerMoved(wire::Point { x, y })),
+        ];
+        for event in events.into_iter().flatten() {
+            let told = self.told(snapshot.clone(), event);
+            outcome.commands.extend(told.commands);
+        }
+        outcome
+    }
+
+    /// A notice; or at the lock screen, an event whose answer is held to
+    /// what a binding may do there, since it is a key's or a button's.
+    fn told(&mut self, snapshot: Snapshot, event: wire::Event) -> Outcome {
+        if !snapshot.locked {
+            return self.notice(snapshot, event);
+        }
+        self.event(Some(snapshot), event, Wait::Frame, true, false)
+            .map(|(_, outcome)| outcome)
+            .unwrap_or_default()
+    }
+
     /// Ask for the stores that changed, to save them: every
     /// `files.store_interval` on the compositor's clock.
     pub(crate) fn save_stores(&mut self, snapshot: Snapshot) -> Outcome {

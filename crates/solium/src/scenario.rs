@@ -351,7 +351,7 @@ fn point_to(
 /// `drag` listeners, an edge drag settled, and the client told what that
 /// sent.
 fn end_pass(desk: &mut Desk) {
-    crate::input::grab::settle_drags(&mut desk.state, false);
+    crate::input::operation::end_of_pass(&mut desk.state);
     desk.state.settle_resize();
     desk.pump();
 }

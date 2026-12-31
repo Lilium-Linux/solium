@@ -407,6 +407,9 @@ struct Client {
     /// The serial of the last `wl_pointer.enter`, which a cursor surface
     /// is set with.
     pointer_entered: Option<u32>,
+    /// The serial of the last press, which a move or a resize of a window
+    /// is asked for with.
+    pressed_with: Option<u32>,
     clicked_on: Vec<Option<u32>>,
     /// Raw wl_touch events, preserving slot ids, coordinates and frames.
     touches: Vec<wl_touch::Event>,
@@ -661,10 +664,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
             }
             wl_pointer::Event::Leave { .. } => state.pointer_on = None,
             wl_pointer::Event::Button {
+                serial,
                 button,
                 state: button_state,
                 ..
             } => {
+                state.pressed_with = Some(serial);
                 state.buttons.push((
                     button,
                     button_state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),

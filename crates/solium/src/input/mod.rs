@@ -12,6 +12,7 @@
 
 pub(crate) mod devices;
 pub(crate) mod grab;
+pub(crate) mod operation;
 pub(crate) mod profile;
 pub(crate) mod resize;
 pub(crate) mod touch;
@@ -126,6 +127,8 @@ pub(crate) fn handle<B: InputBackend>(
     touch::flush(state);
     // A drag the event began or ended, told now the grab has returned.
     grab::settle_drags(state, true);
+    // And a binding let go, or the window manager's own drag over.
+    operation::settle(state, true);
     state.settle_scenes();
 }
 
@@ -251,6 +254,11 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
 
     match bound {
         Some(Some(Action::Bound { combo, repeats })) => {
+            // Before the binding runs, which may be what lets go of it: a
+            // lock. And an operation it starts begins at the pointer, not
+            // where a click some time ago was.
+            state.keys_bound.insert(code.raw(), combo.clone());
+            state.last_press = None;
             if state.trigger(&combo) && repeats {
                 state.hold_binding(combo);
             }
@@ -259,6 +267,7 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
             state.take_shortcuts_back();
             state.release_pointer();
             if let Some(combo) = binding {
+                state.keys_bound.insert(code.raw(), combo.clone());
                 state.trigger(&combo);
             }
         }
@@ -269,6 +278,13 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         Some(Some(Action::Scene(key))) => state.deliver_scene_key(key),
         Some(Some(Action::Secret(edit))) => state.secret_edit(edit),
         _ => {}
+    }
+    // A binding's key let go, told by the key: whatever modifiers are held
+    // by now, or layout is active, it is the binding its press was.
+    // `state::tests::real_client::follow::operation::a_binding_is_told_released_by_its_key`.
+    if !pressed && let Some(combo) = state.keys_bound.remove(&code.raw()) {
+        state.pointer_told.push(operation::Told::Released(combo));
+        operation::settle(state, true);
     }
 
     // The session unlocked while a key was held -- the Enter that unlocked it,
@@ -653,6 +669,12 @@ fn escape(modifiers: &ModifiersState, keysym: Keysym, locked: bool) -> Option<Re
 
 /// The canonical name of a key combination, as scripts bind them.
 fn combo_for(modifiers: &ModifiersState, keysym: Keysym) -> String {
+    combo_of(modifiers, &xkb::keysym_get_name(keysym))
+}
+
+/// The same for a button of the pointer, or whatever else has a name to
+/// bind.
+fn combo_of(modifiers: &ModifiersState, key: &str) -> String {
     let mut combo = String::new();
     for (held, name) in [
         (modifiers.ctrl, "ctrl"),
@@ -665,8 +687,20 @@ fn combo_for(modifiers: &ModifiersState, keysym: Keysym) -> String {
             combo.push('+');
         }
     }
-    combo.push_str(&xkb::keysym_get_name(keysym));
+    combo.push_str(key);
     script::normalise_combo(&combo)
+}
+
+/// The binding a press of `button` is, if the window manager may have it
+/// now: a window holding the compositor's shortcuts holds this one too,
+/// but for a binding that asked with `inhibited`, as it does a key's.
+/// `state::tests::real_client::follow::operation::a_window_holding_the_shortcuts_has_its_buttons`.
+fn button_binding(state: &mut Solium, button: u32) -> Option<String> {
+    state.refresh_inhibitors();
+    let modifiers = state.seat.get_keyboard()?.modifier_state();
+    let combo = combo_of(&modifiers, &solium_wm_protocol::combo::button(button));
+    let asked = state.scripts.as_ref()?.binding_options(&combo)?;
+    (state.script_grab || !state.inhibitors.active() || asked.inhibited).then_some(combo)
 }
 
 /// Every name a key press answers to, in the order bindings are tried.
@@ -1263,6 +1297,11 @@ fn pointer_button_event<B: InputBackend>(state: &mut Solium, event: impl Pointer
     state.pressing = pressed;
     pointer_button(state, event);
     state.pressing = false;
+    // The last button up ends the window manager's own drag, wherever each
+    // press went.
+    if state.buttons_down.is_empty() && !pressed {
+        operation::finish(state);
+    }
     if !pressed {
         warp::released(state);
     }
@@ -1291,6 +1330,7 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
     if pressed && let Some((surface, _)) = state.surface_under(location) {
         state.pressed_on(&surface);
     }
+    operation::button(state, button, pressed, location);
     let qt = crate::qml::keys::qt_button(button);
     if let Some(bit) = qt {
         if pressed {
@@ -1341,6 +1381,19 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
         return;
     }
 
+    // The release of a binding's press is no application's, which never saw
+    // the press.
+    if !pressed && let Some(combo) = state.buttons_bound.remove(&button) {
+        state.pointer_told.push(operation::Told::Released(combo));
+        return;
+    }
+    // While the window manager has the pointer, every button is the
+    // operation's: into its grab, where no application hears it.
+    if state.operation.is_some() {
+        forward_button(state, &pointer, &forward);
+        return;
+    }
+
     // A grab a scene holds has the press first, and a press the compositor
     // swallowed has its release swallowed, wherever it lands (Ruling 12).
     // `state::tests::real_client::reflow_on_close::hosted::a_press_outside_a_grab_dismisses_it_and_is_swallowed_by_default`,
@@ -1376,6 +1429,18 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
     // `state::tests::real_client::reflow_on_close::hosted::a_grab_started_during_a_scenes_press_leaves_it_the_wheel_and_the_release`.
     if scene.is_none() && state.scene_press.is_some() {
         forward_button(state, &pointer, &forward);
+        return;
+    }
+
+    // A press the window manager bound is its own, wherever the pointer is,
+    // as a bound key is whatever has the keyboard.
+    // `state::tests::real_client::follow::operation::a_bound_button_is_no_clients_and_its_release_is_told`.
+    if pressed
+        && operation::may_take(state, &pointer)
+        && let Some(combo) = button_binding(state, button)
+    {
+        state.buttons_bound.insert(button, combo.clone());
+        state.trigger(&combo);
         return;
     }
 
@@ -1508,33 +1573,19 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
                 // than a case that happens.
                 if let Some(window) = under.window {
                     state.focus_window(&window, serial, script::FocusSource::Click);
-                    // Before the grab, so the new drag cannot inherit the
-                    // previous one's unsettled hold. Its answer is the
-                    // rectangle to drag from rather than `under.outer`, which
-                    // was read before that hold was reconciled: see
-                    // `begin_resize`.
-                    let began = state.begin_resize(&window).unwrap_or(under.outer);
-                    // And the layout's own rectangle beside it, which is a
-                    // different rectangle for any client that has not committed
-                    // exactly what it was asked for. `began` is what this
-                    // *window* is; `laid_out` is where the layout put it, and a
-                    // tiled drag moves a seam from the second. Read after
-                    // `begin_resize` like `began` is, though for this one it
-                    // makes no difference: reconciling a hold writes the
-                    // client's size into the slot and `Pane::placed` is the
-                    // field that does not hear about it. See
-                    // `Solium::pane_laid_out`.
-                    let laid_out = state
-                        .pane_laid_out(&window)
-                        .unwrap_or(resize::LaidOut(began));
                     let start_data = GrabStartData {
                         focus: None,
                         button,
                         location,
                     };
-                    let grab =
-                        resize::ResizeGrab::new(state, start_data, window, edges, began, laid_out);
-                    pointer.set_grab(state, grab, serial, Focus::Clear);
+                    resize::start(
+                        state,
+                        &pointer,
+                        start_data,
+                        (window, under.outer),
+                        edges,
+                        serial,
+                    );
                 }
                 return;
             }

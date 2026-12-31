@@ -73,7 +73,8 @@ struct Hit {
     edges: Option<&'static str>,
 }
 
-fn edge_name(edges: ResizeEdge) -> Option<&'static str> {
+/// An edge or corner, by the name a window manager is told it by.
+pub(crate) fn edge_name(edges: ResizeEdge) -> Option<&'static str> {
     Some(match edges {
         ResizeEdge::Top => "top",
         ResizeEdge::Bottom => "bottom",

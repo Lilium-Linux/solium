@@ -653,6 +653,8 @@ pub(crate) fn run() -> Result<()> {
                 // switch.
                 if !focused {
                     state.held_binding = None;
+                    crate::input::operation::let_go(&mut state);
+                    state.buttons_down.clear();
                 }
             }
             _ => {}
@@ -879,7 +881,7 @@ pub(crate) fn run() -> Result<()> {
         // `settle_resize`.
         // And a move drag's last motion, told once (#452). Before the
         // resize, so a window a listener restores is placed in this frame.
-        crate::input::grab::settle_drags(&mut state, false);
+        crate::input::operation::end_of_pass(&mut state);
         // What this pass told the window manager without waiting (its
         // fingers, its drags), sent, and answered in time for the frame:
         // `wm::before_frame`.

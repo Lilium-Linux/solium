@@ -517,6 +517,11 @@ impl Solium {
                         self.toggle_fullscreen(&window);
                     }
                 }
+                Command::SetFullscreen { id, on, monitor } => {
+                    if let Some(window) = self.window_by_id(id) {
+                        self.set_fullscreen(&window, on, monitor.as_deref());
+                    }
+                }
                 Command::ToggleMaximize { id } => {
                     if let Some(window) = self.window_by_id(id) {
                         self.toggle_maximize(&window);
@@ -961,6 +966,13 @@ impl Solium {
                     }
                 }
                 Command::Stack(order) => self.stack(order),
+                Command::OperationStart { cursor, free } => {
+                    crate::input::operation::start(self, cursor, free);
+                }
+                Command::OperationEnd => crate::input::operation::end(self),
+                Command::Unfocus => {
+                    self.clear_focus(smithay::utils::SERIAL_COUNTER.next_serial());
+                }
                 Command::Spawn { program, args } => self.spawn(&program, &args),
                 Command::Run { program, args } => self.run(&program, &args),
                 Command::RunRead(request) => self.run_read(request),
@@ -1487,6 +1499,7 @@ impl Solium {
             // And what it held over the windows is nobody's: a window it
             // listed would never be raised by a click again.
             self.forget_stack_and_borders();
+            crate::input::operation::forget(self);
         }
         self.effects.clear_problems_of("wm");
         self.effects
@@ -1547,6 +1560,7 @@ impl Solium {
                 // (`decoration::tests::a_reload_starts_the_frames_values_afresh`).
                 self.decorations.clear_values(&mut self.panes);
                 self.forget_stack_and_borders();
+                crate::input::operation::forget(self);
                 // Likewise: the old declaration is the previous session's,
                 // and a configuration that stops calling `workspaces`
                 // must publish none, not what it last said. `workspaces.lua`
@@ -2327,6 +2341,89 @@ impl Solium {
         };
         self.scripts = Some(scripts);
         self.apply(outcome);
+    }
+
+    /// Tell the window manager a binding was let go, or how its own
+    /// operation goes: [`crate::input::operation::settle`]. A binding only
+    /// when it listens, before a snapshot is taken for it.
+    pub(crate) fn tell_pointer_did(&mut self, told: crate::input::operation::Told) {
+        use crate::input::operation::Told;
+        if matches!(told, Told::Released(_)) && !self.hears("key-released") {
+            return;
+        }
+        let snapshot = self.snapshot();
+        let Some(mut scripts) = self.scripts.take() else {
+            return;
+        };
+        let outcome = match told {
+            Told::Released(combo) => scripts.key_released(&combo, snapshot),
+            Told::Operation { phase, at, by } => {
+                scripts.operation(phase, (at.x, at.y), (by.x, by.y), snapshot)
+            }
+        };
+        self.scripts = Some(scripts);
+        self.apply(outcome);
+    }
+
+    /// Whether the window manager listens to the event of this name.
+    fn hears(&self, event: &str) -> bool {
+        self.scripts
+            .as_ref()
+            .is_some_and(|scripts| scripts.listens_to(event))
+    }
+
+    /// Tell a window manager that listens which window the pointer is over
+    /// and where it is, when either changed since it was last told: once a
+    /// pass, since a window may move under a pointer that stands still.
+    /// `tests::real_client::follow::operation::the_pointer_is_told_once_a_pass_and_only_to_one_that_listens`.
+    pub(crate) fn tell_pointer(&mut self) {
+        let (over, moved) = (self.hears("pointer-over"), self.hears("pointer-moved"));
+        if !over && !moved {
+            return;
+        }
+        let seen = crate::input::operation::Seen {
+            over: self.window_pointed(),
+            // Locked, where it is belongs to the lock screen.
+            at: match self.seat.get_pointer() {
+                Some(pointer) if self.lock.is_none() => pointer.current_location(),
+                _ => self.pointer_seen.at,
+            },
+        };
+        let was = std::mem::replace(&mut self.pointer_seen, seen);
+        let (over, moved) = (over && was.over != seen.over, moved && was.at != seen.at);
+        if !over && !moved {
+            return;
+        }
+        let snapshot = self.snapshot();
+        let Some(scripts) = self.scripts.as_mut() else {
+            return;
+        };
+        let outcome = scripts.pointer(
+            over.then_some(seen.over),
+            moved.then_some((seen.at.x, seen.at.y)),
+            snapshot,
+        );
+        self.apply(outcome);
+    }
+
+    /// Offer the window manager what an application asks of its own window:
+    /// whether it is the window manager's to do. Nothing, for one that does
+    /// not listen, and the compositor does it as it always has.
+    /// `tests::real_client::follow::operation::a_request_is_the_window_managers_when_it_takes_it`.
+    pub(crate) fn offer(&mut self, window: &Window, what: solium_wm_protocol::Request) -> bool {
+        let id = self.window_id(window);
+        if id == 0 || !self.hears("requested") {
+            return false;
+        }
+        let snapshot = self.snapshot();
+        let Some(mut scripts) = self.scripts.take() else {
+            return false;
+        };
+        let outcome = scripts.requested(id, what, snapshot);
+        self.scripts = Some(scripts);
+        let taken = outcome.handled;
+        self.apply(outcome);
+        taken
     }
 
     pub(crate) fn trigger_drop(&mut self, window: &Window, x: f64, y: f64) {

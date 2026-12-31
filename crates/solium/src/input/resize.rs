@@ -12,16 +12,16 @@
 use smithay::{
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorIcon, GestureHoldBeginEvent, GestureHoldEndEvent,
+        AxisFrame, ButtonEvent, CursorIcon, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
         GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
         GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData,
-        MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
+        MotionEvent, PointerGrab, PointerHandle, PointerInnerHandle, RelativeMotionEvent,
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Serial, Size},
 };
 
 use crate::state::Solium;
@@ -147,6 +147,35 @@ pub(crate) fn busy(state: &Solium) -> bool {
                 .with_grab(|_, grab| grab.is::<ResizeGrab>())
                 .unwrap_or(false)
         })
+}
+
+/// Resize a window by `edges` with `pointer` until the button that started
+/// it goes up: from a press on its border, or as its application asked
+/// (`xdg_toplevel.resize`). `window` is it and the rectangle it stands at.
+pub(crate) fn start(
+    state: &mut Solium,
+    pointer: &PointerHandle<Solium>,
+    start_data: GrabStartData<Solium>,
+    (window, outer): (Window, Rectangle<i32, Logical>),
+    edges: ResizeEdge,
+    serial: Serial,
+) {
+    // Before the grab, so the new drag cannot inherit the previous one's
+    // unsettled hold. Its answer is the rectangle to drag from rather than
+    // `outer`, which was read before that hold was reconciled: see
+    // `begin_resize`.
+    let began = state.begin_resize(&window).unwrap_or(outer);
+    // And the layout's own rectangle beside it, which is a different
+    // rectangle for any client that has not committed exactly what it was
+    // asked for. `began` is what this *window* is; `laid_out` is where the
+    // layout put it, and a tiled drag moves a seam from the second. Read
+    // after `begin_resize` like `began` is, though for this one it makes no
+    // difference: reconciling a hold writes the client's size into the slot
+    // and `Pane::placed` is the field that does not hear about it. See
+    // `Solium::pane_laid_out`.
+    let laid_out = state.pane_laid_out(&window).unwrap_or(LaidOut(began));
+    let grab = ResizeGrab::new(state, start_data, window, edges, began, laid_out);
+    pointer.set_grab(state, grab, serial, Focus::Clear);
 }
 
 /// Resizes a window with the pointer until the button is released.

@@ -579,7 +579,7 @@ impl XdgShellHandler for Solium {
             return;
         };
         let output = wl_output.as_ref().and_then(Output::from_resource);
-        self.fullscreen(&window, output);
+        self.client_fullscreen(&window, output);
     }
 
     /// A client asking to be minimized: `xdg_toplevel.set_minimized`, its
@@ -588,11 +588,8 @@ impl XdgShellHandler for Solium {
     /// focusing it or by a script.
     /// `tests::real_client::reflow_on_close::minimize::a_client_asking_to_be_minimized_is_minimized`.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(pane) = self
-            .window_for(surface.wl_surface())
-            .and_then(|window| self.panes.id_of(&window))
-        {
-            self.minimize(pane);
+        if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.client_minimize(&window);
         }
     }
 
@@ -630,7 +627,7 @@ impl XdgShellHandler for Solium {
     /// And asking for it back: `Solium::unfullscreen`.
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for(surface.wl_surface()) {
-            self.unfullscreen(&window);
+            self.client_unfullscreen(&window);
         }
     }
 
@@ -653,8 +650,64 @@ impl XdgShellHandler for Solium {
             return;
         };
 
+        if self.offer(&window, solium_wm_protocol::Request::Move) {
+            return;
+        }
         MoveGrab::start(self, &pointer, start_data, window, location, serial);
         // Its `begin`, told before the client's next motion can move it.
+        crate::input::grab::settle_drags(self, true);
+    }
+
+    /// And asking to be resized by an edge, as one that draws its own borders
+    /// does when they are pressed: by the same drag the compositor's own
+    /// border starts. Not a fullscreen or maximised window, whose size is
+    /// not the pointer's to say.
+    /// `tests::real_client::follow::operation::a_client_resizes_itself_by_an_edge`.
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: WlSeat,
+        serial: Serial,
+        edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) {
+        let Some(name) = crate::input::touch::edge_name(edges) else {
+            return;
+        };
+        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+            return;
+        };
+        let Some(start_data) = self.drag_start_data(&seat, surface.wl_surface(), serial) else {
+            return;
+        };
+        let Some(window) = self.window_for(surface.wl_surface()) else {
+            return;
+        };
+        let Some(pointer) = seat.get_pointer() else {
+            return;
+        };
+        let states = window_state::states(&window);
+        if states.fullscreen || states.maximized {
+            return;
+        }
+        if self.offer(
+            &window,
+            solium_wm_protocol::Request::Resize(name.to_owned()),
+        ) {
+            return;
+        }
+        let Some(outer) = self.outer_geometry(&window) else {
+            return;
+        };
+        if crate::input::resize::busy(self) {
+            return;
+        }
+        if self
+            .pointer
+            .assert(Some(crate::input::resize::cursor(edges)))
+        {
+            self.redraw = true;
+        }
+        crate::input::resize::start(self, &pointer, start_data, (window, outer), edges, serial);
         crate::input::grab::settle_drags(self, true);
     }
 

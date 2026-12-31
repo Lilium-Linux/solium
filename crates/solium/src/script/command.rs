@@ -242,6 +242,26 @@ pub(crate) enum Command {
         widths: crate::decoration::Insets,
         colour: [f32; 4],
     },
+    /// Take the pointer for an operation of the window manager's own, showing
+    /// this cursor: `operation-start`. See `crate::input::operation`.
+    OperationStart {
+        cursor: smithay::input::pointer::CursorIcon,
+        /// Not over until the next click is, rather than when the button
+        /// held now comes up.
+        free: bool,
+    },
+    /// It is over: `operation-end`.
+    OperationEnd,
+    /// Make a window fullscreen, on the monitor of this name or the one it
+    /// is on, or let it out of it: `set-fullscreen`. See
+    /// `Solium::set_fullscreen`.
+    SetFullscreen {
+        id: u64,
+        on: bool,
+        monitor: Option<String>,
+    },
+    /// Take the keyboard from the window that has it: `unfocus`.
+    Unfocus,
     /// The order the windows are stacked in, the lowest first, until it is
     /// said again: `stack`. See `Solium::stack`.
     Stack(Vec<u64>),

@@ -320,6 +320,9 @@ pub(crate) struct Snapshot {
     /// because almost every script wants exactly this and nothing else.
     pub(crate) work_area: Rect,
     pub(crate) cursor: (f64, f64),
+    /// The window the pointer is over, for the `pointer-window` change:
+    /// `Solium::window_pointed`.
+    pub(crate) pointer_window: Option<u64>,
     /// Every monitor's rectangle, as `Solium::window_under` is handed them:
     /// the screens [`crate::state::owns`] asks about for `window-at`.
     /// Empty in a snapshot with no screens, which `owns` reads as "not known

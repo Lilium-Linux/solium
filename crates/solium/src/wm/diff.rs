@@ -22,6 +22,7 @@ pub(crate) struct Told {
     cursor: Option<(f64, f64)>,
     keyboard: Option<wire::Keyboard>,
     shortcuts_owner: Option<Option<u64>>,
+    pointer_window: Option<Option<u64>>,
     text_field: Option<Option<wire::TextField>>,
     problems: Option<Vec<wire::Problem>>,
     locked: Option<bool>,
@@ -145,6 +146,10 @@ impl Told {
                 x: snapshot.cursor.0,
                 y: snapshot.cursor.1,
             }));
+        }
+        if self.pointer_window != Some(snapshot.pointer_window) {
+            self.pointer_window = Some(snapshot.pointer_window);
+            changes.push(Change::PointerWindow(snapshot.pointer_window));
         }
         let keyboard = convert::keyboard(&snapshot.keyboard);
         if self.keyboard.as_ref() != Some(&keyboard) {

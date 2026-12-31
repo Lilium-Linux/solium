@@ -1144,6 +1144,17 @@ impl Solium {
         )
     }
 
+    /// The window the pointer is over, by its id, as the window manager is
+    /// told it: none under something over the windows, nor behind the lock.
+    pub(crate) fn window_pointed(&self) -> Option<u64> {
+        let at = self.seat.get_pointer()?.current_location();
+        if self.lock.is_some() || self.pointed_above(at) {
+            return None;
+        }
+        self.window_under(at)
+            .map(|(window, _)| self.window_id(&window))
+    }
+
     /// Whether the window frames are kept from the pointer at `location`:
     /// something over the windows is what it is on there
     /// ([`Self::pointed_above`]), or a scene holds a press (Ruling 7) or a

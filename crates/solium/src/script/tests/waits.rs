@@ -162,6 +162,28 @@ fn a_wheel_turn_unanswered_in_time_is_taken_as_the_last_one_was() {
     );
 }
 
+/// **What an application asks of its window is taken as the last of its
+/// kind was** when the answer is late, and the first is the compositor's to
+/// do: one that runs every move itself does not have the compositor start
+/// one because it was a frame late, and that says nothing of a maximise.
+#[test]
+fn a_late_request_is_taken_as_the_last_of_its_kind_was() {
+    use solium_wm_protocol::Request;
+    let (mut scripts, mut hand) = Hand::with(Vec::new());
+    scripts.settings.ask = SHORT;
+    let asked = |scripts: &mut Scripts, what| scripts.requested(7, what, empty_snapshot()).handled;
+    assert!(!asked(&mut scripts, Request::Move), "nobody took one yet");
+    hand.answer(1, true, Vec::new());
+    scripts.hear_ready();
+    hand.answer(2, true, Vec::new());
+    assert!(asked(&mut scripts, Request::Move), "in time");
+    assert!(asked(&mut scripts, Request::Move), "late, as the last was");
+    assert!(
+        !asked(&mut scripts, Request::Maximize),
+        "and another kind is its own"
+    );
+}
+
 /// A snapshot with window `id` drawn over (50, 40).
 fn drawn_over_the_point(id: u64) -> Snapshot {
     let mut snapshot = one_screen(&[id]);

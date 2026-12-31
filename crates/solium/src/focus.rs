@@ -477,6 +477,9 @@ impl Solium {
     /// matching serial and gives the keyboard to the menu's window. Once the
     /// keyboard grab is gone there is nothing left for it to match.
     pub(crate) fn release_grabs(&mut self) {
+        // The window manager's own drag, and what it bound and is held: the
+        // releases are the lock screen's.
+        crate::input::operation::let_go(self);
         self.layer_keyboard = None;
         // A hosted scene's grab goes first, as the menus do, and the presses
         // swallowed before the lock are forgotten: their releases are the
