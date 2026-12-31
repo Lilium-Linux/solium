@@ -30,6 +30,19 @@ pub(crate) struct Published {
 /// take, before it has started, is sent again whole at the next frame.
 /// `tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`.
 pub(crate) fn publish(state: &mut Solium, last: &mut Published) {
+    // The modifiers held now, as Qt's `KeyboardModifiers`, so a scene can tell
+    // a modifier let go before it took the keyboard: a window switcher opened
+    // by alt+tab and Alt let go at once. None while the session is locked,
+    // for the lock's scenes and the session's alike, so nothing on the
+    // desktop can time Shift at the password field.
+    // `tests::the_keyboard_singleton_says_which_modifiers_are_held_and_none_while_locked`.
+    let held = if state.lock.is_some() {
+        0
+    } else {
+        state.seat.get_keyboard().map_or(0, |handle| {
+            crate::qml::keys::qt_modifiers(&handle.modifier_state())
+        })
+    };
     let keyboard = &state.keyboard;
     let owner = state.shortcuts_owner();
     #[expect(
@@ -56,6 +69,7 @@ pub(crate) fn publish(state: &mut Solium, last: &mut Published) {
         ),
         ("caps".to_owned(), Json::Bool(keyboard.caps)),
         ("num".to_owned(), Json::Bool(keyboard.num)),
+        ("modifiers".to_owned(), Json::Number(f64::from(held))),
         ("shortcutsInhibited".to_owned(), Json::Bool(owner.is_some())),
         ("shortcutsOwner".to_owned(), Json::Number(owner_number)),
     ]);
@@ -156,6 +170,47 @@ mod tests {
             tap(&mut state, &[A]);
             tap(&mut state, &[CAPS]);
             assert_eq!(read(&mut state), [0, 0, 0, 1, 2, 0], "Caps off, once");
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
+    /// **The `Keyboard` singleton says which modifiers are held, and none
+    /// while the session is locked**: Alt held reads `Qt.AltModifier`, let
+    /// go reads nothing, and held at the lock reads nothing either, so a
+    /// scene of the session cannot time Shift at the password field.
+    #[test]
+    fn the_keyboard_singleton_says_which_modifiers_are_held_and_none_while_locked() {
+        use smithay::backend::input::KeyState;
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let (directory, mut scene) = crate::qml::hosted::tests::hosted(
+                "solium-models-keyboard-modifiers",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    readonly property int alt: (Keyboard.modifiers & Qt.AltModifier) ? 1 : 0
+                    readonly property int shift: (Keyboard.modifiers & Qt.ShiftModifier) ? 1 : 0
+                }
+                "#,
+                "keyboard-modifiers-1",
+            );
+            let (_display, mut state) = us_ru(1);
+            let mut read = |state: &mut crate::state::Solium| {
+                state.publish_models();
+                ["alt", "shift"].map(|name| scene.get_int(name))
+            };
+            assert_eq!(read(&mut state), [0, 0], "nothing held");
+
+            crate::input::key(&mut state, ALT.into(), KeyState::Pressed, 0);
+            assert_eq!(read(&mut state), [1, 0], "Alt held");
+            crate::input::key(&mut state, ALT.into(), KeyState::Released, 0);
+            assert_eq!(read(&mut state), [0, 0], "Alt let go");
+
+            state.lock_natively_at_once();
+            crate::input::key(&mut state, SHIFT.into(), KeyState::Pressed, 0);
+            assert_eq!(read(&mut state), [0, 0], "Shift held at the lock");
+            crate::input::key(&mut state, SHIFT.into(), KeyState::Released, 0);
             drop(scene);
             let _ = std::fs::remove_dir_all(&directory);
         });
