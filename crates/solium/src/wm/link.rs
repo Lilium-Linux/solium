@@ -262,6 +262,10 @@ impl Link {
     /// Read more of what the window manager wrote: `false` when nothing
     /// came by `until`, or, with none, when nothing is there to read.
     fn fill(&self, until: Option<Instant>) -> Result<bool> {
+        // What the bridge had no room to write is written as this reads.
+        if let Peer::River { bridge, .. } = &self.peer {
+            bridge.borrow_mut().pump();
+        }
         // What an earlier write left, now that there may be room.
         if self.writer.borrow().waiting() > 0 {
             self.push_out()?;

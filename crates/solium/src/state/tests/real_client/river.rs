@@ -36,11 +36,33 @@ mod protocol {
 
         wayland_scanner::generate_client_code!("protocols/river-xkb-bindings-v1.xml");
     }
+
+    pub(super) mod layer_shell {
+        use wayland_client;
+
+        pub(crate) use super::window_management::{river_output_v1, river_seat_v1};
+
+        pub(crate) mod __interfaces {
+            use super::super::window_management::__interfaces::*;
+            wayland_scanner::generate_interfaces!("protocols/river-layer-shell-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("protocols/river-layer-shell-v1.xml");
+    }
 }
+
+mod desk;
+
+use protocol::layer_shell::{
+    river_layer_shell_output_v1::{self, RiverLayerShellOutputV1},
+    river_layer_shell_v1::RiverLayerShellV1,
+};
 
 use protocol::window_management::{
     river_node_v1::RiverNodeV1,
     river_output_v1::{self, RiverOutputV1},
+    river_pointer_binding_v1::{self, RiverPointerBindingV1},
     river_seat_v1::{self, RiverSeatV1},
     river_window_manager_v1::{self, RiverWindowManagerV1},
     river_window_v1::{self, RiverWindowV1},
@@ -59,9 +81,24 @@ struct Tile {
     closed: bool,
 }
 
+/// What a test has the window manager do in its next sequence.
+type Job = Box<dyn FnOnce(&RiverWm, &QueueHandle<RiverWm>)>;
+
 /// The test's window manager: tinyrwm's shape, in columns.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct RiverWm {
+    /// What it was told, in order: each event river's protocol has that a
+    /// test asks after, a window named by its place in [`Self::tiles`].
+    log: Vec<String>,
+    /// Do nothing in a sequence but what a test asks for in `managing` and
+    /// `rendering`.
+    quiet: bool,
+    managing: Vec<Job>,
+    rendering: Vec<Job>,
+    /// Finish no sequence.
+    stuck: bool,
+    outputs: Vec<RiverOutputV1>,
+    layer_shell: Option<RiverLayerShellV1>,
     manager: Option<RiverWindowManagerV1>,
     bindings: Option<RiverXkbBindingsV1>,
     seat: Option<RiverSeatV1>,
@@ -143,13 +180,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for RiverWm {
         } = event
         {
             match interface.as_str() {
+                "river_layer_shell_v1" => {
+                    state.layer_shell =
+                        Some(registry.bind::<RiverLayerShellV1, _, _>(name, 1, qh, ()));
+                }
                 "river_window_manager_v1" => {
                     state.manager =
                         Some(registry.bind::<RiverWindowManagerV1, _, _>(name, 4, qh, ()));
                 }
                 "river_xkb_bindings_v1" => {
                     state.bindings =
-                        Some(registry.bind::<RiverXkbBindingsV1, _, _>(name, 1, qh, ()));
+                        Some(registry.bind::<RiverXkbBindingsV1, _, _>(name, 2, qh, ()));
                 }
                 _ => {}
             }
@@ -188,15 +229,38 @@ impl Dispatch<RiverWindowManagerV1, ()> for RiverWm {
                 }
                 state.seat = Some(id);
             }
+            Event::Output { id } => {
+                state.log.push("output".to_owned());
+                state.outputs.push(id);
+            }
+            Event::SessionLocked => state.log.push("locked".to_owned()),
+            Event::SessionUnlocked => state.log.push("unlocked".to_owned()),
             Event::ManageStart => {
                 state.manages += 1;
-                state.manage();
-                manager.manage_finish();
+                state.log.push("manage".to_owned());
+                if state.quiet {
+                    state.tiles.retain(|tile| !tile.closed);
+                } else {
+                    state.manage();
+                }
+                for job in std::mem::take(&mut state.managing) {
+                    job(state, qh);
+                }
+                if !state.stuck {
+                    manager.manage_finish();
+                }
             }
             Event::RenderStart => {
                 state.renders += 1;
-                state.render();
-                manager.render_finish();
+                if !state.quiet {
+                    state.render();
+                }
+                for job in std::mem::take(&mut state.rendering) {
+                    job(state, qh);
+                }
+                if !state.stuck {
+                    manager.render_finish();
+                }
             }
             _ => {}
         }
@@ -218,7 +282,35 @@ impl Dispatch<RiverWindowV1, ()> for RiverWm {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        let Some(tile) = state.tiles.iter_mut().find(|tile| tile.window == *window) else {
+        use river_window_v1::Event;
+        let parent = match &event {
+            Event::Parent { parent: Some(of) } => {
+                state.tiles.iter().position(|tile| tile.window == *of)
+            }
+            _ => None,
+        };
+        let Some(at) = state.tiles.iter().position(|tile| tile.window == *window) else {
+            return;
+        };
+        let mut say = |what: String| state.log.push(format!("{at} {what}"));
+        match &event {
+            Event::Dimensions { width, height } => say(format!("{width}x{height}")),
+            Event::Parent { .. } => say(format!("parent {parent:?}")),
+            Event::Title { title } => say(format!("title {title:?}")),
+            Event::FullscreenRequested { output } => {
+                say(format!("asks fullscreen {}", output.is_some()));
+            }
+            Event::ExitFullscreenRequested => say("asks out of fullscreen".to_owned()),
+            Event::MaximizeRequested => say("asks maximize".to_owned()),
+            Event::UnmaximizeRequested => say("asks unmaximize".to_owned()),
+            Event::MinimizeRequested => say("asks minimize".to_owned()),
+            Event::PointerMoveRequested { .. } => say("asks move".to_owned()),
+            Event::PointerResizeRequested { edges, .. } => {
+                say(format!("asks resize {:?}", u32::from(*edges)));
+            }
+            _ => {}
+        }
+        let Some(tile) = state.tiles.get_mut(at) else {
             return;
         };
         match event {
@@ -265,8 +357,14 @@ impl Dispatch<RiverXkbBindingV1, ()> for RiverWm {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let river_xkb_binding_v1::Event::Pressed = event {
-            state.pressed += 1;
+        use river_xkb_binding_v1::Event;
+        match event {
+            Event::Pressed => {
+                state.pressed += 1;
+                state.log.push("key".to_owned());
+            }
+            Event::Released => state.log.push("key up".to_owned()),
+            Event::StopRepeat => state.log.push("stop repeat".to_owned()),
         }
     }
 }
@@ -284,7 +382,67 @@ impl Dispatch<wl_callback::WlCallback, ()> for RiverWm {
     }
 }
 
-wayland_client::delegate_noop!(RiverWm: ignore RiverSeatV1);
+impl Dispatch<RiverPointerBindingV1, ()> for RiverWm {
+    fn event(
+        state: &mut Self,
+        _binding: &RiverPointerBindingV1,
+        event: river_pointer_binding_v1::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        state.log.push(match event {
+            river_pointer_binding_v1::Event::Pressed => "button".to_owned(),
+            river_pointer_binding_v1::Event::Released => "button up".to_owned(),
+        });
+    }
+}
+
+impl Dispatch<RiverLayerShellOutputV1, ()> for RiverWm {
+    fn event(
+        state: &mut Self,
+        _output: &RiverLayerShellOutputV1,
+        event: river_layer_shell_output_v1::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let river_layer_shell_output_v1::Event::NonExclusiveArea {
+            x,
+            y,
+            width,
+            height,
+        } = event;
+        state.log.push(format!("left {width}x{height}+{x}+{y}"));
+    }
+}
+
+impl Dispatch<RiverSeatV1, ()> for RiverWm {
+    fn event(
+        state: &mut Self,
+        _seat: &RiverSeatV1,
+        event: river_seat_v1::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        use river_seat_v1::Event;
+        let named =
+            |window: &RiverWindowV1| state.tiles.iter().position(|tile| tile.window == *window);
+        let said = match event {
+            Event::PointerEnter { window } => format!("enter {:?}", named(&window)),
+            Event::PointerLeave => "leave".to_owned(),
+            Event::PointerPosition { x, y } => format!("pointer {x},{y}"),
+            Event::WindowInteraction { window } => format!("touched {:?}", named(&window)),
+            Event::OpDelta { dx, dy } => format!("by {dx},{dy}"),
+            Event::OpRelease => "let go".to_owned(),
+            _ => return,
+        };
+        state.log.push(said);
+    }
+}
+
+wayland_client::delegate_noop!(RiverWm: ignore RiverLayerShellV1);
 wayland_client::delegate_noop!(RiverWm: ignore RiverNodeV1);
 wayland_client::delegate_noop!(RiverWm: ignore RiverXkbBindingsV1);
 
@@ -317,20 +475,22 @@ fn connect_river(display: &mut Display<Solium>, state: &mut Solium) -> Connected
 /// nothing left to say: each round trip, the window manager's requests are
 /// dispatched, what the bridge submitted is applied, and the events that
 /// follow are read.
+///
+/// The window manager may be hung up on meanwhile: what the compositor
+/// said last is then read, and nothing more is waited for.
 fn settle(display: &mut Display<Solium>, state: &mut Solium, river: &mut Connected) {
     for _ in 0..8 {
         let qh = river.queue.handle();
         river.wm.synced = false;
         river.conn.display().sync(&qh, ());
-        river.conn.flush().expect("flushing the window manager");
+        let _ = river.conn.flush();
         display.dispatch_clients(state).expect("dispatching it");
         crate::wm::settle(state);
         display.flush_clients().expect("flushing to it");
         while !river.wm.synced {
-            river
-                .queue
-                .blocking_dispatch(&mut river.wm)
-                .expect("reading the compositor");
+            if river.queue.blocking_dispatch(&mut river.wm).is_err() {
+                return;
+            }
         }
     }
 }

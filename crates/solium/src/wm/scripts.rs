@@ -657,11 +657,28 @@ impl Scripts {
         if self.down() {
             return;
         }
+        let allowed = self.settings.hard.saturating_mul(self.settings.strikes);
+        // The bridge answers for a river window manager, whatever that one
+        // is doing: it has stopped when a sequence of river's is not over.
+        // `state::tests::real_client::river::one_that_never_finishes_a_sequence_is_noticed`.
+        let river = self.link.river();
+        let since = river
+            .as_ref()
+            .and_then(|bridge| bridge.borrow().waiting_since());
+        if let (Some(bridge), Some(since)) = (river, since)
+            && now.saturating_duration_since(since) >= allowed
+        {
+            bridge.borrow_mut().unresponsive();
+            self.failed(&anyhow::anyhow!(
+                "did not finish river's sequence in {} ms",
+                allowed.as_millis()
+            ));
+            return;
+        }
         let Some(waiting) = self.pending.front() else {
             return;
         };
         let quiet = now.saturating_duration_since(waiting.sent.max(self.link.heard()));
-        let allowed = self.settings.hard.saturating_mul(self.settings.strikes);
         if quiet >= allowed {
             self.failed(&anyhow::anyhow!(
                 "answered nothing for {} ms",

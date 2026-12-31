@@ -37,3 +37,18 @@ pub(crate) mod xkb_bindings {
 
     wayland_scanner::generate_server_code!("protocols/river-xkb-bindings-v1.xml");
 }
+
+/// `river_layer_shell_v1`: what bars and docks leave of each output.
+pub(crate) mod layer_shell {
+    use smithay::reexports::wayland_server;
+
+    pub(crate) use super::window_management::{river_output_v1, river_seat_v1};
+
+    pub(crate) mod __interfaces {
+        use super::super::window_management::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/river-layer-shell-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_server_code!("protocols/river-layer-shell-v1.xml");
+}

@@ -2,18 +2,27 @@
 //! bridge of the window manager running now ([`super::Bridge`]), which
 //! turns what it asks into commands.
 //!
-//! A request river's sequences do not allow (a window's dimensions proposed
-//! outside a manage sequence) is left out and logged rather than made a
-//! protocol error, except where the protocol makes it one and the window
-//! manager cannot go on without knowing: a `manage_finish` or a
-//! `render_finish` out of order.
+//! The globals are any client's to bind, so every request is looked at for
+//! whose it is first ([`serving`]): only the window manager's own reaches
+//! the bridge. What the protocol makes an error is one, as on river, where
+//! a window manager would have met it already.
+
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use smithay::reexports::wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+    backend::ClientId,
 };
 use solium_wm_protocol as wire;
 
-use super::bridge::{OutputName, WindowId};
+use super::binding::BindingOf;
+use super::bridge::{Bridge, OutputName, Put, WindowId};
+use super::protocol::layer_shell::{
+    river_layer_shell_output_v1::{self, RiverLayerShellOutputV1},
+    river_layer_shell_seat_v1::{self, RiverLayerShellSeatV1},
+    river_layer_shell_v1::{self, RiverLayerShellV1},
+};
 use super::protocol::window_management::{
     river_decoration_v1::{self, RiverDecorationV1},
     river_node_v1::{self, RiverNodeV1},
@@ -41,14 +50,34 @@ pub(crate) enum NodeOf {
 
 /// The versions advertised: what a window manager for river 0.4 binds.
 pub(crate) const MANAGER_VERSION: u32 = 4;
-pub(crate) const XKB_VERSION: u32 = 3;
+/// Not 3, whose `modifiers_watch` is not here: a window manager is told what
+/// there is, and does without the rest.
+pub(crate) const XKB_VERSION: u32 = 2;
+pub(crate) const LAYER_SHELL_VERSION: u32 = 1;
 
-/// Create the two globals. Any client sees them; only the window manager
+/// Create the globals. Any client sees them; only the window manager
 /// `wm.toml` started is answered by the bridge, and any other is told
 /// `unavailable`, as river's protocol has it.
 pub(crate) fn create_globals(display: &DisplayHandle) {
     display.create_global::<Solium, RiverWindowManagerV1, _>(MANAGER_VERSION, ());
     display.create_global::<Solium, RiverXkbBindingsV1, _>(XKB_VERSION, ());
+    display.create_global::<Solium, RiverLayerShellV1, _>(LAYER_SHELL_VERSION, ());
+}
+
+/// The bridge, for what `client` asks: none when it is not the window
+/// manager the bridge speaks for.
+fn serving(state: &Solium, client: &ClientId) -> Option<Rc<RefCell<Bridge>>> {
+    state
+        .river_bridge()
+        .filter(|bridge| bridge.borrow().serves(client))
+}
+
+/// The bits of a river bitfield, the ones it has no name for included.
+fn bits<T: Into<u32>>(value: WEnum<T>) -> u32 {
+    match value {
+        WEnum::Value(value) => value.into(),
+        WEnum::Unknown(bits) => bits,
+    }
 }
 
 impl GlobalDispatch<RiverWindowManagerV1, ()> for Solium {
@@ -88,7 +117,7 @@ impl GlobalDispatch<RiverWindowManagerV1, ()> for Solium {
 impl Dispatch<RiverWindowManagerV1, ()> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         manager: &RiverWindowManagerV1,
         request: river_window_manager_v1::Request,
         (): &(),
@@ -96,47 +125,52 @@ impl Dispatch<RiverWindowManagerV1, ()> for Solium {
         data_init: &mut DataInit<'_, Self>,
     ) {
         use river_window_manager_v1::Request;
-        let bridge = state.river_bridge();
+        // Objects a request makes are made whoever asks, so a client's
+        // object ids stay in step.
+        if let Request::GetShellSurface { id, surface: _ } = request {
+            data_init.init(id, ());
+            return;
+        }
+        let Some(bridge) = serving(state, &client.id()) else {
+            if matches!(request, Request::Stop) {
+                manager.finished();
+            }
+            return;
+        };
+        let mut bridge = bridge.borrow_mut();
         match request {
             Request::ManageFinish => {
-                if let Some(bridge) = &bridge
-                    && let Err(why) = bridge.borrow_mut().manage_finish()
-                {
+                if let Err(why) = bridge.manage_finish() {
                     manager.post_error(river_window_manager_v1::Error::SequenceOrder, why);
                 }
             }
             Request::RenderFinish => {
-                if let Some(bridge) = &bridge
-                    && let Err(why) = bridge.borrow_mut().render_finish()
-                {
+                if let Err(why) = bridge.render_finish() {
                     manager.post_error(river_window_manager_v1::Error::SequenceOrder, why);
                 }
             }
             Request::ManageDirty => {
-                if let Some(bridge) = &bridge {
-                    bridge.borrow_mut().manage_dirty();
+                // Where the pointer is now, which the sequence tells: the
+                // last batch may be an age old.
+                if let Some(pointer) = state.seat.get_pointer()
+                    && state.lock.is_none()
+                {
+                    let at = pointer.current_location();
+                    bridge.pointer_at(at.x, at.y);
                 }
+                bridge.manage_dirty();
             }
-            Request::ExitSession => {
-                if let Some(bridge) = &bridge {
-                    bridge.borrow().now(vec![wire::Command::Quit]);
-                }
-            }
+            Request::ExitSession => bridge.now(vec![wire::Command::Quit]),
             Request::Stop => {
                 manager.finished();
-                if let Some(bridge) = &bridge {
-                    bridge.borrow_mut().unbind();
-                }
+                bridge.unbind();
             }
-            Request::GetShellSurface { id, surface: _ } => {
-                data_init.init(id, ());
-            }
-            Request::Destroy => {}
+            _ => {}
         }
     }
 
-    fn destroyed(state: &mut Self, _client: ClientId, _manager: &RiverWindowManagerV1, (): &()) {
-        if let Some(bridge) = state.river_bridge() {
+    fn destroyed(state: &mut Self, client: ClientId, _manager: &RiverWindowManagerV1, (): &()) {
+        if let Some(bridge) = serving(state, &client) {
             bridge.borrow_mut().unbind();
         }
     }
@@ -145,92 +179,149 @@ impl Dispatch<RiverWindowManagerV1, ()> for Solium {
 impl Dispatch<RiverWindowV1, WindowId> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
-        _window: &RiverWindowV1,
+        client: &Client,
+        window: &RiverWindowV1,
         request: river_window_v1::Request,
         &WindowId(id): &WindowId,
         _handle: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         use river_window_v1::Request;
-        // Objects a request makes are made whether or not there is a bridge
-        // to tell, so the client's object ids stay in step.
-        let Some(bridge) = state.river_bridge() else {
-            match request {
-                Request::GetNode { id: node } => {
-                    data_init.init(node, NodeOf::Window(id));
-                }
-                Request::GetDecorationAbove { id: decoration, .. }
-                | Request::GetDecorationBelow { id: decoration, .. } => {
-                    data_init.init(decoration, ());
-                }
-                _ => {}
-            }
-            return;
-        };
-        let mut bridge = bridge.borrow_mut();
+        let bridge = serving(state, &client.id());
+        let mut bridge = bridge.as_ref().map(|bridge| bridge.borrow_mut());
+        // The objects first, as above.
         match request {
-            Request::Close => bridge.manage(wire::Command::Close(id)),
             Request::GetNode { id: node } => {
                 let node = data_init.init(node, NodeOf::Window(id));
-                bridge.node(id, node);
+                if let Some(bridge) = &mut bridge {
+                    bridge.node(id, node);
+                }
+                return;
             }
+            // Taken and not drawn: the compositor's frames are QML.
+            Request::GetDecorationAbove { id: decoration, .. }
+            | Request::GetDecorationBelow { id: decoration, .. } => {
+                data_init.init(decoration, ());
+                return;
+            }
+            _ => {}
+        }
+        let Some(mut bridge) = bridge else {
+            return;
+        };
+        match request {
+            Request::Close => bridge.close(id),
             Request::ProposeDimensions { width, height } => bridge.propose(id, width, height),
             Request::Hide => bridge.show(id, false),
             Request::Show => bridge.show(id, true),
-            Request::Fullscreen { output: _ } => {
-                if !bridge.fullscreen(id) {
-                    bridge.manage(wire::Command::ToggleFullscreen(id));
+            Request::Fullscreen { output } => {
+                if let Some(OutputName(name)) = output.data::<OutputName>() {
+                    bridge.fullscreen(id, Some(name.clone()));
                 }
             }
-            Request::ExitFullscreen => {
-                if bridge.fullscreen(id) {
-                    bridge.manage(wire::Command::ToggleFullscreen(id));
+            Request::ExitFullscreen => bridge.fullscreen(id, None),
+            Request::SetBorders {
+                edges,
+                width,
+                r,
+                g,
+                b,
+                a,
+            } => {
+                if width < 0 {
+                    window.post_error(
+                        river_window_v1::Error::InvalidBorder,
+                        "a border under nothing",
+                    );
+                    return;
                 }
+                let edges = bits(edges);
+                let side = |bit: u32| if edges & bit != 0 { width } else { 0 };
+                bridge.border(
+                    id,
+                    wire::Insets {
+                        top: side(1),
+                        bottom: side(2),
+                        left: side(4),
+                        right: side(8),
+                    },
+                    colour([r, g, b, a]),
+                );
             }
-            Request::GetDecorationAbove { id: decoration, .. }
-            | Request::GetDecorationBelow { id: decoration, .. } => {
-                // Taken and not drawn: the compositor's frames are QML.
-                data_init.init(decoration, ());
-            }
-            // Frames are the compositor's, the client's own state comes from
-            // the compositor's own handling, and a clip box is not drawn: these
-            // are taken and change nothing.
+            // What the application is told of itself comes from where the
+            // compositor has it, frames are the compositor's, and a clip
+            // box is not drawn: these are taken and change nothing.
             _ => {}
         }
     }
 
     fn destroyed(
         state: &mut Self,
-        _client: ClientId,
-        _window: &RiverWindowV1,
+        client: ClientId,
+        window: &RiverWindowV1,
         &WindowId(id): &WindowId,
     ) {
-        if let Some(bridge) = state.river_bridge() {
-            bridge.borrow_mut().forget(id);
+        if let Some(bridge) = serving(state, &client) {
+            bridge.borrow_mut().forget(id, window);
         }
+    }
+}
+
+/// River's colour, whose channels are 32 bits each and multiplied by the
+/// alpha, as the protocol's, which are 0 to 1 and are not.
+fn colour(channels: [u32; 4]) -> wire::Colour {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a share of 1, drawn in eight or ten bits"
+    )]
+    let [r, g, b, a] = channels.map(|part| (f64::from(part) / f64::from(u32::MAX)) as f32);
+    let straight = |part: f32| if a > 0.0 { (part / a).min(1.0) } else { 0.0 };
+    wire::Colour {
+        r: straight(r),
+        g: straight(g),
+        b: straight(b),
+        a,
     }
 }
 
 impl Dispatch<RiverNodeV1, NodeOf> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         _node: &RiverNodeV1,
         request: river_node_v1::Request,
         of: &NodeOf,
         _handle: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
+        use river_node_v1::Request;
         let NodeOf::Window(id) = *of else {
             return;
         };
-        if let river_node_v1::Request::SetPosition { x, y } = request
-            && let Some(bridge) = state.river_bridge()
-        {
-            bridge.borrow_mut().position(id, x, y);
+        let Some(bridge) = serving(state, &client.id()) else {
+            return;
+        };
+        let mut bridge = bridge.borrow_mut();
+        // Beside the node of a shell surface, which is not drawn, there is
+        // no place to put it.
+        let window = |node: &RiverNodeV1| match node.data::<NodeOf>() {
+            Some(&NodeOf::Window(id)) => Some(id),
+            _ => None,
+        };
+        let to = match request {
+            Request::SetPosition { x, y } => {
+                bridge.position(id, x, y);
+                None
+            }
+            Request::PlaceTop => Some(Put::Top),
+            Request::PlaceBottom => Some(Put::Bottom),
+            Request::PlaceAbove { other } => window(&other).map(Put::Above),
+            Request::PlaceBelow { other } => window(&other).map(Put::Below),
+            _ => None,
+        };
+        if let Some(to) = to {
+            bridge.restack(id, to);
         }
-        // Stacking is the compositor's: place_top and the rest change nothing.
     }
 }
 
@@ -274,61 +365,54 @@ impl Dispatch<RiverOutputV1, OutputName> for Solium {
         _data_init: &mut DataInit<'_, Self>,
     ) {
     }
-
-    fn destroyed(state: &mut Self, _client: ClientId, _output: &RiverOutputV1, name: &OutputName) {
-        if let Some(bridge) = state.river_bridge() {
-            bridge.borrow_mut().forget_output(&name.0);
-        }
-    }
 }
 
 impl Dispatch<RiverSeatV1, ()> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
-        seat: &RiverSeatV1,
+        client: &Client,
+        _seat: &RiverSeatV1,
         request: river_seat_v1::Request,
         (): &(),
         _handle: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
         use river_seat_v1::Request;
-        let bridge = state.river_bridge();
+        let bridge = serving(state, &client.id());
+        let mut bridge = bridge.as_ref().map(|bridge| bridge.borrow_mut());
+        if let Request::GetPointerBinding {
+            id,
+            button,
+            modifiers,
+        } = request
+        {
+            let binding = data_init.init(id, ());
+            if let Some(bridge) = &mut bridge {
+                bridge.bind_button(BindingOf::Button(binding), button, bits(modifiers));
+            }
+            return;
+        }
+        let Some(mut bridge) = bridge else {
+            return;
+        };
         match request {
             Request::FocusWindow { window } => {
-                if let (Some(bridge), Some(&WindowId(id))) = (&bridge, window.data::<WindowId>()) {
-                    bridge
-                        .borrow_mut()
-                        .manage(wire::Command::Focus(wire::Focus {
-                            id,
-                            cause: wire::FocusCause::Script,
-                            warp: None,
-                        }));
+                if let Some(&WindowId(id)) = window.data::<WindowId>() {
+                    bridge.focus(id);
                 }
             }
-            Request::GetPointerBinding { id, .. } => {
-                // Taken: the protocol has no pointer button for a window
-                // manager to bind, so it is never pressed.
-                data_init.init(id, ());
-            }
-            Request::OpStartPointer => {
-                // No stream of pointer motion to follow: the operation ends
-                // as soon as it starts, and the window manager ends it.
-                seat.op_release();
-            }
-            Request::PointerWarp { x, y } => {
-                if let Some(bridge) = &bridge {
-                    bridge.borrow().now(vec![wire::Command::Warp(wire::Warp {
-                        to: wire::WarpTo::Point(wire::Point {
-                            x: f64::from(x),
-                            y: f64::from(y),
-                        }),
-                        ..wire::Warp::default()
-                    })]);
-                }
-            }
-            // Focus that leaves every window, a shell surface's focus, and
-            // the cursor theme are the compositor's.
+            Request::ClearFocus => bridge.manage(wire::Command::Unfocus),
+            Request::OpStartPointer => bridge.start_operation(),
+            Request::OpEnd => bridge.end_operation(),
+            Request::PointerWarp { x, y } => bridge.manage(wire::Command::Warp(wire::Warp {
+                to: wire::WarpTo::Point(wire::Point {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                }),
+                ..wire::Warp::default()
+            })),
+            // A shell surface's focus and the cursor's theme are the
+            // compositor's.
             _ => {}
         }
     }
@@ -336,10 +420,102 @@ impl Dispatch<RiverSeatV1, ()> for Solium {
 
 impl Dispatch<RiverPointerBindingV1, ()> for Solium {
     fn request(
+        state: &mut Self,
+        client: &Client,
+        binding: &RiverPointerBindingV1,
+        request: river_pointer_binding_v1::Request,
+        (): &(),
+        _handle: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        use river_pointer_binding_v1::Request;
+        let enabled = match request {
+            Request::Enable => true,
+            Request::Disable => false,
+            _ => return,
+        };
+        if let Some(bridge) = serving(state, &client.id()) {
+            bridge
+                .borrow_mut()
+                .enable_binding(&BindingOf::Button(binding.clone()), Some(enabled));
+        }
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, binding: &RiverPointerBindingV1, (): &()) {
+        if let Some(bridge) = serving(state, &client) {
+            bridge
+                .borrow_mut()
+                .enable_binding(&BindingOf::Button(binding.clone()), None);
+        }
+    }
+}
+
+impl GlobalDispatch<RiverLayerShellV1, ()> for Solium {
+    fn bind(
+        _state: &mut Self,
+        _handle: &DisplayHandle,
+        _client: &Client,
+        resource: New<RiverLayerShellV1>,
+        (): &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<RiverLayerShellV1, ()> for Solium {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        shell: &RiverLayerShellV1,
+        request: river_layer_shell_v1::Request,
+        (): &(),
+        _handle: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        use river_layer_shell_v1::Request;
+        match request {
+            Request::GetOutput { id, output } => {
+                let layer = data_init.init(id, ());
+                if let Some(bridge) = serving(state, &client.id())
+                    && let Some(OutputName(name)) = output.data::<OutputName>()
+                    && !bridge.borrow_mut().hear_of_bars(name, layer)
+                {
+                    shell.post_error(
+                        river_layer_shell_v1::Error::ObjectAlreadyCreated,
+                        "the output has one already",
+                    );
+                }
+            }
+            Request::GetSeat { id, seat: _ } => {
+                data_init.init(id, ());
+            }
+            Request::Destroy => {}
+        }
+    }
+}
+
+/// Bars are the compositor's to put on a monitor, so which output is the
+/// default for one that names none changes nothing.
+impl Dispatch<RiverLayerShellOutputV1, ()> for Solium {
+    fn request(
         _state: &mut Self,
         _client: &Client,
-        _binding: &RiverPointerBindingV1,
-        _request: river_pointer_binding_v1::Request,
+        _output: &RiverLayerShellOutputV1,
+        _request: river_layer_shell_output_v1::Request,
+        (): &(),
+        _handle: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<RiverLayerShellSeatV1, ()> for Solium {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _seat: &RiverLayerShellSeatV1,
+        _request: river_layer_shell_seat_v1::Request,
         (): &(),
         _handle: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
@@ -363,7 +539,7 @@ impl GlobalDispatch<RiverXkbBindingsV1, ()> for Solium {
 impl Dispatch<RiverXkbBindingsV1, ()> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         _bindings: &RiverXkbBindingsV1,
         request: river_xkb_bindings_v1::Request,
         (): &(),
@@ -379,12 +555,10 @@ impl Dispatch<RiverXkbBindingsV1, ()> for Solium {
                 modifiers,
             } => {
                 let binding = data_init.init(id, ());
-                let modifiers = match modifiers {
-                    smithay::reexports::wayland_server::WEnum::Value(value) => value.bits(),
-                    smithay::reexports::wayland_server::WEnum::Unknown(bits) => bits,
-                };
-                if let Some(bridge) = state.river_bridge() {
-                    bridge.borrow_mut().add_binding(binding, keysym, modifiers);
+                if let Some(bridge) = serving(state, &client.id()) {
+                    bridge
+                        .borrow_mut()
+                        .bind_key(BindingOf::Key(binding), keysym, bits(modifiers));
                 }
             }
             Request::GetSeat { id, seat: _ } => {
@@ -398,7 +572,7 @@ impl Dispatch<RiverXkbBindingsV1, ()> for Solium {
 impl Dispatch<RiverXkbBindingV1, ()> for Solium {
     fn request(
         state: &mut Self,
-        _client: &Client,
+        client: &Client,
         binding: &RiverXkbBindingV1,
         request: river_xkb_binding_v1::Request,
         (): &(),
@@ -407,18 +581,22 @@ impl Dispatch<RiverXkbBindingV1, ()> for Solium {
     ) {
         use river_xkb_binding_v1::Request;
         let enabled = match request {
-            Request::Enable => Some(true),
-            Request::Disable => Some(false),
+            Request::Enable => true,
+            Request::Disable => false,
             _ => return,
         };
-        if let Some(bridge) = state.river_bridge() {
-            bridge.borrow_mut().enable_binding(binding, enabled);
+        if let Some(bridge) = serving(state, &client.id()) {
+            bridge
+                .borrow_mut()
+                .enable_binding(&BindingOf::Key(binding.clone()), Some(enabled));
         }
     }
 
-    fn destroyed(state: &mut Self, _client: ClientId, binding: &RiverXkbBindingV1, (): &()) {
-        if let Some(bridge) = state.river_bridge() {
-            bridge.borrow_mut().enable_binding(binding, None);
+    fn destroyed(state: &mut Self, client: ClientId, binding: &RiverXkbBindingV1, (): &()) {
+        if let Some(bridge) = serving(state, &client) {
+            bridge
+                .borrow_mut()
+                .enable_binding(&BindingOf::Key(binding.clone()), None);
         }
     }
 }
