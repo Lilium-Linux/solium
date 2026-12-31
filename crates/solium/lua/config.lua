@@ -2387,6 +2387,9 @@ local open_sections = {
         num = true,
     },
     cursor = { theme = true, size = true, scene = true },
+    -- Both are nil in `lock` above, and a key set to nil is not in the table:
+    -- unset, there is no locker of your own, and `native` is decided by that.
+    lock = { command = true, native = true },
     -- `click` and `follow` are deliberately absent from `focus` above, so
     -- that leaving either out of a `user.lua` means "nil", not "zero" --
     -- the same reason `keyboard` and `cursor` need naming here rather than
