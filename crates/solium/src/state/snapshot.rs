@@ -148,6 +148,28 @@ pub(crate) fn in_pane(size: Size<i32, Logical>, insets: Insets) -> Option<Size<i
     )))
 }
 
+/// An X11 name as far as its first NUL. `WM_CLASS` is two names with a NUL
+/// after each, and nothing keeps an application from writing three: the
+/// second then came with a NUL inside it, which no Wayland message carries,
+/// and sending it as an app id ended the compositor.
+/// `x11_names::a_name_ends_at_its_first_nul`.
+fn up_to_nul(mut name: String) -> String {
+    if let Some(end) = name.find('\0') {
+        name.truncate(end);
+    }
+    name
+}
+
+#[cfg(test)]
+mod x11_names {
+    #[test]
+    fn a_name_ends_at_its_first_nul() {
+        assert_eq!(super::up_to_nul("b\0c".to_owned()), "b");
+        assert_eq!(super::up_to_nul("firefox".to_owned()), "firefox");
+        assert_eq!(super::up_to_nul("\0".to_owned()), "");
+    }
+}
+
 impl Solium {
     /// A window's application id, as the client set it.
     pub(crate) fn window_app_id(&self, window: &Window) -> String {
@@ -178,7 +200,7 @@ impl Solium {
         }
         window
             .x11_surface()
-            .map(smithay::xwayland::X11Surface::class)
+            .map(|x11| up_to_nul(x11.class()))
             .unwrap_or_default()
     }
 
@@ -515,11 +537,11 @@ impl Solium {
                     class: pane
                         .client()
                         .and_then(Window::x11_surface)
-                        .map(|x11| x11.class()),
+                        .map(|x11| up_to_nul(x11.class())),
                     instance: pane
                         .client()
                         .and_then(Window::x11_surface)
-                        .map(|x11| x11.instance()),
+                        .map(|x11| up_to_nul(x11.instance())),
                     // Read live, like `min` and `max`: a client says it
                     // with a commit, and the next snapshot has it. A
                     // reserved slot has no client to have said anything.

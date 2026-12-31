@@ -126,6 +126,13 @@ impl RiverWindow {
         }
     }
 
+    /// It is out of fullscreen: placed again, at the size it is asked to have.
+    pub(super) fn leave_fullscreen(&mut self) {
+        self.full = Full::Off;
+        self.took = None;
+        self.placed = None;
+    }
+
     /// Whether the river window manager has said how large it is to be:
     /// until then a new window is not drawn.
     pub(super) fn decided(&self) -> bool {
@@ -217,6 +224,15 @@ pub(super) fn place(id: u64, at: Placed) -> wire::Command {
         },
         tile: at.tile,
         ..wire::Place::default()
+    })
+}
+
+/// The command that lets window `id` out of fullscreen.
+pub(super) fn out_of_fullscreen(id: u64) -> wire::Command {
+    wire::Command::SetFullscreen(wire::SetFullscreen {
+        id,
+        on: false,
+        monitor: None,
     })
 }
 

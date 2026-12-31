@@ -4877,6 +4877,20 @@ mod above {
 
         stacked(&mut desk, &[&b, &a]);
         assert_eq!(under(&desk, BOTH), Some(b.pane), "over its window");
+
+        // Nor while its window is fullscreen and has the keyboard: the
+        // application waits for the dialog, which nobody could see.
+        let window = window_of(&desk, a.pane);
+        desk.state.toggle_fullscreen(&window);
+        focus(&mut desk, a.pane);
+        let _answer = commit_buffer(&desk.client, &desk.qh, &a.surface, 1920, 1080);
+        desk.pump();
+        desk.state.clock.advance(Duration::from_secs(2));
+        let now = desk.state.clock.now();
+        desk.state.settle(now);
+        desk.state.sync_panes();
+        assert_eq!(under(&desk, (1500.0, 900.0)), Some(a.pane), "the premise");
+        assert_eq!(under(&desk, BOTH), Some(b.pane), "over it all the same");
     }
 
     /// **A reload starts with no order and no borders**: a window the last

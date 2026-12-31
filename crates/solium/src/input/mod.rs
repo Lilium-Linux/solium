@@ -1440,6 +1440,7 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
         && let Some(combo) = button_binding(state, button)
     {
         state.buttons_bound.insert(button, combo.clone());
+        operation::bound(state, button, location);
         state.trigger(&combo);
         return;
     }

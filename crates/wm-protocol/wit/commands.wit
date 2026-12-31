@@ -752,9 +752,9 @@ interface commands {
         cursor: option<string>,
         /// Whether it goes on with no button held, as a move started by a
         /// key does, until the next click is let go. Otherwise it lasts as
-        /// long as the press that started it: started when that button has
-        /// already come up, it is told `released` at once, with the whole
-        /// way the pointer went.
+        /// long as a button is held: started when the one that was pressed
+        /// has already come up, it is told `released` at once, with the
+        /// whole way the pointer went.
         free: bool,
     }
 

@@ -771,3 +771,106 @@ fn a_mistake_is_the_protocols_error() {
         ))
     );
 }
+
+/// **An object it was told is unavailable is not the one it manages
+/// with**: destroying it, as river says to, or a `stop` on it, leaves the
+/// first as it was.
+#[test]
+fn a_second_manager_of_its_own_is_not_the_first() {
+    let mut desk = Desk::new(1);
+    let first = desk.river.wm.manager.clone().expect("the first");
+    let qh = desk.river.queue.handle();
+    desk.river.conn.display().get_registry(&qh, ());
+    desk.settle();
+    desk.settle();
+    let second = desk.river.wm.manager.clone().expect("the second");
+    assert_ne!(first, second, "the premise");
+    assert!(desk.river.wm.unavailable);
+    second.stop();
+    second.destroy();
+    desk.river.wm.manager = Some(first);
+    desk.settle();
+    let opened = desk.open_at(10, 20);
+    assert_eq!(
+        desk.slot(&opened),
+        Rectangle::new((10, 20).into(), size(400, 300)),
+        "it is listened to still"
+    );
+}
+
+/// **An output that goes takes its fullscreen with it**, as if the window
+/// manager had asked: the window is placed and sized as any other again.
+#[test]
+fn a_window_fullscreen_on_an_output_that_goes_is_out_of_it() {
+    let mut desk = Desk::new(2);
+    let opened = desk.open_at(50, 60);
+    desk.manage(|wm, _| {
+        last(wm)
+            .window
+            .fullscreen(wm.outputs.get(1).expect("a second output"));
+    });
+    assert!(crate::state::window_states(&opened.window).fullscreen);
+    let output = desk
+        .state
+        .space
+        .outputs()
+        .find(|output| output.name() == RIGHT_SCREEN)
+        .cloned()
+        .expect("the right monitor");
+    desk.state.space.unmap_output(&output);
+    desk.state.trigger_monitors_changed();
+    desk.settle();
+    desk.told();
+    desk.ask(
+        |wm, _| last(wm).window.propose_dimensions(400, 300),
+        |wm, _| last(wm).node.set_position(70, 80),
+    );
+    commit_buffer(&desk.client, &desk.qh, &opened.surface, 400, 300);
+    desk.settle();
+    past_patience(&mut desk.state);
+    desk.settle();
+    assert!(!crate::state::window_states(&opened.window).fullscreen);
+    assert_eq!(
+        desk.slot(&opened),
+        Rectangle::new((70, 80).into(), size(400, 300))
+    );
+    assert!(desk.told_of("x").contains(&"0 400x300".to_owned()));
+}
+
+/// **The keyboard goes back to the window it was taken from**, however soon
+/// it is asked for: what the window manager was told last may be older.
+#[test]
+fn the_keyboard_taken_and_given_back_is_given_back() {
+    let mut desk = Desk::new(1);
+    let opened = desk.open_at(0, 0);
+    let focus = |wm: &RiverWm, _: &QueueHandle<RiverWm>| {
+        let seat = wm.seat.as_ref().expect("a seat");
+        seat.focus_window(&last(wm).window);
+    };
+    desk.manage(focus);
+    assert_eq!(desk.state.focused_window(), Some(opened.window.clone()));
+    desk.manage(|wm, _| wm.seat.as_ref().expect("a seat").clear_focus());
+    assert_eq!(desk.state.focused_window(), None);
+    desk.manage(focus);
+    assert_eq!(desk.state.focused_window(), Some(opened.window));
+}
+
+/// **Let out of a fullscreen it was not in, a window has the size it had**:
+/// a window manager that says so in every sequence is told nothing new.
+#[test]
+fn a_window_let_out_of_no_fullscreen_keeps_the_size_it_took() {
+    let mut desk = Desk::new(1);
+    let opened = desk.open_at(0, 0);
+    desk.manage(|wm, _| last(wm).window.propose_dimensions(800, 600));
+    commit_buffer(&desk.client, &desk.qh, &opened.surface, 795, 590);
+    desk.settle();
+    past_patience(&mut desk.state);
+    desk.settle();
+    assert_eq!(
+        desk.told_of("x").last().map(String::as_str),
+        Some("0 795x590"),
+        "the premise"
+    );
+    desk.manage(|wm, _| last(wm).window.exit_fullscreen());
+    assert_eq!(desk.told_of("x"), Vec::<String>::new());
+}

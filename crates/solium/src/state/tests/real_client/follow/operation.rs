@@ -681,3 +681,65 @@ fn the_pointer_is_told_once_a_pass_and_only_to_one_that_listens() {
     desk.end_pass();
     assert_eq!(deaf.take(), []);
 }
+
+/// **An operation begins where the button that started it was pressed**, and
+/// not where another that was down already had been.
+#[test]
+fn one_started_by_a_second_button_begins_at_its_press() {
+    let (mut desk, ..) = desk();
+    let heard = desk.manage(&["button-right"], &["focused"], |event| match event {
+        Event::Key(_) => (true, vec![grip()]),
+        _ => (false, Vec::new()),
+    });
+    desk.press_button(BUTTON, true);
+    desk.nudge((40.0, 0.0));
+    desk.end_pass();
+    heard.take();
+    desk.press_button(RIGHT_BUTTON, true);
+    desk.nudge((7.0, 0.0));
+    desk.end_pass();
+    assert_eq!(heard.operation(), [(Phase::Moved, (7.0, 0.0))]);
+}
+
+/// **A button whose press an operation took is nobody's when it comes up**,
+/// though the window manager that took it went first: the window it had
+/// been pressed in was told the pointer left.
+#[test]
+fn a_button_held_as_its_window_manager_goes_is_no_clients() {
+    let (mut desk, _window, toplevel, _surface) = desk();
+    desk.manage(&[], &["focused"], |event| match event {
+        Event::Requested(_) => (true, vec![grip()]),
+        _ => (false, Vec::new()),
+    });
+    desk.press_button(BUTTON, true);
+    let seat = desk.client.seat.clone().expect("a seat");
+    toplevel._move(&seat, desk.press_serial());
+    desk.pump();
+    desk.end_pass();
+    assert!(desk.pointer_taken(), "the premise");
+    let heard = desk.client.buttons.len();
+    desk.state.reload();
+    desk.pump();
+    assert!(!desk.pointer_taken());
+    desk.press_button(BUTTON, false);
+    assert_eq!(desk.client.buttons.len(), heard, "no release alone");
+}
+
+/// **The pointer goes back to what it is over**, which is not where the
+/// window was when it last moved: it was moved from under it.
+#[test]
+fn the_pointer_goes_back_to_what_is_under_it_now() {
+    let (mut desk, window, ..) = desk();
+    desk.manage(&["button-left"], &["focused"], |event| match event {
+        Event::Key(_) => (true, vec![grip()]),
+        _ => (false, Vec::new()),
+    });
+    desk.press_button(BUTTON, true);
+    desk.nudge((10.0, 0.0));
+    desk.end_pass();
+    desk.state.space.map_element(window, (900, 700), false);
+    desk.rest();
+    desk.press_button(BUTTON, false);
+    assert!(!desk.pointer_taken());
+    assert_eq!(desk.client.pointer_on, None, "the window is elsewhere");
+}

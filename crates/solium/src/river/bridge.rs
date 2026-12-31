@@ -55,7 +55,9 @@ use super::protocol::window_management::{
     river_window_manager_v1::{Error, RiverWindowManagerV1},
     river_window_v1::{self, Edges, RiverWindowV1},
 };
-use super::window::{Full, RiverWindow, drawn, hidden, managed_differs, place, rect, rounded};
+use super::window::{
+    Full, RiverWindow, drawn, hidden, managed_differs, out_of_fullscreen, place, rect, rounded,
+};
 
 /// The events the bridge listens to, beyond the ones every window manager
 /// hears.
@@ -234,6 +236,14 @@ impl Bridge {
         self.bound
             .as_ref()
             .is_some_and(|bound| bound.client.id() == *client)
+    }
+
+    /// Whether `manager` is the object it was bound with: a client may bind
+    /// the global again, and is told that one is unavailable.
+    pub(crate) fn is_manager(&self, manager: &RiverWindowManagerV1) -> bool {
+        self.bound
+            .as_ref()
+            .is_some_and(|bound| bound.manager == *manager)
     }
 
     /// Since when the river window manager has not finished the sequence it
@@ -711,6 +721,14 @@ impl Bridge {
             let there = self.monitors.iter().any(|monitor| &monitor.name == name);
             if !there {
                 output.resource.removed();
+                // As if it had asked: its windows come out of fullscreen
+                // there.
+                for (id, window) in &mut bound.windows {
+                    if window.full == Full::On(name.clone()) {
+                        window.leave_fullscreen();
+                        self.managing.push(out_of_fullscreen(*id));
+                    }
+                }
             }
             there
         });
@@ -1044,17 +1062,34 @@ impl Bridge {
         if !self.open(id) || !self.managing() {
             return;
         }
+        let Some(name) = output else {
+            // Already out of it, there is nothing to forget: the size it
+            // took is still the one it has.
+            let covers = self.rows.get(&id).is_some_and(|row| {
+                self.window(id)
+                    .is_some_and(|window| window.covers(row) || row.fullscreen)
+            });
+            if covers && let Some(window) = self.window_mut(id) {
+                window.leave_fullscreen();
+                self.managing.push(out_of_fullscreen(id));
+            }
+            return;
+        };
+        // An output that went, asked for before it was told so.
+        if !self.monitors.iter().any(|monitor| monitor.name == name) {
+            return;
+        }
         if let Some(window) = self.window_mut(id) {
-            window.owed |= output.is_some();
+            window.owed = true;
             window.took = None;
             window.placed = None;
-            window.full = output.clone().map_or(Full::Off, Full::On);
+            window.full = Full::On(name.clone());
         }
         self.managing
             .push(wire::Command::SetFullscreen(wire::SetFullscreen {
                 id,
-                on: output.is_some(),
-                monitor: output,
+                on: true,
+                monitor: Some(name),
             }));
     }
 
@@ -1146,12 +1181,13 @@ impl Bridge {
 
     /// The keyboard for a window. A window manager asks in every sequence,
     /// so it is passed on only when that would change something: a window
-    /// focused anew is told to every listener.
-    pub(crate) fn focus(&mut self, id: u64) {
+    /// focused anew is told to every listener. `focused` is whether it has
+    /// the keyboard, asked of the compositor: its row may be older.
+    pub(crate) fn focus(&mut self, id: u64, focused: bool) {
         if !self.open(id) || !self.managing() {
             return;
         }
-        let already = self.rows.get(&id).is_some_and(|row| row.focused)
+        let already = focused
             && !self
                 .managing
                 .iter()

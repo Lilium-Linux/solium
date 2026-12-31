@@ -379,7 +379,7 @@ empty list gives the order back to the compositor.
 
 Three things stay over the order whatever it says: a modal dialog over the
 window it belongs to, a window kept above over those that are not, and the
-focused window while it is fullscreen.
+focused window, with its dialogs, while it is fullscreen.
 
 `border` draws a band of one colour round a window, as wide on each side as
 it says, outside the window's rectangle. It moves and fades with the window
@@ -786,6 +786,10 @@ Where Solium is not river:
   once the application has taken them; Solium draws a tiled window in its
   rectangle at once, so a render sequence is told the dimensions proposed, and
   a size the application takes of its own starts another one.
+- **A window left to its own size** (proposed 0) that changes it later is told
+  so with the next thing there is to tell, and not at once.
+- **X11 applications** are not heard asking to be moved or resized by the
+  pointer.
 - **Some things stay over the order of the nodes**: a modal dialog over its
   window, and the focused window while it is fullscreen.
 - **Frames are QML.** Windows are drawn bare, with river's borders. Decoration

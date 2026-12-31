@@ -1077,9 +1077,9 @@ message Operation {
   optional string cursor = 1;
   // Whether it goes on with no button held, as a move started by a
   // key does, until the next click is let go. Otherwise it lasts as
-  // long as the press that started it: started when that button has
-  // already come up, it is told `released` at once, with the whole
-  // way the pointer went.
+  // long as a button is held: started when the one that was pressed
+  // has already come up, it is told `released` at once, with the
+  // whole way the pointer went.
   bool free = 2;
 }
 
@@ -1777,7 +1777,9 @@ message Event {
     // fullscreen, maximised or minimized, moved or resized by the
     // pointer. Answered `handled`, that is the window manager's to do
     // or to leave undone; otherwise the compositor does it. Unanswered
-    // in time, it is taken as the last one was.
+    // in time, it is taken as the last one was. An X11 application is
+    // not heard asking to be moved or resized, and what one asks before
+    // its window is shown is part of how it opens.
     ClientRequest requested = 46;
     // How the pointer operation this window manager started is going.
     // Sent without being listened to.

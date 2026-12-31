@@ -273,15 +273,6 @@ impl Link {
         if until.is_none() && self.room.get() == 0 {
             return Ok(false);
         }
-        // A river window manager's process is not at the other end of the
-        // socket: its going is seen here.
-        if let Peer::River {
-            child: Some(child), ..
-        } = &self.peer
-            && let Ok(Some(status)) = child.borrow_mut().try_wait()
-        {
-            bail!("exited: {status}");
-        }
         if let Some(until) = until
             && !self.wait(until)?
         {
@@ -303,8 +294,11 @@ impl Link {
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 // Its end of the socket may be held open by a program it
-                // started and gave its own standard input. With nothing
-                // left to read, its process says whether it has gone.
+                // started and gave its own standard input, and river's is
+                // the bridge's, which outlives it. With nothing left to
+                // read, its process says whether it has gone: after what it
+                // said last, which may be to end the session
+                // (`tests::a_river_window_manager_that_goes_is_heard_out`).
                 if let Some(status) = self.exited(Duration::ZERO) {
                     bail!("exited: {status}");
                 }
@@ -346,7 +340,10 @@ impl Link {
     /// How the window manager's process ended, if it has within `patience`.
     fn exited(&self, patience: Duration) -> Option<std::process::ExitStatus> {
         match &self.peer {
-            Peer::Process(child) => ended(&mut child.borrow_mut(), patience),
+            Peer::Process(child)
+            | Peer::River {
+                child: Some(child), ..
+            } => ended(&mut child.borrow_mut(), patience),
             _ => None,
         }
     }
@@ -593,6 +590,39 @@ pub(crate) mod tests {
     use super::{Link, Peer};
     use crate::wm::{Chosen, Which};
     use solium_wm_protocol::Ask;
+
+    /// **What a river window manager said last is heard**, though it has
+    /// gone by the time anyone looks: `exit_session` and then its own exit
+    /// ends the session, and does not start it again.
+    #[test]
+    fn a_river_window_manager_that_goes_is_heard_out() {
+        let (ours, theirs) = UnixStream::pair().expect("a socketpair");
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("starting `true`");
+        let pid = child.id();
+        child.wait().expect("it ends");
+        let bridge = crate::river::Bridge::new(theirs, pid).expect("the bridge");
+        let bridge = std::rc::Rc::new(std::cell::RefCell::new(bridge));
+        let link = Link::connected(
+            ours,
+            Peer::River {
+                child: Some(std::cell::RefCell::new(child)),
+                bridge: std::rc::Rc::clone(&bridge),
+            },
+        )
+        .expect("a link");
+        bridge.borrow_mut().now(vec![wire::Command::Quit]);
+        struct Nobody;
+        impl Ask for Nobody {
+            fn ask(&self, _: wire::Query) -> Option<wire::Reply> {
+                None
+            }
+        }
+        let said = link.next(None, &Nobody).expect("its last word");
+        assert_eq!(said, Some(Message::Submit(vec![wire::Command::Quit])));
+        assert!(link.next(None, &Nobody).is_err(), "and then it is gone");
+    }
 
     /// Something for the window manager's thread to run with it, and where
     /// its result goes.

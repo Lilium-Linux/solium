@@ -145,6 +145,17 @@ pub(crate) fn button(state: &mut Solium, button: u32, pressed: bool, at: Point<f
     }
 }
 
+/// The press now is a binding's: what it starts begins here, whatever else
+/// was down already.
+/// `state::tests::real_client::follow::operation::one_started_by_a_second_button_begins_at_its_press`.
+pub(crate) fn bound(state: &mut Solium, button: u32, at: Point<f64, Logical>) {
+    state.last_press = Some(Press {
+        button,
+        from: at,
+        released: None,
+    });
+}
+
 /// Whether nothing has the pointer but an application's own click, which an
 /// operation may take over.
 pub(crate) fn may_take(state: &Solium, pointer: &PointerHandle<Solium>) -> bool {
@@ -265,6 +276,12 @@ pub(crate) fn let_go(state: &mut Solium) {
     state
         .swallowed
         .extend(state.buttons_bound.drain().map(|(button, _)| button));
+    // Nor is that of a press an operation took over: its application was
+    // told the pointer left.
+    // `state::tests::real_client::follow::operation::a_button_held_as_its_window_manager_goes_is_no_clients`.
+    if state.operation.is_some() {
+        state.swallowed.extend(state.buttons_down.iter().copied());
+    }
     state.last_press = None;
     cancel(state);
 }
@@ -281,13 +298,19 @@ pub(crate) fn forget(state: &mut Solium) {
 /// Take the pointer back: the operation it was taken for, if one was.
 ///
 /// The state is taken before the grab is, which would otherwise find it
-/// there as it goes and tell of its end itself.
+/// there as it goes and tell of its end itself. What has the pointer then is
+/// what is under it now, and not what was as it last moved: the operation
+/// moved windows.
+/// `state::tests::real_client::follow::operation::the_pointer_goes_back_to_what_is_under_it_now`.
 fn let_pointer_go(state: &mut Solium) -> Option<Operation> {
     let operation = state.operation.take()?;
     if let Some(pointer) = state.seat.get_pointer() {
         let time = u32::try_from(state.clock.now().as_millis()).unwrap_or(u32::MAX);
         pointer.unset_grab(state, SERIAL_COUNTER.next_serial(), time);
         pointer.frame(state);
+        if state.lock.is_none() {
+            state.repoint_clients();
+        }
     }
     Some(operation)
 }

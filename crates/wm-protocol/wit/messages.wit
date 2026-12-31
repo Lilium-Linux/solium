@@ -408,7 +408,9 @@ interface messages {
         /// fullscreen, maximised or minimized, moved or resized by the
         /// pointer. Answered `handled`, that is the window manager's to do
         /// or to leave undone; otherwise the compositor does it. Unanswered
-        /// in time, it is taken as the last one was.
+        /// in time, it is taken as the last one was. An X11 application is
+        /// not heard asking to be moved or resized, and what one asks before
+        /// its window is shown is part of how it opens.
         requested(client-request),
         /// How the pointer operation this window manager started is going.
         /// Sent without being listened to.

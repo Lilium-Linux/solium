@@ -195,7 +195,13 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             client_opacity: opacity(present.client_opacity)?,
             matrix: present.matrix.map(matrix).transpose()?,
             deform: present.deform.map(deform).transpose()?,
-            z: number("a depth", present.z)?,
+            // An infinite one sorts: over everything, or under it.
+            // `script::tests::present::a_depth_or_a_pivot_that_cannot_be_drawn_with_falls_back`.
+            z: if present.z.is_nan() {
+                return Err("a depth that is no number".to_owned());
+            } else {
+                present.z
+            },
             pivot: (
                 number("a pivot", present.pivot.x)?,
                 number("a pivot", present.pivot.y)?,

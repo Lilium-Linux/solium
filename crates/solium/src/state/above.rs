@@ -26,7 +26,7 @@ enum Band {
     /// A window kept above, and the windows that belong to it -- its dialogs
     /// -- so a kept window's dialog is not put under it.
     Kept,
-    /// The focused window, while it is fullscreen: it covers a kept-above
+    /// The focused window, while it is fullscreen, and its modal dialogs: it covers a kept-above
     /// window as it covers everything else of the workspace, as in KWin.
     FocusedFullscreen,
 }
@@ -154,10 +154,25 @@ impl Solium {
         }
     }
 
-    /// Which band `window` is in.
+    /// Which band `window` is in. A modal dialog of the focused fullscreen
+    /// window is in that one with it: under it, nobody could answer what the
+    /// application waits for.
     fn band_of(&self, window: &Window) -> Band {
-        if workspaces::fullscreen(window) && self.is_focused(window) {
-            return Band::FocusedFullscreen;
+        let mut at = window.clone();
+        for _ in 0..=self.panes.iter().count() {
+            if workspaces::fullscreen(&at) && self.is_focused(&at) {
+                return Band::FocusedFullscreen;
+            }
+            if !self.is_modal(&at) {
+                break;
+            }
+            let Parentage::Window(parent) = self.parent_of(&at) else {
+                break;
+            };
+            let Some(next) = self.panes.by_script_id(parent).and_then(Pane::client) else {
+                break;
+            };
+            at = next.clone();
         }
         if self.kept_or_belongs_to_kept(window) {
             return Band::Kept;

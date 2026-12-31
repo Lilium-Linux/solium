@@ -131,7 +131,9 @@ impl Dispatch<RiverWindowManagerV1, ()> for Solium {
             data_init.init(id, ());
             return;
         }
-        let Some(bridge) = serving(state, &client.id()) else {
+        let bridge =
+            serving(state, &client.id()).filter(|bridge| bridge.borrow().is_manager(manager));
+        let Some(bridge) = bridge else {
             if matches!(request, Request::Stop) {
                 manager.finished();
             }
@@ -169,8 +171,9 @@ impl Dispatch<RiverWindowManagerV1, ()> for Solium {
         }
     }
 
-    fn destroyed(state: &mut Self, client: ClientId, _manager: &RiverWindowManagerV1, (): &()) {
-        if let Some(bridge) = serving(state, &client) {
+    fn destroyed(state: &mut Self, client: ClientId, manager: &RiverWindowManagerV1, (): &()) {
+        let bridge = serving(state, &client);
+        if let Some(bridge) = bridge.filter(|bridge| bridge.borrow().is_manager(manager)) {
             bridge.borrow_mut().unbind();
         }
     }
@@ -398,7 +401,10 @@ impl Dispatch<RiverSeatV1, ()> for Solium {
         match request {
             Request::FocusWindow { window } => {
                 if let Some(&WindowId(id)) = window.data::<WindowId>() {
-                    bridge.focus(id);
+                    let has = state
+                        .focused_window()
+                        .is_some_and(|window| state.window_id(&window) == id);
+                    bridge.focus(id, has);
                 }
             }
             Request::ClearFocus => bridge.manage(wire::Command::Unfocus),
