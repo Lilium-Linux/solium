@@ -253,7 +253,10 @@ fn heads_now(state: &Solium) -> Vec<Head> {
                 position: (at.x, at.y),
                 transform: output.current_transform(),
                 scale: output.current_scale().fractional_scale(),
-                vrr: state.arrangement.vrr(&name).unwrap_or(false),
+                vrr: state
+                    .arrangement
+                    .vrr(&name)
+                    .is_some_and(|vrr| vrr.when != crate::vrr::When::Never),
                 name,
             }
         })
@@ -449,7 +452,7 @@ fn transform_of(value: wl_output::Transform) -> Option<Transform> {
 fn rows_of(
     heads: &[Head],
     proposed: &BTreeMap<String, Option<Asked>>,
-    vrr_now: impl Fn(&str) -> Option<bool>,
+    vrr_now: impl Fn(&str) -> Option<crate::vrr::Vrr>,
 ) -> Result<Vec<Json>, String> {
     let mut rows = Vec::new();
     let mut lit = 0;
@@ -513,8 +516,20 @@ fn rows_of(
                     .to_owned(),
             ),
         );
-        if let Some(vrr) = asked.vrr.or_else(|| vrr_now(&head.name)) {
-            row.insert("vrr".to_owned(), Json::Bool(vrr));
+        // The protocol has on and off. What a program did not touch stays as
+        // the configuration wrote it, and one that asks for on where the
+        // configuration says "fullscreen" has been answered already: it is
+        // what the head showed it (`tests::a_monitor_on_only_for_games_stays_so`).
+        let now = vrr_now(&head.name);
+        let kept = now.filter(|now| {
+            asked
+                .vrr
+                .is_none_or(|on| on == (now.when != crate::vrr::When::Never))
+        });
+        if let Some(vrr) = kept {
+            row.extend(vrr.as_row());
+        } else if let Some(on) = asked.vrr {
+            row.insert("vrr".to_owned(), Json::Bool(on));
         }
         rows.push(Json::Object(row));
     }
@@ -928,6 +943,41 @@ mod tests {
         }
     }
 
+    /// **A monitor whose refresh is variable only for games stays so** under a
+    /// program that did not touch it, or asked for the on it was shown; one
+    /// that turns it off gets off. The protocol has no word for the third.
+    #[test]
+    fn a_monitor_on_only_for_games_stays_so() {
+        use crate::vrr::{Vrr, When};
+        for (vrr, wanted) in [
+            (None, Json::Text("fullscreen".to_owned())),
+            (Some(true), Json::Text("fullscreen".to_owned())),
+            (Some(false), Json::Bool(false)),
+        ] {
+            let mut proposed = BTreeMap::new();
+            proposed.insert(
+                "DP-1".to_owned(),
+                Some(Asked {
+                    vrr,
+                    ..Asked::default()
+                }),
+            );
+            let rows = rows_of(&[head("DP-1")], &proposed, |_| {
+                Some(Vrr {
+                    cursor_commits: false,
+                    ..Vrr::new(When::Fullscreen)
+                })
+            })
+            .expect("an arrangement");
+            assert_eq!(field(&rows[0], "vrr"), Some(&wanted), "{vrr:?}");
+            assert_eq!(
+                field(&rows[0], "vrr_cursor").is_some(),
+                vrr != Some(false),
+                "{vrr:?}: what was configured beside it"
+            );
+        }
+    }
+
     /// **A proposal is read whole into rows**: what one head did not set is
     /// kept, a custom mode is one the head offers, a head left off is off,
     /// and an arrangement with nothing on, a mode no head offers, or a
@@ -946,7 +996,10 @@ mod tests {
             }),
         );
         proposed.insert("DP-2".to_owned(), None);
-        let rows = rows_of(&heads, &proposed, |_| Some(true)).expect("an arrangement");
+        let rows = rows_of(&heads, &proposed, |_| {
+            Some(crate::vrr::Vrr::new(crate::vrr::When::Always))
+        })
+        .expect("an arrangement");
         let first = &rows[0];
         assert_eq!(field(first, "x"), Some(&Json::Number(2560.0)));
         assert_eq!(

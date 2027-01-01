@@ -2560,11 +2560,17 @@ fn resolve_slots(
     use crate::effect::rules::{Facts, PartRef};
     use smithay::reexports::wayland_server::Resource as _;
     let mut slots = Slots::default();
+    // A window with its monitor to itself is drawn as it is, whatever its
+    // rules say (#244): they want nothing, so one with a `fade` fades out as
+    // it does when its rule stops matching.
+    // `state::tests::real_client::a_fullscreen_window_is_drawn_without_its_effects_unless_asked`.
+    let left_alone = state.left_alone(now);
     for held in state.panes.iter() {
         let pane = held.id();
         if !shown(state, pane) {
             continue;
         }
+        let bare = left_alone.contains(&pane);
         let (style, generation) = style_rules(held.frame());
         let facts = state.window_facts(pane, state.rules.uses(style));
         slots.gathered();
@@ -2587,12 +2593,17 @@ fn resolve_slots(
             ..Facts::default()
         };
         let mut want = |slot_of: PaneSlot, part: PartRef<'_>| {
+            let resolved = if bare {
+                crate::effect::rules::Resolved::default()
+            } else {
+                state.rules.resolve(style, generation, part, &view)
+            };
             want_resolved(
                 &mut slots,
                 state,
                 (&mut *fades, now),
                 &plan::Owner::Pane(pane, slot_of),
-                (style, state.rules.resolve(style, generation, part, &view)),
+                (style, resolved),
             );
         };
         want(PaneSlot::Pane, PartRef::Pane);
@@ -6294,7 +6305,7 @@ pub(crate) fn elements(
         .as_ref()
         .filter(|_| !prepared.slots.is_empty())
         .map(smithay::output::Output::name);
-    let listed = stacked(state, screen, now);
+    let listed = on_screen(state, screen, now);
     let mut draw = |each: Walked| match each {
         Walked::Stacked(each) => stacked_elements(
             state,
@@ -6628,6 +6639,38 @@ pub(crate) fn stacked(
         }
     }
     drawn
+}
+
+/// What the monitor at `screen` draws at `now`, topmost first: [`stacked`],
+/// less what is behind a window that owns the monitor and hides it (#244).
+/// The bars, the wallpaper and the windows under a game are not drawn to be
+/// covered by it, and the frame is its surface and whatever is over it.
+///
+/// Here and not in [`stacked`], which an xray's cut is listed through as
+/// well: a notification over a game still shows the wallpaper through its
+/// glass.
+/// `state::tests::real_client::reflow_on_close::stacking::nothing_behind_a_window_that_owns_its_monitor_is_drawn`.
+pub(crate) fn on_screen(
+    state: &Solium,
+    screen: Rectangle<i32, Logical>,
+    now: std::time::Duration,
+) -> Vec<Stacked> {
+    let mut listed = stacked(state, screen, now);
+    let Some(owner) = state.owner_on(screen, now).filter(|owner| owner.scanout) else {
+        return listed;
+    };
+    let of_owner = |each: &Stacked| matches!(each, Stacked::Panes(nodes) if nodes.iter().any(|((pane, ..), _)| *pane == owner.pane));
+    if let Some(at) = listed.iter().position(of_owner) {
+        listed.truncate(at + 1);
+        // Under `fullscreen.covers = "none"` it is among the windows rather
+        // than in a band of its own; it is the front one of them.
+        if let Some(Stacked::Panes(nodes)) = listed.last_mut()
+            && let Some(at) = nodes.iter().position(|((pane, ..), _)| *pane == owner.pane)
+        {
+            nodes.truncate(at + 1);
+        }
+    }
+    listed
 }
 
 /// A warp's mesh on one screen, over `part` of the pane's unit square: the

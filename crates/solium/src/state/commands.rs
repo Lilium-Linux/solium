@@ -886,7 +886,12 @@ impl Solium {
                         self.resizing = resizing;
                     }
                 }
-                Command::Fullscreen(covers) => {
+                Command::Fullscreen(covers, policy) => {
+                    if self.fullscreen != policy {
+                        tracing::debug!(?policy, "what owning a monitor gives a window set");
+                        self.fullscreen = policy;
+                        self.redraw = true;
+                    }
                     if self.fullscreen_covers != covers {
                         tracing::debug!(?covers, "what a fullscreen window covers set");
                         self.fullscreen_covers = covers;

@@ -929,6 +929,25 @@ steady frame rate. It is not on by default because it interacts badly with some
 panels at low frame rates — visible flicker — and that is not something to turn
 on for somebody. The log says whether the connector actually offered it.
 
+`vrr = "fullscreen"` has it on only while a fullscreen window has the monitor to
+itself, which is where a frame rate wanders: on with the first frame that covers
+the monitor, off with the first that does not. A notification or the pointer
+over the window switches nothing. A display that goes dark for a moment at every
+switch is not switched: there it stays on, or off with `vrr_modeset = "off"`,
+and the log says so.
+
+```lua
+return {
+    monitors = {
+        { name = "DP-1", vrr = "fullscreen", vrr_cursor = "frame" },
+    },
+}
+```
+
+`vrr_cursor` is for a game with a pointer of its own. By default (`"commit"`)
+each move of it is a frame, and the display refreshes for it; `"frame"` keeps the
+move for the window's next, so the refresh follows the game alone.
+
 Three more are worth a sentence.
 
 **`align` is not cosmetic.** A 1080p beside a 1440p leaves 360 rows belonging
@@ -2209,6 +2228,40 @@ fullscreen windows:
 ```lua
 return { fullscreen = { covers = "none" } }
 ```
+
+Once it has stopped growing, a fullscreen window has the monitor to itself. No
+pane style, effect or opacity of a rule's is drawn on it, whatever
+`effects.rules` says, and nothing behind it is drawn, so its own buffer goes
+straight to the display. What is over it ends that for as long as it is there.
+A game that has asked to tear (most do with vsync off) is shown the moment each
+frame is finished, where the driver can. All of it can be turned off, for
+everything or for one application:
+
+```lua
+return {
+    fullscreen = {
+        scanout = true,   -- false draws it as any window, effects and all
+        tearing = true,   -- false waits for the refresh whatever it asked
+        rules = {
+            { content_type = "video", vrr = false },
+            { app_id = "steam_app_730", tearing = false },
+        },
+    },
+}
+```
+
+A rule names windows by `app_id` (a prefix may end in `*`), by `content_type`
+(`"game"`, `"video"`, `"photo"`, `"none"`) or by both; of two that say the same
+thing the later wins. `vrr` in a rule says whether a monitor whose `vrr` is
+`"fullscreen"` follows that application.
+
+To see whether it is working, run with `SOLIUM_PACING=1`: the `scanout` field of
+a `PACING` line has one word for each monitor the frame was for. `direct` is the
+window's own buffer and `torn` the same without waiting; `desktop` is a monitor
+no window owns; and anything else is what was in the way, `over:` and a name for
+something drawn over it, `pointer`, `parts` (a menu or a second surface),
+`see-through`, `format`, `refused` by the driver, `configured` by `scanout =
+false`, and `entering`, the one frame before tearing starts.
 
 See **[shell-boundary.md](shell-boundary.md)** for why hosting is the design,
 and for both ways a shell attaches.

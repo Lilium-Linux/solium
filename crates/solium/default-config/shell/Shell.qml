@@ -25,6 +25,11 @@ Item {
     // { what, monitor, x, id }, or empty.
     property var popup: ({})
 
+    // Banners that come under a fullscreen window are kept until it goes.
+    // Off, they time out there as anywhere:
+    // `shell = { properties = { holdForFullscreen = false } }`.
+    property bool holdForFullscreen: true
+
     readonly property int barHeight: 40
     readonly property color barColor: "#1c1b1d"
     readonly property color hover: "#2b2a2e"

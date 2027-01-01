@@ -21,6 +21,31 @@ Item {
     readonly property int cardWidth: 380
     readonly property int shown: 4
 
+    // Whether a fullscreen window covers this monitor, and banners wait for
+    // it to go: one that comes during a game or a film would otherwise time
+    // out under it unseen. `holdForFullscreen` in the shell's properties.
+    property int covering: 0
+    readonly property bool waiting: shell.holdForFullscreen && covering > 0
+    Repeater {
+        model: typeof Workspaces !== "undefined" ? Workspaces : null
+        delegate: Item {
+            id: desk
+            required property var model
+            readonly property bool covers: desk.model.active === true && desk.model.hasFullscreen === true
+                && (desk.model.monitors || []).indexOf(Solium.monitor.name) >= 0
+            property bool counted: false
+            function count() {
+                if (desk.covers === desk.counted)
+                    return
+                desk.counted = desk.covers
+                root.covering += desk.covers ? 1 : -1
+            }
+            onCoversChanged: count()
+            Component.onCompleted: count()
+            Component.onDestruction: if (desk.counted) root.covering -= 1
+        }
+    }
+
     function here(monitor) {
         return monitor ? monitor === Solium.monitor.name : Solium.monitor.active
     }
@@ -241,8 +266,9 @@ Item {
             Card {
                 id: banner
                 row: slot.kept
-                // Its time stops while the pointer rests on it.
-                readonly property bool holding: hovering.hovered
+                // Its time stops while the pointer rests on it, and while it
+                // waits for a fullscreen window to go.
+                readonly property bool holding: hovering.hovered || (root.waiting && slot.arrivedHere)
                 HoverHandler { id: hovering }
                 onHoldingChanged: holding ? Notifications.hold(slot.kept.id)
                                           : Notifications.release(slot.kept.id)

@@ -330,8 +330,9 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // What a fullscreen window covers: `{ covers = "top" | "none" }`, from
-    // `init.lua` with `config.fullscreen`. An optional table for `sol.resize`'s
+    // What a fullscreen window covers, `{ covers = "top" | "none" }`, and what
+    // it gets there, `scanout`, `tearing` and `rules`, from `init.lua` with
+    // `config.fullscreen`. An optional table for `sol.resize`'s
     // reason, and a name that is neither is named in the log and the default
     // kept, for `resize.fill`'s.
     // `the_shipped_fullscreen_setting_reaches_the_compositor`.

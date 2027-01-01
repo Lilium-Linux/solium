@@ -1612,7 +1612,9 @@ could not read its buffer age and would redraw everything.
 
 A pass record carries `pass`, `t_ns` (CLOCK_MONOTONIC at its start),
 `total_us`, `deadline_us`, `monitor`, `missed`, each phase as `<phase>_us`,
-`captures`, `effect_runs` (chains of effects run this pass; a self effect
+`captures`, `scanout` (on a TTY, how each monitor drawn got its frame, such as
+`DP-1=direct`; the words are in docs/ricing.md, and a debug log says each
+change of them), `effect_runs` (chains of effects run this pass; a self effect
 runs only when its part commits), `xray_builds` (xray cuts drawn this pass:
 one only when what is behind the windows changed) and `memo_runs` (memo
 prefixes run over a cut drawn anew; both every pass with

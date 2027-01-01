@@ -539,6 +539,25 @@ local defaults = {
     --                                     (visible flicker) and that is not a
     --                                     thing to turn on for somebody.
     --
+    --   vrr = "fullscreen"                the same, but only while a fullscreen
+    --                                     window has the monitor to itself: a
+    --                                     game's frames set the refresh, and
+    --                                     the desktop keeps the panel's own.
+    --                                     `fullscreen.rules` says which
+    --                                     applications do not.
+    --
+    --   vrr_modeset = "on" | "off"        what "fullscreen" is on a display
+    --                                     that goes dark for a moment at every
+    --                                     switch, as some do over HDMI: on for
+    --                                     good, the default, or off. The log
+    --                                     says when this is what you have.
+    --
+    --   vrr_cursor = "commit" | "frame"   under variable refresh, the pointer
+    --                                     over a game: each move a frame of its
+    --                                     own, the default, or kept for the
+    --                                     game's next, so that the refresh
+    --                                     follows the game alone.
+    --
     --   transform = "90"                  rotation, anticlockwise, as degrees:
     --                                     "normal", "90", "180", "270", or the
     --                                     same with a "flipped-" prefix. A
@@ -1639,6 +1658,43 @@ local defaults = {
         --
         -- Anything else is named in the log, and the default kept.
         covers = "top",
+
+        -- Once it covers the monitor and has stopped moving, a fullscreen
+        -- window has the monitor to itself: no pane style, no effect, no
+        -- opacity of a rule's is drawn on it, whatever `effects.rules` says,
+        -- and nothing behind it is drawn at all. Its own buffer then goes
+        -- straight to the display, which costs nothing and adds no delay.
+        -- What is over it still shows -- a notification, a launcher -- and
+        -- takes that away only while it is there. An application that lets
+        -- what is behind it show through is drawn with it, as ever.
+        --
+        -- `false` draws it as any window is drawn, effects and all.
+        -- `SOLIUM_PACING=1` says of every slow frame whether its monitor got
+        -- a window's own buffer, and if not, what was in the way.
+        scanout = true,
+
+        -- Whether such a window may tear when it asks to: a game with vsync
+        -- off says so, and its frame is then shown the moment it is finished,
+        -- part of the way down the screen, rather than at the display's next
+        -- refresh. Only on a driver that can, and only while nothing is over
+        -- the window, its pointer included; the rest of the time it waits for
+        -- the refresh, and so does a game that never asked.
+        tearing = true,
+
+        -- What one application gets instead. A rule names windows by `app_id`
+        -- (the whole name, or a prefix ending in *), by `content_type` (what
+        -- the application says it shows: "game", "video", "photo" or
+        -- "none"), or both, and says any of `scanout`, `tearing` and `vrr`
+        -- -- whether a monitor whose `vrr` is "fullscreen" follows it. Of two
+        -- that match and say the same thing, the later one wins:
+        --
+        --     fullscreen = {
+        --         rules = {
+        --             { content_type = "video", vrr = false },
+        --             { app_id = "steam_app_730", tearing = false },
+        --         },
+        --     },
+        rules = {},
 
         -- How a window grows to cover its monitor, and shrinks back to where
         -- it was: from wherever it is drawn, as a window a layout moves

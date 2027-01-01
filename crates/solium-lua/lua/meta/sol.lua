@@ -122,11 +122,22 @@
 ---@field below? string Beside the monitor with this name.
 ---@field align? "start"|"centre"|"end" Which way the other axis lines up when placed beside a monitor of another size. `"centre"` is the default.
 ---@field mode? string|{ w: integer, h: integer, refresh?: integer } `"2560x1440@165"`, `"2560x1440"`, or one of `"best"` (the default), `"preferred"` and `"widest"`.
----@field vrr? boolean Variable refresh rate, where the monitor and the driver offer it.
+---@field vrr? boolean|"fullscreen" Variable refresh rate, where the monitor and the driver offer it: always, never, or while a fullscreen window has the monitor to itself.
+---@field vrr_modeset? "on"|"off" What `vrr = "fullscreen"` is on a display that goes dark at every switch: on for good (the default), or off.
+---@field vrr_cursor? "commit"|"frame" Under variable refresh, whether the pointer's move is a frame of its own (the default) or goes with the window's next.
 ---@field transform? string|integer Anticlockwise: `"normal"`, `"90"`, `"180"`, `"270"`, `"flipped"`, `"flipped-90"`, `"flipped-180"` or `"flipped-270"`. A number is read as degrees.
 ---@field enabled? boolean `false` does not drive the monitor at all.
 ---@field primary? boolean The monitor things belonging to one screen go on.
 ---@field scale? number|"auto" Device pixels per logical pixel, from 0.5 to 8. Left out, it is worked out from the panel's size.
+
+---What one application gets in fullscreen. It names windows by `app_id`, by
+---`content_type`, or by both.
+---@class sol.FullscreenRule
+---@field app_id? string The whole name, or a prefix ending in `*`.
+---@field content_type? "game"|"video"|"photo"|"none" What the application says it shows.
+---@field scanout? boolean
+---@field tearing? boolean
+---@field vrr? boolean Whether a monitor whose `vrr` is `"fullscreen"` follows it.
 
 ---The keyboard as `sol.keyboard()` answers.
 ---@class sol.KeyboardState
@@ -1452,7 +1463,11 @@ function sol.resize(options) end
 ---
 ---`"top"` (the default) covers the top layer, so bars go under it; `"none"`
 ---leaves bars over it. Another name is logged and the default kept.
----@param options? { covers?: "top"|"none" }
+---
+---`scanout` leaves everything of Solium's off a fullscreen window at rest, so
+---its own buffer goes to the display; `tearing` lets it tear when it asks to.
+---Both are on by default, and a rule says otherwise for the windows it names.
+---@param options? { covers?: "top"|"none", scanout?: boolean, tearing?: boolean, rules?: sol.FullscreenRule[] }
 ---@return nil
 function sol.fullscreen(options) end
 
