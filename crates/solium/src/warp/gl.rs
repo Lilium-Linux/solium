@@ -618,7 +618,14 @@ void main() {
     vec4 small = mixed < 1.0 ? lifted(tex, p, lies, tile, inner, sheets) : vec4(0.0);
     vec4 large = mixed > 0.0 ? lifted(other, p, second_lies, second_tile, second_inner, second_sheets)
                              : vec4(0.0);
-    gl_FragColor = mix(small, large, mixed) * (alpha * clamp(0.5 + slack - d, 0.0, 1.0));
+    // One that its place is too short for fades before its end (`map.zw`), and
+    // none is drawn past the body, whose corner is `map.xy` from its own.
+    if (map.z > 0.01) small *= clamp((body.x - p.x) / map.z, 0.0, 1.0);
+    if (map.w > 0.01) large *= clamp((body.x - p.x) / map.w, 0.0, 1.0);
+    vec2 half_pane = pane * 0.5;
+    float past = away(p + map.xy - half_pane, half_pane, pane_radii);
+    gl_FragColor = mix(small, large, mixed)
+        * (alpha * clamp(0.5 + slack - d, 0.0, 1.0) * clamp(1.0 - past, 0.0, 1.0));
 }
 ";
 
@@ -659,6 +666,13 @@ pub(crate) enum Body {
     Part {
         small: Lies,
         large: Lies,
+        /// How many pixels before the end of its place either is faded in.
+        fades: [f32; 2],
+        /// The body it is in, its size and corners, and where in it the part
+        /// is: nothing of a part is drawn past the body.
+        body: [f32; 2],
+        radii: [f32; 4],
+        corner: [f32; 2],
         mixed: f32,
         slack: f32,
     },
@@ -823,6 +837,10 @@ impl BodyProgram {
                 Body::Part {
                     small,
                     large,
+                    fades,
+                    body: of,
+                    radii: round,
+                    corner,
                     mixed: share,
                     slack: room,
                 } => {
@@ -832,6 +850,9 @@ impl BodyProgram {
                     four(second_tile, large.tile);
                     two(second_inner, large.inner);
                     two(second_sheets, large.sheet);
+                    two(pane, *of);
+                    four(pane_radii, *round);
+                    four(map, [corner[0], corner[1], fades[0], fades[1]]);
                     gl.Uniform1f(mixed, *share);
                     gl.Uniform1f(slack, *room);
                 }

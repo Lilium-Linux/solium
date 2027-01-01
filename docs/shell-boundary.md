@@ -683,8 +683,10 @@ it. The item's picture and the window's lie in it, each at the body's width and
 its own proportions, and blend for a while near the item. Its height is a
 little ahead of its width, so a text beside a picture in the one is soon beneath
 it in the other, and passes under it where the two meet. Items of both with
-one `part` are one item that goes from its place in the one to its place in the
-other, drawn once. The first frame is the item and the last one the window, to
+one `part` are one item that goes from its place in the one picture to its place
+in the other, drawn once: it is there soon after the pictures have blended, and
+from then on the window is one sheet. A text too long for the room it has on the
+way fades before its end. The first frame is the item and the last one the window, to
 the pixel
 (`state::tests::real_client::reflow_on_close::flights::a_window_comes_out_of_its_item_and_goes_back`).
 

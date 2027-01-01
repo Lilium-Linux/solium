@@ -171,8 +171,8 @@ pub(crate) fn eased(from: f64, to: f64, at: f64) -> f64 {
 
 /// A rectangle part of the way from one to another, the upper and the lower
 /// edge ahead of the other two by `lead`: what stands beside a picture in the
-/// one and beneath it in the other is soon beneath it. Every rectangle of a
-/// flight goes by this, so what is inside both is inside all between.
+/// one and beneath it in the other is soon beneath it. What is inside both is
+/// inside all between.
 /// `tests::what_is_inside_both_ends_is_inside_all_between`.
 pub(crate) fn between(
     from: Rectangle<f64, Logical>,
@@ -275,6 +275,48 @@ pub(crate) fn item_lies(size: (f64, f64), body: (f64, f64)) -> [f64; 4] {
 pub(crate) fn window_lies(size: (f64, f64), body: (f64, f64)) -> [f64; 3] {
     let by = (body.0 / size.0.max(1e-3)).max(body.1 / size.1.max(1e-3));
     [(body.0 - size.0 * by) / 2.0, 0.0, by]
+}
+
+/// A part on the way from its place in the item to its place in the window:
+/// its middle is ahead downwards as the body is ([`between`]), its size is
+/// not, so that what is round or square at both ends is so all the way.
+/// `tests::a_round_part_stays_round_and_inside`.
+pub(crate) fn part_between(
+    from: Rectangle<f64, Logical>,
+    to: Rectangle<f64, Logical>,
+    way: f64,
+    lead: f64,
+) -> Rectangle<f64, Logical> {
+    let ahead = between(from, to, way, lead);
+    let size = between(from, to, way, 0.0).size;
+    let down = (ahead.size.h - size.h) / 2.0;
+    Rectangle::new((ahead.loc.x, ahead.loc.y + down).into(), size)
+}
+
+/// A rectangle of a picture that lies `by` times its size with its corner at
+/// `corner`.
+pub(crate) fn lain(
+    of: Rectangle<f64, Logical>,
+    corner: (f64, f64),
+    by: f64,
+) -> Rectangle<f64, Logical> {
+    Rectangle::new(
+        (corner.0 + of.loc.x * by, corner.1 + of.loc.y * by).into(),
+        (of.size.w * by, of.size.h * by).into(),
+    )
+}
+
+/// How far a part is from its place in the item's picture to its place in the
+/// window's, at `way`, where the pictures have blended at `seen`: there soon
+/// after, and one sheet with the window the rest of the way.
+pub(crate) fn settled(way: f64, seen: f64) -> f64 {
+    eased(0.0, (seen * 1.5).clamp(0.05, 1.0), way)
+}
+
+/// How many pixels before its end a text whose box is `over` too short for it
+/// fades: none where it fits, so that at rest nothing of it does.
+pub(crate) fn fade(over: f64, scale: f64) -> f64 {
+    over.clamp(0.0, 16.0 * scale)
 }
 
 /// The corners of a body, each `own` of the window and `item`'s at the ends:
@@ -417,6 +459,41 @@ mod tests {
         // The height is ahead by what was asked for.
         let down = |lead| between(item, window, 0.5, lead).size.h;
         assert!(down(1.0) > down(0.5) && down(0.5) > down(0.0));
+    }
+
+    #[test]
+    fn a_round_part_stays_round_and_inside() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        let (item, window) = (
+            rect(1089.0, 8.0, 86.0, 32.0),
+            rect(560.0, 199.0, 300.0, 392.0),
+        );
+        let (small, large) = (
+            rect(1095.0, 14.0, 20.0, 20.0),
+            rect(610.0, 231.0, 200.0, 200.0),
+        );
+        for step in 0..=200 {
+            let way = f64::from(step) / 200.0;
+            let dial = part_between(small, large, way, 0.5);
+            assert!((dial.size.w - dial.size.h).abs() < 1e-9, "{way}");
+            assert!(between(item, window, way, 0.5).contains_rect(dial), "{way}");
+        }
+        assert_eq!(part_between(small, large, 0.0, 0.5), small);
+        assert_eq!(part_between(small, large, 1.0, 0.5), large);
+    }
+
+    #[test]
+    fn a_part_is_soon_where_the_windows_picture_has_it() {
+        let rect = |x, y, w, h| Rectangle::<f64, Logical>::new((x, y).into(), (w, h).into());
+        let of = rect(150.0, 455.0, 22.0, 22.0);
+        assert_eq!(lain(of, (0.0, 0.0), 1.0), of);
+        assert_eq!(lain(of, (10.0, 0.0), 0.5), rect(85.0, 227.5, 11.0, 11.0));
+        assert_eq!(settled(0.0, 0.4), 0.0);
+        assert!(settled(0.3, 0.4) < 0.6);
+        assert!((settled(0.6, 0.4) - 1.0).abs() < 1e-9);
+        assert_eq!(settled(1.0, 1.0), 1.0);
+        assert_eq!(fade(-3.0, 1.0), 0.0);
+        assert_eq!(fade(90.0, 1.5), 24.0);
     }
 
     #[test]

@@ -17,7 +17,9 @@ use smithay::{
 };
 
 use crate::effect::beneath::{Over, ScreenMap, Under};
-use crate::flight::{blend, eased, item_lies, lies, mix, rim, window_lies};
+use crate::flight::{
+    blend, eased, fade, item_lies, lain, lies, mix, part_between, rim, settled, window_lies,
+};
 use crate::mat4::Mat4;
 use crate::qml::flight::{Fit, Lifted};
 use crate::warp::{Body as What, BodyProgram, Lies, Mesh, UnitRect};
@@ -34,7 +36,8 @@ pub(crate) struct Sheet {
     pub(crate) scale: f64,
 }
 
-/// Where a part is, in the compositor's space, and its picture.
+/// Where a part is from the corner of its end, the item or the window, both at
+/// rest, and its picture.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Piece {
     pub(crate) at: Rectangle<f64, Logical>,
@@ -265,7 +268,7 @@ impl Body {
                 over(area),
                 What::Item {
                     of: lying(sheet, lifted, item_lies(pixels(sheet, lifted), size)),
-                    fill: given(lifted.fill.map(|each| each * eased(0.0, 0.06, self.way))),
+                    fill: given(lifted.fill.map(|each| each * eased(0.0, 0.01, self.way))),
                     #[expect(clippy::cast_possible_truncation, reason = "a pixel and a half")]
                     slack: near(self.way) as f32,
                 },
@@ -278,14 +281,24 @@ impl Body {
             .iter()
             .map(|(small, _, large, _)| (small.at, large.at, large.lifted.fit == Fit::Start))
             .collect();
+        // Each from where it is in the one picture to where it is in the other,
+        // both as they lie in the body now.
+        let there = settled(self.way, self.blend.1);
+        let held = self
+            .item
+            .as_ref()
+            .map_or((w, h), |(_, item)| (item.rect.size.w, item.rect.size.h));
+        let [from_x, from_y, from_by, _] = item_lies(held, (w, h));
+        let [to_x, to_y, to_by] = window_lies(self.pane, (w, h));
         for (small, small_sheet, large, large_sheet) in lowest_first(&ends)
             .into_iter()
             .filter_map(|index| self.parts.get(index))
         {
-            let at = crate::flight::between(small.at, large.at, self.way, self.lead);
-            let place = Rectangle::<f64, Logical>::new(
-                (at.loc.x - self.rect.loc.x, at.loc.y - self.rect.loc.y).into(),
-                at.size,
+            let place = part_between(
+                lain(small.at, (from_x, from_y), from_by),
+                lain(large.at, (to_x, to_y), to_by),
+                there,
+                self.lead,
             );
             // The room a text draws in past its own box.
             let area = grown(place, [3.0; 4]);
@@ -302,11 +315,20 @@ impl Body {
                 .iter_mut()
                 .zip(small.lifted.radii.iter().zip(large.lifted.radii))
             {
-                *corner = mix(*from, to, self.way) * scale;
+                *corner = mix(*from * from_by, to * to_by, there) * scale;
             }
             let [tl, tr, br, bl] = corners;
             let fit = |sheet: &Sheet, lifted: &Lifted| {
                 lying(sheet, lifted, lies(lifted.fit, pixels(sheet, lifted), own))
+            };
+            let fades = |sheet: &Sheet, lifted: &Lifted| {
+                let picture = pixels(sheet, lifted);
+                let by = lies(lifted.fit, picture, own)[2];
+                if starts {
+                    fade(picture.0 * by - own.0, scale)
+                } else {
+                    0.0
+                }
             };
             push(
                 area,
@@ -315,8 +337,22 @@ impl Body {
                 What::Part {
                     small: fit(small_sheet, &small.lifted),
                     large: fit(large_sheet, &large.lifted),
+                    fades: given([
+                        fades(small_sheet, &small.lifted),
+                        fades(large_sheet, &large.lifted),
+                    ]),
+                    body: given([size.0, size.1]),
+                    radii: given(radii),
+                    corner: given([place.loc.x * scale, place.loc.y * scale]),
                     #[expect(clippy::cast_possible_truncation, reason = "a share")]
-                    mixed: eased(0.0, self.blend.1.max(0.05), self.way) as f32,
+                    mixed: if starts {
+                        // Letters of two sizes lie on each other only in
+                        // part: the one line is the other in a moment.
+                        let (from, to) = self.blend;
+                        eased(from, from + (to - from) / 4.0, self.way)
+                    } else {
+                        eased(0.0, self.blend.1.max(0.05), self.way)
+                    } as f32,
                     #[expect(clippy::cast_possible_truncation, reason = "a few pixels")]
                     slack: if starts {
                         3.0 * scale

@@ -644,22 +644,23 @@ impl Solium {
             let Some(flight) = self.flights.flying.get(&pane) else {
                 continue;
             };
-            let window = flight.window(now).loc;
+            let corner =
+                Flight::part(&flight.small, "").map_or_else(Point::default, |item| item.rect.loc);
             let parts = match (&small, &large) {
-                (Some((small, area)), Some((large, part))) => flight
+                (Some((small, _)), Some((large, part))) => flight
                     .small
                     .iter()
                     .filter(|each| !each.part.is_empty())
                     .filter_map(|from| {
                         let to = Flight::part(&flight.large, &from.part)?;
-                        let piece = |lifted: &Lifted, corner: Point<f64, Logical>| Piece {
-                            at: Rectangle::new(corner + lifted.rect.loc, lifted.rect.size),
+                        let piece = |lifted: &Lifted, at: Point<f64, Logical>| Piece {
+                            at: Rectangle::new(lifted.rect.loc + at, lifted.rect.size),
                             lifted: lifted.clone(),
                         };
                         Some((
-                            piece(from, area.loc.to_f64()),
+                            piece(from, Point::default() - corner),
                             small.clone(),
-                            piece(to, window + part.loc.to_f64()),
+                            piece(to, part.loc.to_f64()),
                             large.clone(),
                         ))
                     })
