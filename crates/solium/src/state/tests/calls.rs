@@ -86,14 +86,20 @@ fn a_configuration_that_answers_nothing_says_so() {
     );
 }
 
-/// A window manager that goes without answering takes the wait with it.
+/// A window manager that goes, or loads again, without answering takes the
+/// wait with it.
 #[test]
 fn a_call_the_window_manager_never_answers_ends_with_it() {
-    let (mut state, _path) = session("unanswered", r#"sol.ipc("echo", function() end)"#);
+    let (mut state, path) = session("unanswered", r#"sol.ipc("echo", function() end)"#);
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
     state.calls.wait_for_test(7, ours);
-    state.calls.refuse_all("it has gone");
+    state.reload_from(&path.with_file_name("init.lua"));
+    // So a wait that outlived it ends here, unanswered, and not never.
+    drop(state);
     let mut heard = String::new();
     std::io::Read::read_to_string(&mut &theirs, &mut heard).expect("a reply, then the end");
-    assert_eq!(heard, "{\"error\":\"it has gone\",\"ok\":false}\n");
+    assert!(
+        heard.contains("has gone") && heard.ends_with("\"ok\":false}\n"),
+        "{heard}"
+    );
 }
