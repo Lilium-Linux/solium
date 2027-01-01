@@ -4,6 +4,7 @@
 
 pub(crate) mod client_sizes;
 pub(crate) mod cursor;
+pub(crate) mod drag;
 pub(crate) mod effects;
 pub(crate) mod files;
 pub(crate) mod focus;

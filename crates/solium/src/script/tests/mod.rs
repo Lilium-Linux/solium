@@ -355,6 +355,9 @@ fn keys_read_by(name: &str) -> Vec<String> {
         "cursor_theme" => {
             let _ = crate::script::settings::cursor::parse(&Doc::table());
         }
+        "drag_and_drop" => {
+            let _ = crate::script::settings::drag::parse(&Doc::table());
+        }
         "keyboard" => {
             let _ = crate::script::settings::keyboard::parse(&Doc::table());
         }
@@ -362,7 +365,7 @@ fn keys_read_by(name: &str) -> Vec<String> {
     })
 }
 
-fn loaded(name: &str, script: &str) -> (std::path::PathBuf, Scripts) {
+pub(crate) fn loaded(name: &str, script: &str) -> (std::path::PathBuf, Scripts) {
     let directory = std::env::temp_dir().join(name);
     let _ = std::fs::create_dir_all(&directory);
     let config = directory.join("init.lua");

@@ -307,6 +307,24 @@ impl<T> Default for Scene<T> {
     }
 }
 
+impl<T> Scene<T> {
+    /// The commit its warp carries this pass: moved when its capture was
+    /// redrawn or its shape changed, and only then.
+    /// `tests::a_posed_scenes_warp_keeps_its_commit_at_rest`.
+    pub(crate) fn warp_commit(
+        &mut self,
+        shape: crate::render::Shape,
+        redrawn: bool,
+    ) -> CommitCounter {
+        let (held, commit) = &mut self.warp;
+        if redrawn || *held != Some(shape) {
+            commit.increment();
+            *held = Some(shape);
+        }
+        *commit
+    }
+}
+
 /// Every scene a group poses, by the scripted surface and the monitor its
 /// instance is on: drawn through a capture and a warp as a window is, since
 /// a scene on the software path is pixels in memory, with no texture to bend
@@ -365,15 +383,9 @@ impl<T: Clone> Scenes<T> {
         shape: crate::render::Shape,
         redrawn: bool,
     ) -> CommitCounter {
-        let Some(scene) = self.scene_mut(id, monitor) else {
-            return CommitCounter::default();
-        };
-        let (held, commit) = &mut scene.warp;
-        if redrawn || *held != Some(shape) {
-            commit.increment();
-            *held = Some(shape);
-        }
-        *commit
+        self.scene_mut(id, monitor)
+            .map(|scene| scene.warp_commit(shape, redrawn))
+            .unwrap_or_default()
     }
 
     /// Give back every scene's target but those posed this pass.

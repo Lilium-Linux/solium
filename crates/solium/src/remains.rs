@@ -122,7 +122,9 @@ use smithay::{
         utils::{Buffer, CommitCounter, RendererSurfaceStateUserData, SurfaceView},
     },
     desktop::Window,
-    reexports::wayland_server::{Resource as _, backend::ObjectId},
+    reexports::wayland_server::{
+        Resource as _, backend::ObjectId, protocol::wl_surface::WlSurface,
+    },
     utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{TraversalAction, with_surface_tree_downward},
@@ -244,10 +246,29 @@ impl Picture {
         #[cfg(test)]
         TAKEN.with(|taken| taken.set(taken.get() + 1));
         let geometry = window.geometry();
+        match window.wl_surface() {
+            Some(root) => Self::of_surface(&root, geometry, textures),
+            None => Self {
+                surfaces: Vec::new(),
+                committed: geometry.size,
+                inset: geometry.loc,
+            },
+        }
+    }
+
+    /// The picture of `root` and every surface under it, a tree that is no
+    /// window's: `geometry` is the part of it that is the thing itself, as a
+    /// window's own geometry is. What a drag's icon leaves as it is let go
+    /// (`crate::drag`).
+    pub(crate) fn of_surface(
+        root: &WlSurface,
+        geometry: Rectangle<i32, Logical>,
+        textures: Option<&Textures>,
+    ) -> Self {
         let mut surfaces = Vec::new();
-        if let Some(root) = window.wl_surface() {
+        {
             with_surface_tree_downward(
-                &root,
+                root,
                 Point::<i32, Logical>::default(),
                 |_, states, at| {
                     let view = states
@@ -292,7 +313,7 @@ impl Picture {
                     surfaces.push(Kept {
                         id: Id::new(),
                         surface: surface.id(),
-                        root: *surface == *root,
+                        root: surface == root,
                         offset: *at + view.offset,
                         view,
                         scale: data.buffer_scale(),

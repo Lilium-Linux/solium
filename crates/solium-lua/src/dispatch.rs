@@ -478,6 +478,32 @@ fn run(
         E::Operation(_) => Ok(false),
         E::PointerOver(id) => call_listeners(lua, "pointer_over", id),
         E::PointerMoved(wire::Point { x, y }) => call_listeners(lua, "pointer", (x, y)),
+        E::DragAndDrop(told) => {
+            let event = lua.create_table()?;
+            event.set(
+                "phase",
+                match told.phase {
+                    wire::DragPhase::Start => "start",
+                    wire::DragPhase::Over => "over",
+                    wire::DragPhase::Drop => "drop",
+                    wire::DragPhase::Cancel => "cancel",
+                },
+            )?;
+            event.set("state", told.state)?;
+            event.set("action", told.action)?;
+            event.set("mime_types", told.mime_types)?;
+            event.set("x", told.x)?;
+            event.set("y", told.y)?;
+            if let Some(size) = told.icon {
+                let icon = lua.create_table()?;
+                icon.set("w", size.w)?;
+                icon.set("h", size.h)?;
+                event.set("icon", icon)?;
+            }
+            event.set("source", told.source)?;
+            event.set("target", told.target)?;
+            call_listeners(lua, "drag_and_drop", event)
+        }
         E::SaveStores => {
             // Read whole before what was sent is looked at: reading them
             // borrows the Lua state's app data too.

@@ -543,6 +543,7 @@ fn configure(
             let (covers, policy) = settings::fullscreen::parse(options);
             vec![Command::Fullscreen(covers, policy)]
         }
+        "drag" => vec![Command::Drag(settings::drag::parse(options))],
         "cursor_theme" => vec![Command::Cursor(settings::cursor::parse(options))],
         "effects" => {
             let (rules, settings) = settings::effects::parse(options, true);

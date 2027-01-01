@@ -120,6 +120,7 @@ pub(crate) fn end_of_pass(state: &mut Solium) {
     super::grab::settle_drags(state, false);
     settle(state, false);
     state.tell_pointer();
+    state.tell_drag();
 }
 
 /// A button went down or came up at `at`: kept for an operation that may be

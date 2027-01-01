@@ -551,11 +551,6 @@ impl Frame {
 
     /// The same frame, drawn through `matrix` about its own centre.
     ///
-    #[expect(
-        dead_code,
-        reason = "a window manager sets a transform with `present`; this is the \
-                  builder for whatever sets one in Rust"
-    )]
     pub(crate) fn with_matrix(mut self, matrix: Mat4) -> Self {
         self.matrix = matrix;
         self

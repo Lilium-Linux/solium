@@ -3779,7 +3779,7 @@ mod drag_icon {
         state.redraw = false;
         ClientDndGrabHandler::dropped(&mut state, None, true, seat.clone());
         assert!(
-            state.dnd_icon.is_none(),
+            state.drag.drag().is_none(),
             "the drag is over, so the icon stops being drawn -- otherwise \
              it stays painted over the session that outlived it"
         );
@@ -3788,7 +3788,7 @@ mod drag_icon {
         // A drop that nobody accepted ends the drag just as thoroughly.
         ClientDndGrabHandler::started(&mut state, None, Some(icon.clone()), seat.clone());
         ClientDndGrabHandler::dropped(&mut state, None, false, seat.clone());
-        assert!(state.dnd_icon.is_none());
+        assert!(state.drag.drag().is_none());
 
         // **The client goes away mid-drag**, which never reaches `dropped`:
         // the grab is only unset when the buttons come up, and an
@@ -3807,11 +3807,6 @@ mod drag_icon {
             state.dnd_icon().is_none(),
             "a dead surface produces no render elements, so keeping one \
              is a drag icon that is never drawn and never cleared"
-        );
-        assert!(
-            state.dnd_icon.is_none(),
-            "and the reader clears the field rather than filtering it on \
-             every frame for the rest of the session"
         );
     }
 }

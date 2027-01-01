@@ -13,6 +13,7 @@
 //! fixture was always the expensive part of it.
 
 mod colour;
+mod dnd;
 mod dwindle;
 mod explicit_sync;
 mod river;

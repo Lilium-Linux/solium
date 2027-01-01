@@ -376,6 +376,17 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // How what an application drags is held, moves and is drawn:
+    // `config.drag`, handed over by `init.lua`. An optional table for
+    // `sol.cursor_theme`'s reason. Named in full because `"drag"` is the
+    // event of a window being moved, and this is not that.
+    sol.set(
+        "drag_and_drop",
+        lua.create_function(|lua, options: Option<mlua::Table>| {
+            configure(lua, "drag", convert::wire_section(options)?)
+        })?,
+    )?;
+
     // Which scene graph QML renders on, and how long the GPU probe may take.
     //
     // Read by the compositor from the commands the configuration loaded with,

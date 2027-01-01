@@ -411,7 +411,7 @@ pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
 `PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
 `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly eleven members:
+`Solium` object, which any item can read, with exactly twelve members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
@@ -423,6 +423,8 @@ what it asks Lua to do
 ([below](#what-a-hosted-shell-is-given)); `Solium.cursor`, the pointer, and
 the hotspot a pointer scene sets
 ([What a pointer scene is given](#what-a-pointer-scene-is-given));
+`Solium.drag`, what an application is dragging
+([What a drag's scene is given](#what-a-drags-scene-is-given));
 and `Solium.region`, `Solium.material` and `Solium.materialState`, which
 every item accepts and nothing reads until materials exist
 ([#199](https://github.com/Lilium-Linux/solium/issues/199)), `materialState`
@@ -967,6 +969,39 @@ empty, as in a lock scene; the floor, `qml/cursor.qml`, the same
 With no scene configured, nothing of this runs: the pointer is the theme, and
 then `qml/cursor.qml`, as before
 (`cursor::tests::with_no_scene_configured_the_pointer_is_drawn_as_before`).
+
+## What a drag's scene is given
+
+`drag.scene` names up to three scenes drawn with what an application drags
+([ricing.md](ricing.md#your-own-drag)). Each is the size of the icon and
+`drag.scene.margin` more on every side, so the icon is at
+(`Solium.drag.margin`, `Solium.drag.margin`) in it. They are built when they
+are configured and kept between drags, on the compositor's clock as a pointer
+scene is, and take no input.
+
+`Solium.drag` reads the same in every scene of the session, so a bar can show
+a shelf while something is carried:
+
+- `state`: `none` between drags, `carrying` while it is over nothing that has
+  answered, `accepts`, `refuses`, and after it is let go `dropping` or
+  `returning`, for as long as that is configured to play;
+- `action`: `none`, `copy`, `move` or `ask`, as the two applications settled
+  it;
+- `mimeTypes`, the types it is offered as, and never what is in it, which the
+  compositor does not read;
+- `icon`, whether it has one, and `width` and `height`, the icon's size, or
+  `drag.size` without one;
+- `margin`, as configured;
+- `velocity`, a `point` in logical pixels a second, and `progress`, 0 to 1
+  through its coming or its going. These two change in every frame, and are
+  told only while a `drag.scene` is configured.
+
+It is published when it changes
+(`models::drag::tests::a_drag_is_published_by_its_facts`,
+`qml::drag::tests::a_published_drag_reaches_solium_drag`), not at all in a
+session with no drag
+(`models::drag::tests::nothing_is_published_until_there_is_a_drag`), and is
+`none` while the session is locked.
 
 ## What it is not given
 

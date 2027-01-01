@@ -440,6 +440,46 @@ interface messages {
         /// until it does. With no window manager listening, the program is
         /// told that nothing answers. Told at the lock screen too.
         called(call),
+        /// An application's drag and drop began, came over something else
+        /// or was answered there, was dropped, or was called off. Told once
+        /// a pass, each in its order; what happened while the session was
+        /// locked is told once it is unlocked.
+        drag-and-drop(drag-told),
+    }
+
+    /// What became of a drag and drop, and what it is about. What is dragged
+    /// is never told: the types name its kind, and its data goes from one
+    /// application to the other.
+    record drag-told {
+        phase: drag-phase,
+        /// `carrying`, `accepts`, `refuses`, `dropping` or `returning`.
+        state: string,
+        /// What would be done with it, or was: `none`, `copy`, `move` or
+        /// `ask`.
+        action: string,
+        /// The types it is offered as; none for a drag within its own
+        /// application.
+        mime-types: list<string>,
+        /// Where the pointer or the finger that carries it is.
+        x: f64,
+        y: f64,
+        /// How big its icon is, when it has one.
+        icon: option<size>,
+        /// The window it was picked up from, and the one it is over.
+        source: option<u64>,
+        target: option<u64>,
+    }
+
+    /// A moment of a drag and drop's life.
+    enum drag-phase {
+        /// It was picked up.
+        start,
+        /// It came over something else, or what it is over answered.
+        over,
+        /// It was let go over something that took it.
+        drop,
+        /// It was let go over something that did not, or called off.
+        cancel,
     }
 
     /// What an application asked of its own window.

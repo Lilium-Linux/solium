@@ -6,6 +6,7 @@
 
 pub(crate) mod apps;
 pub(crate) mod diff;
+pub(crate) mod drag;
 pub(crate) mod folder;
 pub(crate) mod groups;
 pub(crate) mod keyboard;

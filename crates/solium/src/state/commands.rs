@@ -935,6 +935,7 @@ impl Solium {
                         self.redraw = true;
                     }
                 }
+                Command::Drag(settings) => self.apply_drag_settings(settings),
                 Command::Effects { rules, settings } => self.apply_effects_set(rules, settings),
                 Command::Startup(first_frame) => self.apply_startup(first_frame),
                 Command::Decoration { name } => {
@@ -2439,6 +2440,35 @@ impl Solium {
             snapshot,
         );
         self.apply(outcome);
+    }
+
+    /// Tell a window manager that listens what became of a drag since it was
+    /// last told: once a pass, since most of it is heard from under the
+    /// pointer's own lock, where the desktop cannot be looked at. What a
+    /// drag is about, and never what is in it.
+    /// `tests::real_client::dnd::a_window_manager_hears_a_drags_life_and_never_its_data`.
+    pub(crate) fn tell_drag(&mut self) {
+        // Locked, it waits: a drag that was under way is told its end, and
+        // never at the lock screen.
+        if self.lock.is_some() {
+            return;
+        }
+        let told = self.drag.take_told();
+        if told.is_empty() || !self.hears("drag-and-drop") {
+            return;
+        }
+        for each in told {
+            let (from, over) = (
+                self.drag_window(each.from.as_ref()),
+                self.drag_window(each.over.as_ref()),
+            );
+            let snapshot = self.snapshot();
+            let Some(scripts) = self.scripts.as_mut() else {
+                return;
+            };
+            let outcome = scripts.drag_and_drop(&each, from, over, snapshot);
+            self.apply(outcome);
+        }
     }
 
     /// Offer the window manager what an application asks of its own window:

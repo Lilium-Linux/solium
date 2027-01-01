@@ -723,6 +723,9 @@ void solium_qml_register_types()
     /* `Solium.cursor`'s group, nameless for the same reason.
      * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`. */
     qmlRegisterAnonymousType<SoliumCursor>(SOLIUM_NATIVE_URI, 1);
+    /* And `Solium.drag`'s.
+     * `qml::drag::tests::a_published_drag_reaches_solium_drag`. */
+    qmlRegisterAnonymousType<SoliumDrag>(SOLIUM_NATIVE_URI, 1);
     /* Named, since a scene writes one: `Grab { ... }`.
      * `qml::hosted::tests::a_grab_is_held_while_active_and_dismissed_on_request`. */
     qmlRegisterType<SoliumGrab>(SOLIUM_NATIVE_URI, 1, 0, "Grab");

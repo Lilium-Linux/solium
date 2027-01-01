@@ -1561,6 +1561,41 @@ message Call {
   repeated string arguments = 3;
 }
 
+// A moment of a drag and drop's life.
+enum DragPhase {
+  // It was picked up.
+  DRAG_PHASE_START = 0;
+  // It came over something else, or what it is over answered.
+  DRAG_PHASE_OVER = 1;
+  // It was let go over something that took it.
+  DRAG_PHASE_DROP = 2;
+  // It was let go over something that did not, or called off.
+  DRAG_PHASE_CANCEL = 3;
+}
+
+// What became of a drag and drop, and what it is about. What is dragged
+// is never told: the types name its kind, and its data goes from one
+// application to the other.
+message DragTold {
+  DragPhase phase = 1;
+  // `carrying`, `accepts`, `refuses`, `dropping` or `returning`.
+  string state = 2;
+  // What would be done with it, or was: `none`, `copy`, `move` or
+  // `ask`.
+  string action = 3;
+  // The types it is offered as; none for a drag within its own
+  // application.
+  repeated string mime_types = 4;
+  // Where the pointer or the finger that carries it is.
+  double x = 5;
+  double y = 6;
+  // How big its icon is, when it has one.
+  optional Size icon = 7;
+  // The window it was picked up from, and the one it is over.
+  optional uint64 source = 8;
+  optional uint64 target = 9;
+}
+
 // The things an application may ask of its own window.
 message Request {
   oneof kind {
@@ -1827,6 +1862,11 @@ message Event {
     // until it does. With no window manager listening, the program is
     // told that nothing answers. Told at the lock screen too.
     Call called = 50;
+    // An application's drag and drop began, came over something else
+    // or was answered there, was dropped, or was called off. Told once
+    // a pass, each in its order; what happened while the session was
+    // locked is told once it is unlocked.
+    DragTold drag_and_drop = 51;
   }
 }
 
