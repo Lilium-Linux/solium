@@ -472,12 +472,20 @@ pub(crate) fn standing_job(
     renderer: &mut GlesRenderer,
     pane: PaneId,
     scale: f64,
+    slots: &crate::effect::plan::Slots,
     client_opacity: f32,
 ) -> Option<Job> {
     let outer = state.pane_outer_of(pane)?.size;
     let (size, corner) = pane_capture(outer, crate::render::capture_bleed(state, pane), scale);
-    let elements =
-        crate::render::standing_elements(state, renderer, pane, corner, scale, client_opacity);
+    let elements = crate::render::standing_elements(
+        state,
+        renderer,
+        pane,
+        corner,
+        scale,
+        slots,
+        client_opacity,
+    );
     if elements.is_empty() {
         return None;
     }

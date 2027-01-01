@@ -1317,8 +1317,7 @@ pub(crate) fn captured(
     pane: crate::pane::PaneId,
     window: Option<&Window>,
 ) -> Option<(Captured, Rectangle<i32, Logical>)> {
-    let ready = window.is_some_and(|window| state.client_ready(window));
-    if !ready && state.pane_has_scene(pane) {
+    if stands_in(state, pane, window) {
         return Some((Captured::Standing, state.pane_outer_of(pane)?));
     }
     // One fading plainly is drawn by the walk, as it always was.
@@ -1332,6 +1331,28 @@ pub(crate) fn captured(
         Captured::Client(window.clone()),
         state.outer_geometry(window)?,
     ))
+}
+
+/// Whether the scene standing in for `pane`'s application is what is drawn of
+/// it: it has one, and no client, or one that is not ready to be seen.
+fn stands_in(state: &Solium, pane: crate::pane::PaneId, window: Option<&Window>) -> bool {
+    state.pane_has_scene(pane) && !window.is_some_and(|window| state.client_ready(window))
+}
+
+/// The pieces of a pane whose application has not arrived, topmost first: the
+/// whole pane's `behind` and `front` that are `ready` around `PANE_ORDER`, so
+/// its glass is there before its client is and does not change as it comes
+/// (#456). Its `replace` would hide who is coming, and its client and popups
+/// have no slot before there are any.
+/// `tests::a_pane_still_loading_has_its_own_glass_and_no_clients`.
+fn standing_pieces(ready: &dyn Fn(PaneSlot, Slot) -> bool) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    pane_walk(
+        &mut pieces,
+        &|part, slot| part == PaneSlot::Pane && slot != Slot::Replace && ready(part, slot),
+        |into, piece| into.push(piece),
+    );
+    pieces
 }
 
 /// Plan every warp of the pass, as `warps` planned them: the same panes
@@ -1921,7 +1942,8 @@ impl Phases for Gpu<'_> {
             if Nest::of(&input.owner, crate::effect::rules::Tier::Own) != nest {
                 continue;
             }
-            // A window that has left has nothing of its own to capture.
+            // A window that has left, or has not arrived, has nothing of its
+            // own to capture.
             let Some(source) = input.found.source() else {
                 continue;
             };
@@ -2233,6 +2255,7 @@ impl Phases for Gpu<'_> {
                         renderer,
                         pane,
                         captured_at,
+                        slots,
                         frame.client_opacity,
                     ),
                     Captured::Remains => crate::offscreen::remains_job(
@@ -3230,15 +3253,16 @@ pub(crate) enum Found {
     Surface(crate::scripted::SurfaceId, smithay::output::Output),
     LayerShell(LayerSurface),
     Titlebar(crate::pane::PaneId),
-    /// The client or the whole of a pane whose client has gone while an
-    /// effect plays it out: glass behind it is still there, and nothing of
-    /// its own is left to capture.
-    Left(crate::pane::PaneId, PaneSlot),
+    /// A part of a pane with no client to capture, and glass behind it all
+    /// the same: the client or the whole of one whose client has gone while
+    /// an effect plays it out, and the whole of one still loading (#456).
+    Bare(crate::pane::PaneId, PaneSlot),
     Drag,
 }
 
 impl Found {
-    /// What it is captured from; `None` for a window that has left.
+    /// What it is captured from; `None` for a window that has left or has
+    /// not arrived.
     pub(crate) fn source(&self) -> Option<PartSource<'_>> {
         Some(match self {
             Self::Client(window) => PartSource::Client(window),
@@ -3248,7 +3272,7 @@ impl Found {
             Self::Surface(id, output) => PartSource::Surface(*id, output),
             Self::LayerShell(surface) => PartSource::LayerShell(surface),
             Self::Titlebar(pane) => PartSource::Titlebar(*pane),
-            Self::Left(..) => return None,
+            Self::Bare(..) => return None,
             Self::Drag => PartSource::Drag,
         })
     }
@@ -3272,7 +3296,12 @@ fn part_of(state: &Solium, owner: &crate::effect::plan::Owner) -> Option<(Found,
                 PaneSlot::Client | PaneSlot::Pane
                     if held.ghost() && present::through_effect(held) =>
                 {
-                    Found::Left(*pane, *part)
+                    Found::Bare(*pane, *part)
+                }
+                // Its whole pane is there before its client is, and keeps
+                // the glass it has now when the client comes (#456).
+                PaneSlot::Pane if stands_in(state, *pane, held.client()) => {
+                    Found::Bare(*pane, *part)
                 }
                 PaneSlot::Client => Found::Client(client()?),
                 PaneSlot::Popups => Found::Popups(client()?),
@@ -3456,7 +3485,7 @@ fn record_box(
     let pad = padding(extent, scale);
     let part = match (&found, found.source()) {
         (_, Some(source)) => crate::offscreen::part_box(state, &source, scale, pad),
-        (Found::Left(pane, part), None) => part_rect(state, &found).map(|rect| {
+        (Found::Bare(pane, part), None) => part_rect(state, &found).map(|rect| {
             let rounding = declared_rounding(state, *pane).map(|effect| effect.radii());
             crate::effect::plan::PartBox::around(
                 crate::offscreen::client_pixels(rect.size, scale),
@@ -4589,7 +4618,7 @@ fn part_rect(state: &Solium, found: &Found) -> Option<Rectangle<i32, Logical>> {
             Some(Rectangle::new(client.loc + covered.loc, covered.size))
         }
         Found::Pane(window) => outer_of(window),
-        Found::Left(pane, part) => {
+        Found::Bare(pane, part) => {
             let outer = state.pane_outer_of(*pane)?;
             if *part == PaneSlot::Pane {
                 return Some(outer);
@@ -6467,7 +6496,8 @@ pub(crate) fn scene_in_capture(
 /// physical pixels (past the layers' bleed, #312), in `PANE_ORDER`,
 /// the style's layers at their depths when `loading.decorated` draws them
 /// and the standing-in scene in the client's place
-/// ([`scene_in_capture`]), so it bends as one thing and an `above` layer
+/// ([`scene_in_capture`]), with the pane's own slots around it
+/// ([`standing_pieces`]), so it bends as one thing and an `above` layer
 /// covers the scene as it will cover the client.
 /// `state::tests::real_client::a_loading_pane_under_a_present_is_planned_through_the_warp`
 /// says what is captured ([`captured`]); building it needs a renderer.
@@ -6477,12 +6507,16 @@ pub(crate) fn standing_elements(
     pane: crate::pane::PaneId,
     at: Point<i32, Physical>,
     scale: f64,
+    slots: &Slots,
     client_opacity: f32,
 ) -> Vec<Element> {
-    let Some(outer) = state.pane_outer_of(pane).map(|outer| outer.size) else {
+    let Some(place) = state.pane_outer_of(pane) else {
         return Vec::new();
     };
-    let (drawing, _) = pane_drawing_at(outer, state.insets_of(pane), at, scale, pass_now(state));
+    let (outer, insets) = (place.size, state.insets_of(pane));
+    let (drawing, _) = pane_drawing_at(outer, insets, at, scale, pass_now(state));
+    let monitor = state.output_of(place).map(|output| output.name());
+    let radii = declared_rounding(state, pane).map(|effect| effect.radii());
     let mut scene = Some(scene_in_capture(
         state,
         renderer,
@@ -6492,23 +6526,35 @@ pub(crate) fn standing_elements(
         client_opacity,
     ));
     let mut elements = Vec::new();
-    pane_pieces(&mut elements, |elements, piece| match piece {
-        Piece::Layers(depth) if state.loading.decorated => {
-            chrome(
+    for piece in standing_pieces(&slot_ready(slots, pane, None)) {
+        match piece {
+            Piece::Layers(depth) if state.loading.decorated => {
+                chrome(
+                    state,
+                    renderer,
+                    &mut elements,
+                    Some(slots),
+                    (monitor.as_deref(), Within::Capture),
+                    pane,
+                    depth,
+                    drawing,
+                );
+            }
+            Piece::Layers(_) => (),
+            Piece::Client => elements.extend(scene.take().into_iter().flatten()),
+            Piece::Border => elements.extend(border_elements(state.panes.get(pane), drawing)),
+            Piece::Slot(part, slot) => elements.extend(slot_element(
                 state,
-                renderer,
-                elements,
-                None,
-                (None, Within::Capture),
-                pane,
-                depth,
-                drawing,
-            );
+                slots,
+                &crate::effect::plan::Owner::Pane(pane, part),
+                slot,
+                captured_mask(part, drawing.rect, (outer, insets), radii),
+                scale,
+                1.0,
+                (monitor.as_deref(), Within::Capture),
+            )),
         }
-        Piece::Layers(_) | Piece::Slot(..) => (),
-        Piece::Client => elements.extend(scene.take().into_iter().flatten()),
-        Piece::Border => elements.extend(border_elements(state.panes.get(pane), drawing)),
-    });
+    }
     elements
 }
 
@@ -7677,29 +7723,48 @@ fn panes(
             // application is layered the same way it will be once it arrives:
             // an `above` layer covers the standing-in scene exactly as it will
             // cover the client, and the handover does not restack anything.
-            pane_pieces(elements, |elements, piece| match piece {
-                Piece::Layers(depth) if state.loading.decorated => {
-                    chrome(
+            //
+            // And with the whole pane's own slots, which its glass is (#456).
+            let radii = declared_rounding(state, pane).map(|effect| effect.radii());
+            let zoom = frame.rect.size.w / f64::from(outer.size.w.max(1));
+            for piece in standing_pieces(&slot_ready(&prepared.slots, pane, monitor.as_deref())) {
+                match piece {
+                    Piece::Layers(depth) if state.loading.decorated => {
+                        chrome(
+                            state,
+                            renderer,
+                            elements,
+                            Some(&prepared.slots),
+                            (monitor.as_deref(), Within::Screen),
+                            pane,
+                            depth,
+                            drawing,
+                        );
+                    }
+                    Piece::Layers(_) => (),
+                    Piece::Border => {
+                        elements.extend(border_elements(state.panes.get(pane), drawing));
+                    }
+                    Piece::Client => {
+                        scene(
+                            state, renderer, elements, pane, frame, outer.size, now, scale,
+                        );
+                    }
+                    Piece::Slot(part, slot) => elements.extend(slot_element(
                         state,
-                        renderer,
-                        elements,
-                        None,
-                        (None, Within::Screen),
-                        pane,
-                        depth,
-                        drawing,
-                    );
+                        &prepared.slots,
+                        &crate::effect::plan::Owner::Pane(pane, part),
+                        slot,
+                        crate::effect::mask::pane_mask(
+                            frame.rect,
+                            radii.map(|radii| corners_times(radii, zoom)),
+                        ),
+                        scale,
+                        piece_alpha(frame.opacity, frame.client_opacity, piece),
+                        (monitor.as_deref(), Within::Screen),
+                    )),
                 }
-                Piece::Layers(_) | Piece::Slot(..) => (),
-                Piece::Border => {
-                    elements.extend(border_elements(state.panes.get(pane), drawing));
-                }
-                Piece::Client => {
-                    scene(
-                        state, renderer, elements, pane, frame, outer.size, now, scale,
-                    );
-                }
-            });
+            }
             continue;
         }
 
@@ -12861,6 +12926,34 @@ pub(crate) mod tests {
                 ]
             );
         });
+    }
+
+    /// **A pane still loading has its own glass, and no client's** (#456):
+    /// with every slot ready, the whole pane's `behind` is under it and its
+    /// `front` over it, its `replace` does not hide the scene, and nothing of
+    /// a client that has not arrived is drawn.
+    #[test]
+    fn a_pane_still_loading_has_its_own_glass_and_no_clients() {
+        use crate::effect::plan::PaneSlot;
+        use crate::effect::rules::Slot;
+        let slots: Vec<_> = super::standing_pieces(&|_, _| true)
+            .into_iter()
+            .map(|piece| match piece {
+                super::Piece::Slot(part, slot) => format!("{part:?} {slot:?}"),
+                super::Piece::Client => "scene".to_owned(),
+                _ => "frame".to_owned(),
+            })
+            .filter(|piece| piece != "frame")
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                format!("{:?} {:?}", PaneSlot::Pane, Slot::Front),
+                "scene".to_owned(),
+                format!("{:?} {:?}", PaneSlot::Pane, Slot::Behind),
+            ]
+        );
+        assert_eq!(super::standing_pieces(&|_, _| false), super::PANE_ORDER);
     }
 
     /// **With no slots the pane walk is `PANE_ORDER`**, exactly.

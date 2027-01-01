@@ -9930,6 +9930,66 @@ fn a_present_on_a_loading_pane_survives_its_applications_arrival() {
     );
 }
 
+/// **A window still loading has its pane's glass, and keeps it as its
+/// application arrives** (#456): a rule on the whole pane has a box before
+/// there is a client, the pane's own, and the same one once there is, so
+/// nothing behind the window changes. A rule on the client has none until
+/// there is one.
+#[test]
+fn a_loading_panes_glass_is_the_one_its_window_keeps() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        if crate::qml::on_gpu() {
+            return;
+        }
+        use crate::effect::plan::{Owner, PaneSlot};
+        use crate::effect::rules::Slot;
+        fx2_fixture!(fixture, "loading-glass");
+        with_tint_folder(&mut fixture);
+        let scene = crate::surface::ShellSurface::new(
+            crate::pane::loading_source(None),
+            r#"{"program":"app","waited":0}"#,
+        )
+        .expect("the shipped loading scene builds");
+        let pane = fixture.state.open_loading(
+            "app",
+            Some(std::process::id()),
+            crate::pane::loading_source(None),
+            Some(scene),
+        );
+        apply_rules(
+            &mut fixture,
+            r#"{ { match = "*", part = "pane", slot = "behind", effect = { "tint", reach = 6 } },
+                 { match = "*", part = "client", slot = "behind", effect = "tint" } }"#,
+        );
+        let boxes = |fixture: &mut Fixture| {
+            let mut slots = crate::render::build_slots(&mut fixture.state);
+            crate::render::record_boxes(&fixture.state, &mut slots);
+            [PaneSlot::Pane, PaneSlot::Client]
+                .map(|part| slots.boxed(&Owner::Pane(pane, part), Slot::Behind))
+        };
+        let outer = |fixture: &Fixture| fixture.state.pane_outer_of(pane).expect("a pane").size;
+        let size = outer(&fixture);
+        let [glass, client] = boxes(&mut fixture);
+        assert_eq!(
+            glass,
+            Some(crate::effect::plan::PartBox::around(
+                crate::offscreen::client_pixels(size, 1.0),
+                6,
+                [0.0; 4]
+            )),
+            "nothing is behind a window still loading"
+        );
+        assert_eq!(client, None, "a client that is not there has an effect");
+        let window = open_kept(&mut fixture);
+        assert_eq!(fixture.state.panes.id_of(&window), Some(pane));
+        assert_eq!(outer(&fixture), size, "the premise: it kept its size");
+        let [arrived, client] = boxes(&mut fixture);
+        assert_eq!(arrived, glass, "the glass changed as the window arrived");
+        assert!(client.is_some(), "the client that came has no effect");
+    });
+}
+
 /// **A present through a pixels effect reads the params it blends**:
 /// `fly`'s `pixels` is `rounded`, so a deform's `radius` is `rounded`'s
 /// and its `lift` `fly`'s, each packed with its own effect and blended
