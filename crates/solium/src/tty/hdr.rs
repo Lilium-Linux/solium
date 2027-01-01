@@ -3,8 +3,9 @@
 //!
 //! **A monitor that cannot be lit in HDR is lit in SDR**, whoever refuses:
 //! its EDID, its driver's properties, this renderer, the format test, or the
-//! first frame's own commit. Each is said in the log, and the same settings
-//! are not tried again until they change ([`State::not_in_hdr`]).
+//! first frame after it was dark (`crate::hdr::Trial`). Each is said in the
+//! log, and the same settings are not tried again until they change
+//! ([`State::not_in_hdr`]).
 //!
 //! None of this is reached by a test: it needs a display. What decides is in
 //! `crate::hdr`, which has them; `dev/hdr-tty.sh` is the run by hand.
@@ -57,9 +58,7 @@ pub(super) struct Light {
 struct Hdr {
     canvas: Canvas,
     panel: Panel,
-    /// A frame was taken by the driver, so its later refusals are not about
-    /// HDR.
-    landed: bool,
+    trial: hdr::Trial,
 }
 
 impl Light {
@@ -87,19 +86,31 @@ impl Light {
         }
     }
 
-    /// The driver took a frame.
-    pub(super) fn landed(&mut self) {
+    /// The display was dark and the next frame lights it again, which the
+    /// driver may refuse though it took the one before.
+    pub(super) fn relit(&mut self) {
+        self.forget();
         if let Some(hdr) = &mut self.hdr {
-            hdr.landed = true;
+            hdr.trial.again();
         }
     }
 
-    /// Whether the driver refused the first frame in HDR.
+    /// The driver took a frame.
+    pub(super) fn landed(&mut self) {
+        if let Some(hdr) = &mut self.hdr {
+            hdr.trial.landed();
+        }
+    }
+
+    /// Whether a frame that failed just now was the one to light the monitor
+    /// in HDR.
     pub(super) fn refused(&self) -> bool {
-        self.hdr.as_ref().is_some_and(|hdr| !hdr.landed)
+        self.hdr.as_ref().is_some_and(|hdr| hdr.trial.refuses())
     }
 
     /// The frame as this monitor is handed it: itself, on one not in HDR.
+    /// `None` when it could not be drawn, and the display keeps the picture
+    /// it has, as a monitor in SDR does.
     pub(super) fn frame(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -107,9 +118,9 @@ impl Light {
         output: &Output,
         sdr_white: f64,
         flags: FrameFlags,
-    ) -> (Vec<Element>, FrameFlags) {
+    ) -> Option<(Vec<Element>, FrameFlags)> {
         let Some(hdr) = &mut self.hdr else {
-            return (elements, flags);
+            return Some((elements, flags));
         };
         let scale = output.current_scale().fractional_scale();
         let size: Size<i32, Physical> = output.current_transform().transform_size(
@@ -122,13 +133,13 @@ impl Light {
         // already in the monitor's own space may have one.
         let elements = match crate::colour::draw::untouched(elements, size, scale, sdr_white) {
             Ok(whole) => {
-                return (
+                return Some((
                     vec![whole],
                     flags.intersection(
                         FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
                             | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
                     ),
-                );
+                ));
             }
             Err(elements) => elements,
         };
@@ -141,11 +152,10 @@ impl Light {
             (sdr_white, peak),
         );
         match drawn {
-            Ok(frame) => (vec![Element::Encoded(frame)], FrameFlags::empty()),
+            Ok(frame) => Some((vec![Element::Encoded(frame)], FrameFlags::empty())),
             Err(err) => {
-                // Dark rather than sRGB read as PQ.
                 tracing::warn!(?err, monitor = output.name(), "no HDR frame");
-                (Vec::new(), FrameFlags::empty())
+                None
             }
         }
     }
@@ -232,7 +242,7 @@ fn raise_hdr(
         Hdr {
             canvas,
             panel,
-            landed: false,
+            trial: hdr::Trial::default(),
         },
         raised,
     ))
@@ -263,8 +273,8 @@ pub(super) fn put_back(
 }
 
 impl State {
-    /// Screen `index`'s first frame was refused, and it asked for HDR: lit
-    /// again without, by the path a reload takes.
+    /// The frame to light screen `index` in HDR failed: lit again without, by
+    /// the path a reload takes.
     pub(super) fn not_in_hdr(&mut self, index: usize) {
         let Some(screen) = self.screens.get(index) else {
             return;
@@ -275,7 +285,7 @@ impl State {
         let monitor = screen.output.name();
         tracing::warn!(
             monitor,
-            "the driver refused the first HDR frame; it stays SDR"
+            "the first HDR frame since it was lit failed; it goes to SDR"
         );
         self.hdr_refused.insert(monitor, screen.light.wanted());
         self.solium.rescan_outputs = true;
@@ -342,7 +352,7 @@ impl State {
                 }
                 continue;
             };
-            screen.light.forget();
+            screen.light.relit();
             match signal::raise(&kms, Some(&metadata::blob(&panel)), 10) {
                 // `light.raised` stays as it was: `max bpc` goes back to what
                 // it was before the session.
@@ -354,13 +364,6 @@ impl State {
             }
         }
         for index in lost {
-            if let Some(hdr) = self
-                .screens
-                .get_mut(index)
-                .and_then(|screen| screen.light.hdr.as_mut())
-            {
-                hdr.landed = false;
-            }
             self.not_in_hdr(index);
         }
     }

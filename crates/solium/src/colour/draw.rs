@@ -276,6 +276,24 @@ pub(crate) mod tests {
         (programs.plain, uniforms(description))
     }
 
+    /// Every window's elements are moved several times a frame, so what
+    /// describes the few is held outside them: a pointer in `Clipped`, which
+    /// is all it gained, and wrappers no bigger than a plain surface.
+    #[test]
+    fn an_element_is_no_bigger_for_it() {
+        use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
+        use std::mem::size_of;
+        type Plain = WaylandSurfaceRenderElement<GlesRenderer>;
+        struct Before {
+            _inner: Plain,
+            _clip: crate::clip::Clip,
+            _programs: crate::pass::ClipPrograms,
+        }
+        assert!(size_of::<crate::clip::Clipped>() <= size_of::<Before>() + size_of::<usize>());
+        assert!(size_of::<Described>() <= size_of::<Plain>());
+        assert!(size_of::<crate::hdr::canvas::Encoded>() <= size_of::<Plain>());
+    }
+
     #[test]
     fn only_a_matching_surface_over_the_whole_monitor_goes_unconverted() {
         let pq = Description::plain(Transfer::Pq, Named::Bt2020);

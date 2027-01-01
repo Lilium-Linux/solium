@@ -1857,7 +1857,7 @@ impl State {
                     // plays the step; the modeset needs a GPU).
                     if let Some(screen) = self.screens.get_mut(index) {
                         screen.compositor.reset_buffers();
-                        screen.light.forget();
+                        screen.light.relit();
                         screen.lit = power::after(Step::Wake, true);
                         tracing::info!(monitor = screen.output.name(), "display on");
                     }
@@ -1940,13 +1940,25 @@ impl State {
             };
             // Encoded for a monitor in HDR, and left alone for any other:
             // `tty/hdr.rs`.
-            let (elements, flags) = if screen.light.hdr() {
+            let framed = if screen.light.hdr() {
                 let white = self.solium.arrangement.colour(&output.name()).sdr_white;
                 screen
                     .light
                     .frame(renderer, elements, &output, white, flags)
             } else {
-                (elements, flags)
+                Some((elements, flags))
+            };
+            let Some((elements, flags)) = framed else {
+                drop(gles);
+                drop(frame);
+                if let (Some(timer), Some(stamp)) = (self.solium.timer.as_mut(), stamp) {
+                    timer.close(renderer, stamp);
+                }
+                pace.drew();
+                self.not_in_hdr(index);
+                self.answer_unqueued(index);
+                self.rest(index);
+                continue;
             };
             let mut refused = false;
             let rendered =
@@ -2014,6 +2026,7 @@ impl State {
                 Ok(_) => false,
                 Err(err) => {
                     tracing::warn!(?err, monitor = output.name(), "rendering failed");
+                    refused = screen.light.refused();
                     false
                 }
             };

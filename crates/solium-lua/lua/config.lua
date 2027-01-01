@@ -1104,8 +1104,9 @@ local defaults = {
     -- monitor offers, each scale between 0.5 and 8, at least one monitor on --
     -- and then reaches Lua as the action `monitors.apply` from the surface
     -- "output-management", which the shipped `output_management.lua` answers
-    -- with `sol.monitors`, keeping `primary` from `monitors`. A new mode,
-    -- rotation or vrr lights that monitor again, as plugging it in does. It
+    -- with `sol.monitors`, keeping `primary`, HDR and bit depth from
+    -- `monitors`, which a program has no word for. A new mode, rotation or
+    -- vrr lights that monitor again, as plugging it in does. It
     -- lasts until the configuration is read again, which starts from
     -- `monitors`. `false` offers it to no program.
     output_management = true,

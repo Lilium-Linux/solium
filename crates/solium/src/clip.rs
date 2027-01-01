@@ -418,7 +418,9 @@ pub(crate) struct Clipped {
     clip: Clip,
     programs: crate::pass::ClipPrograms,
     /// For a surface that said its values are not sRGB's (`crate::colour`).
-    lens: Option<crate::colour::draw::Lens>,
+    /// Boxed, so an element is no bigger for every window that said nothing:
+    /// `crate::colour::draw::tests::an_element_is_no_bigger_for_it`.
+    lens: Option<Box<crate::colour::draw::Lens>>,
 }
 
 impl Clipped {
@@ -437,7 +439,7 @@ impl Clipped {
 
     /// Converted as well as cut, if its client described its surface.
     pub(crate) fn described(mut self, colour: &crate::colour::Colour) -> Self {
-        self.lens = colour.lens(self.inner.id());
+        self.lens = colour.lens(self.inner.id()).map(Box::new);
         self
     }
 }
@@ -446,7 +448,7 @@ impl Element for Clipped {
     fn id(&self) -> &Id {
         self.lens
             .as_ref()
-            .map_or_else(|| self.inner.id(), crate::colour::draw::Lens::id)
+            .map_or_else(|| self.inner.id(), |lens| lens.id())
     }
     fn current_commit(&self) -> CommitCounter {
         self.inner.current_commit()

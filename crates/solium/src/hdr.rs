@@ -144,6 +144,33 @@ pub(crate) fn formats(hdr: bool, bit_depth: u8) -> Vec<Fourcc> {
     }
 }
 
+/// Whether the driver has taken a frame in HDR since the monitor was last
+/// dark. Until it has, a refusal may be of HDR itself, and the monitor is lit
+/// in SDR rather than left dark; after that it is one frame's trouble.
+/// `tests::each_time_a_monitor_is_lit_hdr_is_on_trial_again`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Trial {
+    passed: bool,
+}
+
+impl Trial {
+    /// The display was dark, and the next frame lights it again: a modeset,
+    /// which may be refused though the one before was taken.
+    pub(crate) fn again(&mut self) {
+        self.passed = false;
+    }
+
+    /// The driver took a frame.
+    pub(crate) fn landed(&mut self) {
+        self.passed = true;
+    }
+
+    /// Whether a frame that failed now speaks against HDR.
+    pub(crate) const fn refuses(self) -> bool {
+        !self.passed
+    }
+}
+
 /// What `--probe` says of a monitor's HDR, from its EDID.
 /// `tests::the_probe_says_what_a_monitor_offers`.
 pub(crate) fn describe(edid: Option<&[u8]>) -> String {
@@ -222,6 +249,16 @@ mod tests {
         let ten = formats(false, 10);
         assert_eq!(ten.first(), Some(&Fourcc::Abgr2101010));
         assert_eq!(ten.last(), Some(&Fourcc::Xrgb8888), "a way back");
+    }
+
+    #[test]
+    fn each_time_a_monitor_is_lit_hdr_is_on_trial_again() {
+        let mut trial = Trial::default();
+        assert!(trial.refuses(), "the first frame failed");
+        trial.landed();
+        assert!(!trial.refuses(), "a later one is its own trouble");
+        trial.again();
+        assert!(trial.refuses(), "back from off, or from another VT");
     }
 
     #[test]
