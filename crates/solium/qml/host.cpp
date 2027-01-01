@@ -3802,6 +3802,15 @@ extern "C" int solium_qml_scene_keypad_at(const SoliumQmlScene *scene, double x,
     return solium_keypad_at(scene->root, QPointF(x, y));
 }
 
+extern "C" int solium_qml_scene_has_secret_field(const SoliumQmlScene *scene)
+{
+    // Of the whole window: a popup's is beside the root, not under it.
+    return scene != nullptr && scene->window != nullptr
+                   && solium_shows_secret_field(scene->window->contentItem())
+               ? 1
+               : 0;
+}
+
 extern "C" int solium_qml_scene_keypad_near(const SoliumQmlScene *scene, double x, double y,
                                             double margin)
 {

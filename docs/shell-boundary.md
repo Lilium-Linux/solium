@@ -404,7 +404,9 @@ the models `Windows` ("Windows, live", below), `Workspaces` ("Workspaces, as
 the configuration has them", below), `Apps` and `Folder`, which every scene
 reads by name, but which are no singletons: Solium's own lock scenes and
 the pointer's scene, the scenes drawn over the lock, read empty ones under
-the same names, a `Tray` with no items and a `Media` with no players
+the same names, a `Tray` with no items and a `Media` with no players, and a
+`Network`, a `Bluetooth` and a `Session` that name nothing ("The machine's
+own services, live", below)
 (`lock_auth::tests::a_lock_scene_reads_only_what_a_lock_may_show`,
 `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`); the types `Grab` ("Popups that hold the
 pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
@@ -731,6 +733,68 @@ flags. Its calls (`playPause`, `play`, `pause`, `next`, `previous`,
 service, which makes them on the bus. The lock's scenes read a `Media` with
 no players. [ricing.md](ricing.md#now-playing) has a now-playing card and
 the Lua side.
+
+**The machine's own services, live** (#167, #69). Six singletons for what a
+shell's quick settings show. Each has `available`, false on a machine without
+the service and while it is not running; one that starts, stops or restarts is
+followed. Each has a signal `failed(action, error)` for what the service
+refused. **None is followed until a scene or Lua reads it**, and none is
+polled: a shell that shows no battery opens no connection for one. All of it
+runs on threads of its own, and a service that takes half a minute over a
+pairing holds up no frame.
+A configuration's own `Network.qml` or `Session.qml` beside a scene is still
+what that name means there.
+
+- `Network` (NetworkManager): `state`, `online`, `connectivity`, `kind`,
+  `name`, `signal`, `hasWifi`, `wifi`, `wifiBlocked`, `wired`, `airplane`,
+  `scanning`, `asking`, and the row models `devices`, `accessPoints` (one row
+  a network, by its strongest access point) and `vpns`. `scan()`,
+  `connect(id)`, `connectHidden(ssid, secured)`, `answer()`, `cancel()`,
+  `disconnect(id)`, `forget(id)`, `setWifi(on)`, `setAirplane(on)` and
+  `setVpn(id, on)`.
+- `Bluetooth` (BlueZ): `name`, `powered`, `discovering`, `discoverable`,
+  `connected` (how many), `asking`, and `devices` with `name`, `icon`,
+  `paired`, `trusted`, `connected`, `near`, `busy` and `battery`.
+  `setPowered(on)`, `setDiscovering(on)`, `setDiscoverable(on)`,
+  `answer(value)`, `cancel()`, and a device's `connect()`, `disconnect()`,
+  `pair()`, `remove()` and `setTrusted(on)`.
+- `Power` (UPower and power-profiles-daemon; either is enough): `onBattery`,
+  `hasBattery`, `level` from 0 to 1, `state`, `charging`, `timeToFull` and
+  `timeToEmpty` in seconds, `hasLid`, `lidClosed`, `profile`, `profiles`,
+  `degraded`, and `batteries`, the machine's own first and then its
+  peripherals'. `setProfile(name)`.
+- `Brightness` (the kernel's backlight, set through logind): `level`, and
+  `panels`. `set(level)` and `adjust(by)`. An animation may call `set` every
+  frame: only the newest level is sent when the last one is done. It never
+  goes all the way to dark.
+- `Session` (logind): `canSuspend`, `canHibernate`, `canRestart`,
+  `canPowerOff`, `canLogOut`, and `inhibitors`, who keeps the machine from
+  sleeping or going down. `suspend()`, `hibernate()`, `restart()`,
+  `powerOff()` and `logOut()`.
+- `NightLight` (Solium's own): `on`, `byHand`, `scheduled`, `temperature`,
+  `day`, `now`, `from`, `to`, and `others`, the monitors a program such as
+  gammastep holds. `setOn(on)`, `followSchedule()`, `setTemperature(kelvins)`.
+  `available` is false where no monitor has a gamma table: a nested run, a
+  virtual monitor.
+
+**A network's password never reaches the scene.** A new network puts up
+`Network.asking` (`ssid`, and `wrong` after a wrong one), and the scene shows
+a `SecretField`, as a lock scene does. While something asks, the keys typed
+into a scene that holds the keyboard and has one go past it into Solium, which
+tells the field how many there are; Return, or `Network.answer()`, sends them
+to NetworkManager, and Escape clears them
+(`input::tests::a_network_password_is_typed_past_the_scene`). A Bluetooth
+question (`Bluetooth.asking`: `question` is `pin`, `passkey`, `confirm`,
+`authorize`, or `display` for a code to type on the device) is a scene's own to
+draw and `Bluetooth.answer(value)`.
+
+The lock's scenes read whether there is a network, the battery, the
+brightness and what the machine may do, and no name: no network's, no device's
+and no inhibitor's; and an action on a network or a device, or logging out, is
+refused there as `locked`
+(`lock_auth::tests::a_lock_scene_reads_no_network_no_device_and_no_inhibitor`).
+[ricing.md](ricing.md#the-machine) has the Lua side and the night light's
+hours.
 
 A scene asks the compositor to do something about one entry the same way it
 asks anything else, `Solium.send(action, data)`, answered by `lua/actions.lua`

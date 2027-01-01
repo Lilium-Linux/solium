@@ -55,6 +55,8 @@ sol.tray(config.tray or { serve = true })
 -- Media: the session's MPRIS players, for the media keys below and for a
 -- shell's now-playing card, `Media`. See `config.lua`.
 sol.media(config.media or { watch = true })
+-- The night light: how warm the screens are, and when. See `config.lua`.
+sol.night_light(config.night_light or {})
 -- Audio: the volume keys below, and `Audio` for a shell's slider. See
 -- `config.lua`.
 sol.audio(config.audio or {})
@@ -275,8 +277,18 @@ sol.bind("shift+XF86AudioRaiseVolume", volume(0.01), HELD)
 sol.bind("shift+XF86AudioLowerVolume", volume(-0.01), HELD)
 sol.bind("XF86AudioMute", mute("output"), AT_THE_LOCK)
 sol.bind("XF86AudioMicMute", mute("input"), AT_THE_LOCK)
-sol.bind("XF86MonBrightnessUp", run("brightnessctl", "set", "5%+"), HELD)
-sol.bind("XF86MonBrightnessDown", run("brightnessctl", "set", "5%-"), HELD)
+-- Solium's own word to logind, and brightnessctl until it has found a panel.
+local function brightness(by, brightnessctl)
+    return function()
+        if sol.brightness().available then
+            sol.act("brightness.set", { by = by })
+        else
+            sol.spawn("brightnessctl", "set", brightnessctl)
+        end
+    end
+end
+sol.bind("XF86MonBrightnessUp", brightness(0.05, "5%+"), HELD)
+sol.bind("XF86MonBrightnessDown", brightness(-0.05, "5%-"), HELD)
 local function media(action, playerctl)
     return function()
         if sol.media().available then

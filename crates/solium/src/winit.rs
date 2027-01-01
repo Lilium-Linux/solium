@@ -521,6 +521,13 @@ pub(crate) fn run() -> Result<()> {
         .services
         .media
         .permit(crate::session::Place::Nested, dev::session_bus());
+    // And the machine's own services (#167): none of them, unless
+    // `SOLIUM_SYSTEM_BUS` names a bus.
+    state.services.system.permit(
+        crate::session::Place::Nested,
+        dev::system_bus(),
+        dev::backlight(),
+    );
 
     // The screens exist and the scripts have loaded: whichever came second,
     // this is the first moment a script can be told where the monitors are.

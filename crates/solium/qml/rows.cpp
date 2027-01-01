@@ -3,8 +3,11 @@
 #include "audio.h"
 #include "tray.h"
 #include "media.h"
+#include "system.h"
 
 #include "host.h"
+
+#include <array>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QJsonDocument>
@@ -526,6 +529,21 @@ SoliumRows *solium_rows_redacted(int model)
     if (QCoreApplication::instance() == nullptr) {
         return nullptr;
     }
+    // The machine's services' lists, each one store (system.h). Empty, but for the
+    // batteries and the panels, which are no secret.
+    if (model >= SOLIUM_QML_ROWS_NETWORK_DEVICES && model < SOLIUM_QML_ROWS_END) {
+        if (model == SOLIUM_QML_ROWS_BATTERIES || model == SOLIUM_QML_ROWS_PANELS) {
+            return solium_rows(model);
+        }
+        static std::array<SoliumRows *, SOLIUM_QML_ROWS_END - SOLIUM_QML_ROWS_NETWORK_DEVICES>
+            services{};
+        SoliumRows *&rows =
+            services.at(static_cast<std::size_t>(model - SOLIUM_QML_ROWS_NETWORK_DEVICES));
+        if (rows == nullptr) {
+            rows = solium_make_service_rows(model);
+        }
+        return rows;
+    }
     switch (model) {
     case SOLIUM_QML_ROWS_WINDOWS:
         if (windows == nullptr) {
@@ -587,6 +605,17 @@ SoliumRows *solium_rows(int model)
     static SoliumRows *streams = nullptr;
     if (QCoreApplication::instance() == nullptr) {
         return nullptr;
+    }
+    // The machine's services' lists, each one store (system.h).
+    if (model >= SOLIUM_QML_ROWS_NETWORK_DEVICES && model < SOLIUM_QML_ROWS_END) {
+        static std::array<SoliumRows *, SOLIUM_QML_ROWS_END - SOLIUM_QML_ROWS_NETWORK_DEVICES>
+            services{};
+        SoliumRows *&rows =
+            services.at(static_cast<std::size_t>(model - SOLIUM_QML_ROWS_NETWORK_DEVICES));
+        if (rows == nullptr) {
+            rows = solium_make_service_rows(model);
+        }
+        return rows;
     }
     switch (model) {
     case SOLIUM_QML_ROWS_MONITORS:

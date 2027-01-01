@@ -31,6 +31,14 @@ const HEARD: &[(&str, &str)] = &[
     ("audio", "audio"),
     ("tray", "tray"),
     ("media", "media"),
+    // The machine's own services, told as one event that says which
+    // (`api::services::MACHINE`).
+    ("network", "service"),
+    ("bluetooth", "service"),
+    ("power", "service"),
+    ("brightness", "service"),
+    ("session", "service"),
+    ("night_light", "service"),
     ("minimize", "minimized"),
     ("unminimize", "unminimized"),
     ("monitors", "monitors-changed"),
@@ -81,6 +89,7 @@ pub fn listens(lua: &Lua) -> Vec<String> {
         .chain(RUNTIME.iter().map(|event| (*event).to_owned()))
         .collect();
     names.sort_unstable();
+    names.dedup();
     names
 }
 
@@ -115,8 +124,9 @@ mod tests {
     use super::HEARD;
 
     /// Every name the list gives the protocol is an event of the
-    /// protocol's that is listened to, and each is given once: a misspelt
-    /// one would be an event the configuration never hears.
+    /// protocol's that is listened to, and each but `service`, which stands
+    /// for six, is given once: a misspelt one would be an event the
+    /// configuration never hears.
     #[test]
     fn every_event_a_configuration_hears_is_one_the_protocol_has() {
         let listenable: Vec<&str> = solium_wm_protocol::listen::listenable().collect();
@@ -131,6 +141,9 @@ mod tests {
         // For `sol.ipc`, and no `sol.on`.
         given.push("called");
         given.sort_unstable();
+        let machine = given.iter().filter(|event| **event == "service").count();
+        assert_eq!(machine, crate::api::services::MACHINE.len());
+        given.dedup_by(|a, b| a == b && *a == "service");
         let mut all = listenable.clone();
         all.sort_unstable();
         assert_eq!(

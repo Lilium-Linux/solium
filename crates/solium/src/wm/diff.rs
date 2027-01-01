@@ -45,6 +45,8 @@ struct Views {
     audio: Option<Rc<crate::services::audio::View>>,
     apps: Option<Rc<Vec<crate::apps::Entry>>>,
     media: Option<crate::services::media::Seen>,
+    /// By `Which`'s number.
+    system: [Option<Rc<crate::services::system::View>>; 6],
 }
 
 /// Whether `now` is the view `then` was: the same shared value, not one
@@ -195,6 +197,17 @@ impl Told {
             self.views.media = Some(media.clone());
             let view = convert::media(media);
             self.service("media", view, &mut changes);
+        }
+        // The machine's own (#167): one nobody asked for is never told of, and
+        // reads as nothing there is.
+        for (which, view) in snapshot.system.iter() {
+            let held = &mut self.views.system[which as usize];
+            if same(held.as_ref(), view) || (held.is_none() && !view.available) {
+                continue;
+            }
+            *held = Some(Rc::clone(view));
+            let view = convert::system(view);
+            self.service(which.name(), view, &mut changes);
         }
         if !same(self.views.audio.as_ref(), &snapshot.audio) {
             self.views.audio = Some(Rc::clone(&snapshot.audio));

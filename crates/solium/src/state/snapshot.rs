@@ -352,6 +352,7 @@ impl Solium {
             audio: self.services.audio.view(),
             tray: self.services.tray.view(),
             media: self.services.media.seen(self.clock.now()),
+            system: self.services.system.views(),
             keyboard: self.keyboard.clone(),
             shortcuts_owner: self.shortcuts_owner(),
             work_area: self.work_area().map(to_rect).unwrap_or_default(),

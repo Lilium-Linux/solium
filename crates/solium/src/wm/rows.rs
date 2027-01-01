@@ -307,6 +307,14 @@ pub(crate) fn media(seen: &crate::services::media::Seen) -> wire::Doc {
     doc.finish()
 }
 
+/// One of the machine's own services, as the document a window manager
+/// mirrors (#167).
+pub(crate) fn system(view: &crate::services::system::View) -> wire::Doc {
+    let mut doc = DocBuilder::default();
+    doc.json(&view.to_json());
+    doc.finish()
+}
+
 /// Audio's view, as the document a window manager mirrors.
 pub(crate) fn audio(view: &crate::services::audio::View) -> wire::Doc {
     let mut doc = DocBuilder::default();

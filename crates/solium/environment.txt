@@ -164,6 +164,18 @@ SOLIUM_LOGIND_BUS=<address>
     happens, so a nested run or a test never reaches the real logind. Blank
     counts as unset.
 
+SOLIUM_SYSTEM_BUS=<address>
+    The D-Bus address to find NetworkManager, BlueZ, UPower,
+    power-profiles-daemon and logind on, for `sol.network` and the services
+    beside it, instead of the system bus. Nested, or `solium --tty` without
+    `--session`, this is the only way any of them is reached, so a nested run
+    or a test never switches the real Wi-Fi off. Blank counts as unset.
+
+SOLIUM_BACKLIGHT=<directory>
+    The directory to find the machine's panels in, laid out as
+    `/sys/class/backlight` is, for `sol.brightness`. Nested, or `solium --tty`
+    without `--session`, there is none without it. Blank counts as unset.
+
 ## Hosting a shell
 
 A shell is loaded as configuration, with `shell = { scene = ... }`; see

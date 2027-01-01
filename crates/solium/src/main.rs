@@ -39,6 +39,7 @@ mod files;
 mod focus;
 mod folder;
 mod framing;
+mod gamma;
 mod gputime;
 mod group;
 mod hdr;

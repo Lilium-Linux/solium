@@ -561,6 +561,14 @@ impl Surface {
             .collect()
     }
 
+    /// Whether this surface's scene on one monitor shows a `SecretField`
+    /// (#167). `input::tests::a_network_password_is_typed_past_the_scene`.
+    pub(crate) fn has_secret_field(&self, output: &Output) -> bool {
+        self.instances
+            .get(&output.name())
+            .is_some_and(ShellSurface::has_secret_field)
+    }
+
     /// Tell this surface's scene on one monitor one key.
     /// `input::tests::russian_typed_through_the_compositor_reaches_a_hosted_text_field`.
     pub(crate) fn key(&mut self, output: &Output, key: &SceneKey) {

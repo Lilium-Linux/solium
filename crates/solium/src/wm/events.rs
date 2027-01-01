@@ -271,6 +271,23 @@ impl Scripts {
         self.notice(snapshot, wire::Event::Media(event.render()))
     }
 
+    /// Something changed in one of the machine's own services, or an action
+    /// on it was refused (#167).
+    pub(crate) fn service_event(
+        &mut self,
+        name: &str,
+        event: &crate::json::Json,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        self.notice(
+            snapshot,
+            wire::Event::Service(wire::ServiceEvent {
+                name: name.to_owned(),
+                event: event.render(),
+            }),
+        )
+    }
+
     /// The notifications of the configuration's own that are gone, whose
     /// action functions are let go.
     pub(crate) fn notify_forget(&mut self, tokens: &[u64]) {

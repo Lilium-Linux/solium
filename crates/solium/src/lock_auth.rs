@@ -1273,7 +1273,7 @@ struct SceneView {
 }
 
 /// Overwrite `bytes` with zeros, in writes the compiler keeps.
-fn wipe(bytes: &mut [u8]) {
+pub(crate) fn wipe(bytes: &mut [u8]) {
     for byte in bytes.iter_mut() {
         // SAFETY: `byte` is a valid, aligned, exclusive reference.
         #[expect(unsafe_code, reason = "a volatile write")]
@@ -3899,7 +3899,8 @@ mod tests {
         // A directory of its own: Qt has listed the lock scene's already.
         let directory = locked.directory.join("session");
         std::fs::create_dir_all(&directory).expect("a directory for the scene");
-        let path = directory.join("Session.qml");
+        // Not `Session.qml`: a file of that name is what `Session` would be.
+        let path = directory.join("Desktop.qml");
         std::fs::write(&path, source).expect("writing the scene");
         crate::surface::ShellSurface::hosted(path, "{}", &locked.output.name())
             .expect("the session's scene builds")
@@ -4110,6 +4111,94 @@ mod tests {
                 reads_it_all(&read),
                 "a desktop scene, after the entry: {read:?}"
             );
+            locked.state.unpublish_session_for_test();
+        });
+    }
+
+    /// **A lock scene reads the time of a battery and whether there is a
+    /// network, and none of their names** (#167): no network's, no device's,
+    /// no question anybody asked and no program that holds the machine
+    /// awake. A desktop scene beside it reads them all.
+    #[test]
+    fn a_lock_scene_reads_no_network_no_device_and_no_inhibitor() {
+        use crate::{
+            json::Json,
+            services::system::{Row, View, Which},
+        };
+        const READS: &str = r#"import QtQuick
+                import Solium
+                Item {
+                    readonly property int online: Network.online ? 1 : 0
+                    readonly property int charge: Math.round(Power.level * 100)
+                    readonly property string names: Network.name + Bluetooth.name
+                        + (Network.asking ? Network.asking.ssid : "")
+                    readonly property int points: Network.accessPoints.count
+                    readonly property int devices: Bluetooth.devices.count
+                    readonly property int holders: Session.inhibitors.count
+                }"#;
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let mut locked = Locked::new("services", Some(READS));
+            let mut desktop = session_scene(&locked, READS);
+            let text = |text: &str| Json::Text(text.to_owned());
+            let asking = Json::parse(r#"{"ssid":"Café"}"#).expect("JSON");
+            let services = &mut locked.state.services.system;
+            for (which, values, list) in [
+                (
+                    Which::Network,
+                    Row::from([
+                        ("online", Json::Bool(true)),
+                        ("name", text("Home")),
+                        ("asking", asking),
+                    ]),
+                    "accessPoints",
+                ),
+                (
+                    Which::Bluetooth,
+                    Row::from([("name", text("laptop"))]),
+                    "devices",
+                ),
+                (
+                    Which::Power,
+                    Row::from([("level", Json::Number(0.5))]),
+                    "batteries",
+                ),
+                (Which::Session, Row::new(), "inhibitors"),
+            ] {
+                let row = Row::from([("id", text("one")), ("name", text("one"))]);
+                services.show(
+                    which,
+                    View {
+                        available: true,
+                        values,
+                        lists: vec![(list, vec![row])],
+                    },
+                );
+            }
+            locked.state.publish_models();
+            let read = |scene: &mut crate::qml::Scene| {
+                (
+                    scene.get_int("online"),
+                    scene.get_int("charge"),
+                    scene.get_string_for_test("names"),
+                    (
+                        scene.get_int("points"),
+                        scene.get_int("devices"),
+                        scene.get_int("holders"),
+                    ),
+                )
+            };
+            assert_eq!(read(locked.scene()), (1, 50, String::new(), (0, 0, 0)));
+            assert_eq!(
+                read(desktop.scene_for_test()),
+                (1, 50, "HomelaptopCafé".to_owned(), (1, 1, 1))
+            );
+            for which in Which::ALL {
+                locked.state.services.system.show(
+                    which,
+                    View::absent(&["accessPoints", "devices", "batteries", "inhibitors"]),
+                );
+            }
+            locked.state.publish_models();
             locked.state.unpublish_session_for_test();
         });
     }

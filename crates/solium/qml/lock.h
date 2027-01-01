@@ -261,11 +261,13 @@ signals:
     void acceptingChanged();
 
 protected:
-    /* Follows the field from here on, in a lock scene only. */
+    /* Follows from here on: in a lock scene the lock's field, in any other
+     * the password typed for a network (#167). */
     void componentComplete() override;
 
 private:
     void follow();
+    SoliumSecretState *m_state;
     int m_length = 0;
     bool m_selected = false;
     bool m_accepting = false;
@@ -322,10 +324,15 @@ SoliumLock *solium_lock();
 /* The `Lock` every scene but a lock scene reads. */
 SoliumLock *solium_lock_blank();
 SoliumSecretState *solium_secret_state();
+/* And what a `SecretField` in a session's scene shows: a network's password
+ * being typed (#167), which is another secret, and never the lock's. */
+SoliumSecretState *solium_typed_state();
 
 /* The keypad key at `at`, in `root`'s scene coordinates, of the first visible
  * and enabled keypad found under `root`, or -1. */
 int solium_keypad_at(QQuickItem *root, QPointF at);
+/* Whether a `SecretField` is shown under `item` and enabled. */
+bool solium_shows_secret_field(const QQuickItem *item);
 /* Whether `at`, in `root`'s scene coordinates, is within `margin` of any
  * visible and enabled keypad under `root`. */
 bool solium_keypad_near(QQuickItem *root, QPointF at, qreal margin);

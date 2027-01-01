@@ -2325,6 +2325,7 @@ dependencies = [
  "anyhow",
  "bitflags 2.13.2",
  "cc",
+ "drm-ffi",
  "inotify",
  "libc",
  "mlua",

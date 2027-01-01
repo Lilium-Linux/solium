@@ -57,6 +57,14 @@ interface messages {
         document: doc,
     }
 
+    /// What happened in one of the machine's own services, by its name
+    /// (`network`, `bluetooth`, `power`, `brightness`, `session` or
+    /// `night_light`), as JSON text.
+    record service-event {
+        name: string,
+        event: string,
+    }
+
     /// What changed since the last batch. A window or monitor is sent whole
     /// when any of it changed; the window manager keeps the latest of each.
     variant change {
@@ -87,7 +95,9 @@ interface messages {
         locked(bool),
         /// A view of a session service, or of the installed applications:
         /// `notifications`, `audio`, `tray`, `media` and `apps`, each a
-        /// document of the rows the service has.
+        /// document of the rows the service has; and, from when the window
+        /// manager first follows one, of the machine's own: `network`,
+        /// `bluetooth`, `power`, `brightness`, `session` and `night_light`.
         service(service-view),
         /// The window the pointer is over, by its id; none over the desk, a
         /// bar or a panel, and at the lock screen.
@@ -440,6 +450,9 @@ interface messages {
         /// until it does. With no window manager listening, the program is
         /// told that nothing answers. Told at the lock screen too.
         called(call),
+        /// Something changed in one of the machine's own services, or an
+        /// action on it was refused: which, and what, as JSON text.
+        service(service-event),
     }
 
     /// What an application asked of its own window.

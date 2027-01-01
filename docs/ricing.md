@@ -2093,6 +2093,110 @@ The shipped `XF86AudioPlay`, `Pause`, `Next` and `Prev` keys send
 spawn `playerctl` only when `media.watch` is off. Nested, players are
 followed only on the bus `SOLIUM_SESSION_BUS` names.
 
+### The machine
+
+The network, Bluetooth, the batteries and the power profile, the panel's
+brightness, and sleeping, restarting and turning off are services as the tray
+and the players are: singletons in a scene (`Network`, `Bluetooth`, `Power`,
+`Brightness`, `Session`), a function, an event and actions in Lua. Nothing is
+followed until something reads it, and nothing is polled.
+[shell-boundary.md](shell-boundary.md#what-a-hosted-shell-is-given) lists what
+each has.
+
+Networks by strength, and a password typed past the scene:
+
+```qml
+import QtQuick
+import QtQuick.Controls
+import Solium
+
+Column {
+    Repeater {
+        model: Network.accessPoints
+        delegate: Button {
+            required property var modelData
+            text: modelData.ssid + (modelData.active ? "  connected" : "")
+            onClicked: modelData.connect()
+        }
+    }
+    // A new network asks; the characters go to Solium, and the field is told
+    // how many there are.
+    Row {
+        visible: !!Network.asking
+        focus: visible
+        Solium.keyboard.wants: visible
+        Text { text: Network.asking ? Network.asking.ssid : "" }
+        SecretField { id: password }
+        Repeater { model: password.length; Rectangle { width: 6; height: 6; radius: 3 } }
+        Button { text: "Join"; onClicked: Network.answer() }
+    }
+}
+```
+
+A new network is saved by NetworkManager with its password, for every user of
+the machine, as its own command line does. One that needs more than a
+password, as a company's does, is refused with `enterprise`: set it up once
+with NetworkManager's own tools, and it joins from here.
+
+A pairing asks the same way, and its answer is no secret: show
+`Bluetooth.asking.code` and call `Bluetooth.answer(true)` for `confirm`.
+
+```lua
+-- Save power below a fifth, and say so once.
+local low = false
+sol.on("power", function()
+    local p = sol.power()
+    local now = p.hasBattery and p.onBattery and p.level < 0.2
+    if now and not low then
+        sol.act("power.profile", { value = "power-saver" })
+        sol.notify{ summary = "Battery low", urgency = "critical" }
+    end
+    low = now
+end)
+
+sol.bind("super+F1", function() sol.act("network.airplane", { value = "toggle" }) end)
+sol.bind("super+F2", function() sol.act("brightness.set", { value = 0.3 }) end)
+sol.bind("super+ctrl+s", function() sol.act("session.suspend") end, { locked = true })
+```
+
+What a service refuses is an event too: `e.what == "failed"`, with `e.action`
+and `e.error`. At the lock, `network.*`, `bluetooth.*` and `session.log_out`
+are refused.
+
+The shipped brightness keys use `brightness.set` where Solium found a panel,
+and `brightnessctl` where it did not. Nested, the services are followed only
+on the bus `SOLIUM_SYSTEM_BUS` names, so trying a shell in a window never
+switches the real Wi-Fi off.
+
+### A night light
+
+```lua
+-- config.lua
+night_light = {
+    enabled = true,
+    temperature = 3400,   -- kelvins; 6500 is a screen as it is
+    from = "21:30",
+    to = "06:30",
+    ease_ms = 45 * 60000, -- dusk and dawn take this long, from each hour
+},
+```
+
+```lua
+sol.bind("super+n", function() sol.act("night_light.set", { on = "toggle" }) end)
+```
+
+By hand it stands until the next of the two hours, or until
+`{ on = "auto" }`. In a scene it is `NightLight`, with `setOn(on)`,
+`setTemperature(kelvins)` and `followSchedule()`.
+
+The display does it, in its own gamma table: no frame is drawn for it, no
+screenshot and no shared screen has it, and a monitor in HDR gets a table for
+HDR. During dusk the table moves a step too small to see every so often, and
+the desktop sleeps in between. gammastep, wlsunset and other programs of
+`wlr-gamma-control` work as well: a monitor one of them holds is its own, and
+Solium's night light leaves it alone. A monitor without such a table, and a
+nested run, have no night light: `sol.night_light().available` is false.
+
 ### Running a command and reading what it says
 
 `sol.run` with its arguments one by one starts a command and forgets it:

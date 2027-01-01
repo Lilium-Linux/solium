@@ -10,6 +10,7 @@
 pub(crate) mod audio;
 pub(crate) mod media;
 pub(crate) mod notifications;
+pub(crate) mod system;
 pub(crate) mod tray;
 
 use crate::{json::Json, state::Solium};
@@ -23,6 +24,7 @@ pub(crate) struct Services {
     pub(crate) audio: audio::Service,
     pub(crate) tray: tray::Service,
     pub(crate) media: media::Service,
+    pub(crate) system: system::Service,
 }
 
 impl Services {
@@ -32,6 +34,7 @@ impl Services {
             audio: audio::Service::default(),
             tray: tray::Service::default(),
             media: media::Service::default(),
+            system: system::Service::default(),
         }
     }
 }
@@ -43,6 +46,7 @@ pub(crate) fn settle(state: &mut Solium) {
     settle_audio(state);
     settle_tray(state);
     settle_media(state);
+    system::settle(state);
 }
 
 fn settle_media(state: &mut Solium) {

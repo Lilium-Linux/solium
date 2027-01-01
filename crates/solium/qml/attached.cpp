@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "tray.h"
 #include "media.h"
+#include "system.h"
 
 #include "host.h"
 #include "keyboard.h"
@@ -786,6 +787,7 @@ void solium_qml_register_types()
     qmlRegisterAnonymousType<SoliumMediaRows>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumMedia>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumFolderRows>(SOLIUM_NATIVE_URI, 1);
+    solium_register_services();
 }
 
 void solium_qml_name_scope(QQmlContext *context, bool redacted)
@@ -812,6 +814,8 @@ void solium_qml_name_scope(QQmlContext *context, bool redacted)
     // What someone listens to is theirs too: the lock's scenes read a
     // `Media` with no players (#379).
     context->setContextProperty(QStringLiteral("Media"), solium_media(redacted));
+    // The machine's services (#167), the lock's without a name in them.
+    solium_name_services(context, redacted);
 }
 
 /* What `Solium.status` reads: the text `sol.status` set.

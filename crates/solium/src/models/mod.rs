@@ -11,6 +11,7 @@ pub(crate) mod groups;
 pub(crate) mod keyboard;
 pub(crate) mod monitors;
 pub(crate) mod pointer;
+mod system;
 pub(crate) mod windows;
 pub(crate) mod workspaces;
 
@@ -46,6 +47,8 @@ pub(crate) struct Published {
     /// `Media.players`, and its own values, as last taken (#379).
     media: Vec<diff::Row>,
     media_state: Option<String>,
+    /// The machine's own services (#167).
+    system: system::Published,
     /// What `Solium.status`, `Workspaces.arrangement` and `Solium.dirs.desktop`
     /// last took.
     /// `tests::publish_models_carries_the_workspaces_the_status_and_the_arrangement`.
@@ -257,6 +260,7 @@ impl crate::state::Solium {
             }
             players && values
         });
+        system::publish_system(self);
         // `Folder`: the desktop directory, resolved once (again on a
         // reload) and rescanned wholesale whenever `folder_scan_pending`
         // asks for one or the inotify watch says something changed.

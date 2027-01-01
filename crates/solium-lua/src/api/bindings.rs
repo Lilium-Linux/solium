@@ -109,6 +109,8 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
     sol.set(
         "on",
         lua.create_function(|lua, (event, handler): (String, mlua::Function)| {
+            // Listening to one of the machine's services is asking for it.
+            super::services::follow(lua, &event)?;
             let sol: Table = lua.globals().get("sol")?;
             let handlers: Table = sol.get("_handlers")?;
             let listeners: Table = match handlers.get::<Value>(event.clone())? {

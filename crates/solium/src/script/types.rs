@@ -350,6 +350,8 @@ pub(crate) struct Snapshot {
     /// The media players as the service holds them, and the time, for
     /// `media` (#379).
     pub(crate) media: crate::services::media::Seen,
+    /// The machine's own services, each for the function of its name (#167).
+    pub(crate) system: crate::services::system::Views,
 }
 
 /// One problem, as ``problems` change hands it over: an effect, a rule or the
