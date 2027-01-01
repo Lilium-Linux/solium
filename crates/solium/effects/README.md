@@ -230,7 +230,11 @@ sooner; the effect plays on over the window's picture, live while the
 application draws and its last one once it has gone. A window whose own
 application closes it plays the same, whole. An application that refuses has
 its window back through the same effect, run back to none, and a close
-interrupted part of the way starts back from where it was.
+interrupted part of the way starts back from where it was. A window closed
+while it is still opening goes out by playing its opening back. One closed
+before its application arrived has nobody to ask, and goes as its effect ends;
+until the application arrives a `match` on `app_id` reads the name of the
+program it was launched as.
 `close_landed` is sent when the effect has ended.
 
 **A size change waits for nothing.** The picture from before is taken on the
@@ -245,7 +249,10 @@ Hz and at 260, and is drawn on every frame. With no lag the window is drawn
 as any window; once it has settled no frame is asked for.
 
 One effect is drawn at a time: a `sol.present` with a `deform`, then an
-opening or a closing, then a size change, then a move. One whose shader does
+opening or a closing, then a size change, then a move. None cuts in on
+another: a window still lagging behind a hand changes size without its
+`resize`, and one dragged while another effect plays begins to lag when that
+is over, from nothing. One whose shader does
 not compile, whose params do not bind or whose folder is missing is named on
 the overlay, and the plain motion is played in its place; one that fails part
 of the way goes on as the plain motion from where it was. `solium --check`
@@ -687,8 +694,8 @@ vec3 sol_mesh(vec2 uv) {
 At progress 0 every depth must be 0, as every point must be where the window
 is. A window that folds over itself draws what is nearer the viewer over what
 is farther, sorted by the mesh's triangles: two that pass through each other
-are not cut where they meet. A `sol.present` that tilts the window with a
-`perspective` of its own projects the depth by that one.
+are not cut where they meet. Under a `sol.present` that tilts the window with
+a `perspective` of its own, the depth is seen from the nearer of the two.
 
 ### Clicks on a bent window
 

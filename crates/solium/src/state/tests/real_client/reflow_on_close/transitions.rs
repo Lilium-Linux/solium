@@ -761,3 +761,131 @@ fn a_press_on_a_bent_window_lands_on_what_is_drawn_there() {
     desk.state.presented = crate::render::Presented::default();
     assert!(desk.state.surface_under(bare).is_some(), "flat again");
 }
+
+/// **A window closed before its application arrived plays its effect out**:
+/// there is nobody to ask, so nothing takes it away at 190 ms with most of
+/// the effect still to go.
+#[test]
+fn a_loading_window_closed_by_hand_plays_its_effect_out() {
+    let mut desk = desk("{ on = { close = { 'burn', duration = 600, easing = 'linear' } } }");
+    let pane = desk
+        .state
+        .open_loading("kitty", None, std::path::PathBuf::new(), None);
+    later(&mut desk, ms(1000));
+    desk.state.close_pane(pane);
+    later(&mut desk, ms(300));
+    let (kind, at) = playing(&desk, pane, Duration::ZERO).expect("it is still burning");
+    assert!(
+        kind == Plays::Close && (at - 0.5).abs() < 0.06,
+        "{kind:?} {at}"
+    );
+    later(&mut desk, ms(310));
+    assert!(desk.state.panes.get(pane).is_none(), "and gone as it ends");
+}
+
+/// **A window that has just opened is not crossfaded**: the layout changes its
+/// size before any of it was on screen, so there is no picture from before.
+/// The one that made room for it is.
+#[test]
+fn a_window_that_has_just_opened_is_not_crossfaded() {
+    let mut desk = desk("{ on = { resize = 'crossfade' } }");
+    desk.arrange("tiling", "");
+    let first = desk.open_surface().pane;
+    land(&mut desk);
+    let second = desk.open_surface().pane;
+    let swaps = |pane| {
+        desk.state
+            .panes
+            .get(pane)
+            .is_some_and(|held| held.swap().is_some())
+    };
+    assert!(swaps(first), "it made room");
+    assert!(!swaps(second), "it has no size from before");
+}
+
+/// **A lag and a size change never cut to each other**: a window lagging
+/// behind a hand keeps its lag when its size changes, and one whose size is
+/// changing begins to lag once that has played, from nothing.
+#[test]
+fn a_lag_and_a_size_change_never_cut_to_each_other() {
+    let motion = solium_animation::AnimationSpec {
+        duration: ms(100),
+        easing: solium_animation::Curve::Linear,
+    };
+    let sizes = ((400, 300).into(), (500, 300).into());
+    let drag = |desk: &mut Desk, from: u32, to: u32| {
+        for step in from..to {
+            move_pointer(
+                &mut desk.state,
+                (300.0 + 8.0 * f64::from(step), 230.0),
+                12_000 + u64::from(step) * 4_000,
+            );
+            pass(desk, ms(4));
+        }
+    };
+    let both = |desk: &mut Desk| plays(desk, "{ on = { move = 'cloth', resize = 'crossfade' } }");
+
+    let (mut desk, pane) = dragged("");
+    both(&mut desk);
+    take(&mut desk, (300.0, 230.0));
+    drag(&mut desk, 1, 10);
+    desk.state.crossfade_size(pane, sizes, motion);
+    assert_eq!(
+        playing(&desk, pane, Duration::ZERO).map(|(kind, _)| kind),
+        Some(Plays::Move),
+        "it goes on lagging"
+    );
+
+    let (mut desk, pane) = dragged("");
+    both(&mut desk);
+    take(&mut desk, (300.0, 230.0));
+    pass(&mut desk, ms(4));
+    desk.state.crossfade_size(pane, sizes, motion);
+    drag(&mut desk, 1, 25);
+    assert_eq!(
+        playing(&desk, pane, Duration::ZERO).map(|(kind, _)| kind),
+        Some(Plays::Resize)
+    );
+    let mut first = None;
+    for step in 25..40 {
+        drag(&mut desk, step, step + 1);
+        first = first.or_else(|| {
+            drawn(&desk, pane, Duration::ZERO)
+                .deform
+                .map(|deform| deform.effect)
+                .filter(|effect| effect.plays == Plays::Move)
+        });
+    }
+    let lag = first.expect("it lags once the size change is over").lag.0;
+    assert!(
+        lag < 0.0 && lag > -16.0,
+        "from nothing and not all at once: {lag}"
+    );
+}
+
+/// **A closing is not played from another effect's capture**: that one has
+/// the other's room round the window, so a window whose client goes under a
+/// drag is captured again for its closing, and one that goes while its
+/// closing plays is drawn on from what that captured.
+#[test]
+fn a_client_that_goes_is_captured_again_unless_its_closing_was() {
+    let captured = crate::keyed::Kind::Pane;
+    for closing in [false, true] {
+        let mut desk = desk("{ on = { move = 'cloth', close = { 'burn', duration = 600 } } }");
+        let opened = desk.open_surface();
+        land(&mut desk);
+        if closing {
+            desk.state.close_pane(opened.pane);
+            later(&mut desk, ms(250));
+        }
+        let none: [crate::render::Element; 0] = [];
+        let inputs = crate::keyed::Inputs::of(captured, (400, 300).into(), 1.0, &none);
+        let held = desk.state.panes.get_mut(opened.pane).expect("a window");
+        held.captures_mut().pane.say_drawn_from(inputs);
+        opened.toplevel.destroy();
+        desk.pump();
+        let held = desk.state.panes.get(opened.pane).expect("playing out");
+        assert!(held.ghost(), "the premise");
+        assert_eq!(held.captures().pane.holds(), closing, "closing: {closing}");
+    }
+}

@@ -1212,6 +1212,7 @@ impl Pane {
     /// have been: what a closing's effect that failed comes to.
     pub(crate) fn land_by(&mut self, at: Duration) {
         self.lands_at = self.lands_at.map(|lands| lands.min(at));
+        self.closing_at = self.closing_at.map(|due| due.min(at));
         if let Content::Leaving(left) = &mut self.content {
             left.until = left.until.min(at);
         }

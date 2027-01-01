@@ -3440,7 +3440,7 @@ fn a_window_that_left_moves_with_its_desk() {
 fn fills(state: &Solium, pane: crate::pane::PaneId) -> Vec<[f32; 4]> {
     let left = left_of(state, pane);
     let frame = state.drawn_id_at(pane, left.outer, left.since);
-    crate::render::remains_elements(state, pane, &frame, left.outer.size, 1.0)
+    crate::render::remains_elements(state, pane, &frame, left.outer.size, 1.0, None)
         .into_iter()
         .filter_map(|element| match element {
             crate::render::Element::Solid(solid) => Some(solid.color().components()),

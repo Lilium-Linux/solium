@@ -7307,7 +7307,9 @@ fn panes(
             continue;
         }
         if remains {
-            let mut client = Some(remains_elements(state, pane, &frame, outer.size, scale));
+            let mut client = Some(remains_elements(
+                state, pane, &frame, outer.size, scale, None,
+            ));
             pane_pieces(elements, |elements, piece| match piece {
                 Piece::Layers(depth) => {
                     chrome(
@@ -8282,7 +8284,9 @@ pub(crate) fn remains_in_capture(
         client_opacity,
         ..present::Frame::real(place)
     };
-    let mut client = Some(remains_elements(state, pane, &frame, outer, scale));
+    // With the corners it had: it is played out as the window it was.
+    let rounded = clipped(state, pane);
+    let mut client = Some(remains_elements(state, pane, &frame, outer, scale, rounded));
     let radii = declared_rounding(state, pane).map(|effect| effect.radii());
     let mut elements = Vec::new();
     for piece in capture_pieces(slots, pane) {
@@ -9282,11 +9286,14 @@ impl Fitted<crate::remains::Surface> {
 /// nothing. A picture with some draws each surface that has none as the same
 /// fill, where that surface was (`remains::Picture::elements`).
 ///
-/// **Two things the live path does are not done here**, both read and neither
-/// tested, since no test has a GPU. A style's rounding (the `client.radius`
-/// of `rounded` and `flush`) is not applied: `clip::Clipped` wraps a live
-/// client's surface, which this is not, so under those styles the corners of
-/// what fades are square from its first frame. And a matrix or a deform
+/// Cut at the corners `rounded` says, which the capture an effect plays a
+/// window out from does ([`remains_in_capture`]).
+///
+/// **Two things the live path does are not done for the plain fade**, both
+/// read and neither tested, since no test has a GPU. A style's rounding (the
+/// `client.radius` of `rounded` and `flush`) is not asked for, so under those
+/// styles the corners of what fades are square from its first frame. And a
+/// matrix or a deform
 /// (`Prepared::warp`: a tilt, a genie) is not either: what fades is flat at
 /// `frame.rect`, so a tilted window snaps flat on its first frame and one
 /// pulled into the dock by a genie pops back to full size before it fades. A
@@ -9302,6 +9309,7 @@ pub(crate) fn remains_elements(
     frame: &present::Frame,
     outer: Size<i32, Logical>,
     scale: f64,
+    rounded: Option<(solium_effects::fragment::Effect, crate::pass::ClipPrograms)>,
 ) -> Vec<Element> {
     let Some(held) = state.panes.get(pane) else {
         return Vec::new();
@@ -9323,10 +9331,25 @@ pub(crate) fn remains_elements(
         // `inset` into it for a client that draws a shadow, which is the same
         // offset the live path takes off.
         let surfaces = origin - picture.inset().to_physical_precise_round(scale);
+        let cut = rounded.map(|(effect, programs)| {
+            let client = Rectangle::new(
+                placed.client.loc.to_physical_precise_round(scale),
+                placed.client.size.to_physical_precise_round(scale),
+            );
+            let radii = crate::pass::physical_radii(effect, scale);
+            (
+                drawn_clip(client, origin, placed.fit.factor, radii),
+                programs,
+            )
+        });
         // What the client left fades with `client_opacity` as the client did
         // (#296), and the fill below with it.
         return picture
             .elements(surfaces, scale, frame.client_alpha())
+            .map(|surface| match &cut {
+                Some((clip, programs)) => surface.cut_to(*clip, programs.clone()),
+                None => surface,
+            })
             .filter_map(|surface| {
                 fitted(surface, origin, placed.fit, output_scale).map(Fitted::into_remains)
             })

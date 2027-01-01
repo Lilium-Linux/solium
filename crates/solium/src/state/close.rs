@@ -123,9 +123,15 @@ impl Solium {
             // a shorter effect: a longer one plays on over the window it is
             // tearing down, and over its last picture once it has
             // (`tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`).
-            pane.begin_closing(
-                now + took.map_or(present::CLOSING, |took| took.min(present::CLOSING)),
-            );
+            // With no application yet there is nobody to ask, and that
+            // moment is when the window goes: as its effect ends
+            // (`tests::real_client::reflow_on_close::transitions::a_loading_window_closed_by_hand_plays_its_effect_out`).
+            let asks = match took {
+                None => present::CLOSING,
+                Some(took) if pane.client().is_none() => took,
+                Some(took) => took.min(present::CLOSING),
+            };
+            pane.begin_closing(now + asks);
             pane.set_lands_at(took.map(|took| now + took));
         }
         // **In front for its fade** (#128's review, findings 2 and 6). The
@@ -927,6 +933,12 @@ impl Solium {
         };
         let mut until = lands.unwrap_or(since + crate::pane::LEAVING);
         if keep.is_some() && fading.is_none() && !asked {
+            // What it was drawn from under whatever it was doing, a drag say,
+            // was captured with that effect's room round it and not its
+            // closing's: played on from, it would be drawn at another size.
+            // It is captured afresh, from what it left
+            // (`tests::real_client::reflow_on_close::transitions::a_client_that_goes_is_captured_again_unless_its_closing_was`).
+            crate::offscreen::release(self, id);
             until = now
                 + self
                     .close_with_effect(id, outer, now)

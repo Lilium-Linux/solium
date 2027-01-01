@@ -473,11 +473,13 @@ pub(crate) fn mesh_grid(
     if deep && grid.depths.len() * 2 != grid.points.len() {
         return None;
     }
-    // The mesh's own perspective, unless the window's matrix brings one: two
-    // would foreshorten it twice.
+    // The mesh's own perspective, as much of it as the window's matrix does
+    // not bring: two would foreshorten it twice, and one that stopped at the
+    // first hint of the other would flatten the bend as a tilt begins.
+    // `tests::a_tilt_coming_or_going_does_not_pop_a_bent_window`.
     #[expect(clippy::cast_possible_truncation, reason = "a distance in pixels")]
-    let lens = if grid.lens > 0.0 && !matrix.foreshortens() {
-        1.0 / grid.lens as f32
+    let lens = if grid.lens > 0.0 {
+        (1.0 / grid.lens as f32 - matrix.foreshortening()).max(0.0)
     } else {
         0.0
     };
@@ -511,7 +513,9 @@ pub(crate) fn mesh_grid(
             #[expect(clippy::cast_possible_truncation, reason = "a depth in pixels")]
             let z = grid.depths.get(at / 2).map_or(0.0, |depth| *depth as f32);
             let near = if deep {
-                matrix.depth(x, y, z) * lens
+                // The bend's depth alone. The tilt's is its matrix's to
+                // foreshorten or not, as it is for a flat window.
+                (matrix.depth(x, y, z) - matrix.depth(x, y, 0.0)) * lens
             } else {
                 0.0
             };
@@ -1239,6 +1243,52 @@ mod tests {
         let turned = drawn(&grid, Mat4::perspective(1000.0));
         for (a, b) in turned.vertices().iter().zip(mesh.vertices()) {
             assert!((a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2);
+        }
+    }
+
+    /// **A tilt coming or going does not pop a bent window**: a matrix whose
+    /// perspective has all but gone draws the bend as no matrix does, and a
+    /// bend that has all but gone is drawn as the tilt alone is.
+    #[test]
+    fn a_tilt_coming_or_going_does_not_pop_a_bent_window() {
+        let near = |a: &super::Mesh, b: &super::Mesh, what: &str| {
+            // By their place on the window: a deep mesh is sorted.
+            for a in a.vertices() {
+                let b = b
+                    .vertices()
+                    .iter()
+                    .find(|b| (b.u - a.u).abs() + (b.v - a.v).abs() < 1e-6)
+                    .expect("the same point");
+                assert!(
+                    (a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1,
+                    "{what}: ({}, {}) for ({}, {})",
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y
+                );
+            }
+        };
+        let bent = leaning([200.0, 0.0, -250.0]);
+        near(
+            &drawn(&bent, Mat4::perspective(1.0e8)),
+            &drawn(&bent, Mat4::IDENTITY),
+            "a perspective all but gone",
+        );
+        let flat = super::Grid {
+            depths: Vec::new(),
+            lens: 0.0,
+            ..bent
+        };
+        for tilt in [
+            Mat4::rotate_y(0.6),
+            Mat4::rotate_y(0.6).then(Mat4::perspective(5000.0)),
+        ] {
+            near(
+                &drawn(&leaning([0.001, 0.0, 0.001]), tilt),
+                &drawn(&flat, tilt),
+                "a bend all but gone",
+            );
         }
     }
 

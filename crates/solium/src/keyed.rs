@@ -206,6 +206,18 @@ impl<T: Clone> Capture<Target<T>> {
         }
         self.drawn_from = None;
     }
+
+    /// Said to be drawn from `inputs`, where no GPU can draw it.
+    #[cfg(test)]
+    pub(crate) fn say_drawn_from(&mut self, inputs: Inputs) {
+        self.drawn_from = Some(inputs);
+    }
+
+    /// Whether it holds something drawn and not given back.
+    #[cfg(test)]
+    pub(crate) const fn holds(&self) -> bool {
+        self.drawn_from.is_some()
+    }
 }
 
 /// A picture kept to mix the next from: how much of it was still shown, and

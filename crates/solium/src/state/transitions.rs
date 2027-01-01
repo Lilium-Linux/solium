@@ -193,15 +193,21 @@ impl Solium {
     /// Crossfade `pane`, whose rectangle goes from `was` to `to` on a glide
     /// of `motion`, through its `effects.on.resize`, when that changes its
     /// size. A drag on an edge is not one: the window is under a hand, and
-    /// each step of it is its own.
-    /// `tests::real_client::reflow_on_close::transitions::a_size_change_crossfades_and_waits_for_no_commit`.
+    /// each step of it is its own. Nor is one of a window that lags behind a
+    /// hand: one effect is drawn at a time, and it would be flat at once.
+    /// `tests::real_client::reflow_on_close::transitions::a_size_change_crossfades_and_waits_for_no_commit`,
+    /// `tests::real_client::reflow_on_close::transitions::a_lag_and_a_size_change_never_cut_to_each_other`.
     pub(super) fn crossfade_size(
         &mut self,
         pane: PaneId,
         (was, to): (Size<i32, Logical>, Size<i32, Logical>),
         motion: AnimationSpec,
     ) {
-        if was == to || self.resize_gesture.is_some() {
+        let lags = |held: &Pane| {
+            held.sway()
+                .is_some_and(|sway| sway.geometry((1.0, 1.0)).is_some())
+        };
+        if was == to || self.resize_gesture.is_some() || self.panes.get(pane).is_some_and(lags) {
             return;
         }
         let Some(play) = self.configured_play(pane, Event::Resize) else {
@@ -232,6 +238,7 @@ impl Solium {
                 }
             }
             held.set_swap(Some(Swap::new(deform.effect, animation, from)));
+            held.set_sway(None);
         }
     }
 
@@ -278,6 +285,17 @@ impl Solium {
             return;
         }
         if held.sway().is_none() {
+            // It begins to lag, from nothing, once what it is drawn through
+            // now has played: one effect is drawn at a time, and a lag grown
+            // behind another's back would be there at once when that ends.
+            // `tests::real_client::reflow_on_close::transitions::a_lag_and_a_size_change_never_cut_to_each_other`.
+            if self
+                .drawn_at(held, self.pane_outer(held), now)
+                .deform
+                .is_some_and(|deform| !deform.effect.is_at_rest())
+            {
+                return;
+            }
             let Some(play) = self.configured_play(pane, Event::Move) else {
                 return;
             };

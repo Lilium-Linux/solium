@@ -852,6 +852,9 @@ impl Solium {
         // however the snapshot were filtered afterwards.
         if self.loading.reserves_a_slot {
             self.trigger_open(id);
+            if let Some(held) = self.panes.get_mut(id) {
+                held.set_swap(None);
+            }
         }
         // The window is on screen from here, its loading scene in it, so what
         // brings it in plays now and not again when its application arrives.
@@ -1119,6 +1122,12 @@ impl Solium {
         // a fallback for when nothing has an opinion; a window popping into
         // existence with no animation at all is worse than a plain one.
         let opened = self.trigger_open(pane);
+        // The size its layout just gave it is its first: nothing of it was on
+        // screen at another.
+        // `tests::real_client::reflow_on_close::transitions::a_window_that_has_just_opened_is_not_crossfaded`.
+        if let Some(held) = self.panes.get_mut(pane) {
+            held.set_swap(None);
+        }
         if !self.open_with_effect(pane)
             && !opened.handled
             && let Some(outer) = self.outer_geometry(window)
