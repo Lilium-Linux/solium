@@ -272,7 +272,7 @@ def stage_config(shot, work):
                   "    end",
                   "end",
                   "sol.on(\"open\", function(id) sol.after(0, function() place(id, 120) end) end)"]
-    shipped = ROOT / "crates" / "solium" / "lua" / "init.lua"
+    shipped = ROOT / "crates" / "solium-lua" / "lua" / "init.lua"
     lines.append(f'dofile("{shipped}")')
     # In a directory of its own: Solium watches the directory of the file it
     # was given to load and reloads when anything there changes, and the
