@@ -722,13 +722,20 @@ fn spawn_inhibit(address: Option<String>, events: Events) {
                             Event::Inhibitor(None, Duration::from_secs(5))
                         }
                     };
-                lock(&events).push_back(event);
+                tell(&events, event);
             }
         });
     if let Err(err) = spawned {
         tracing::warn!(?err, "no thread to take the delay inhibitor for sleep");
         lock(&events).push_back(Event::Inhibitor(None, Duration::from_secs(5)));
     }
+}
+
+/// Leave `event` for [`settle`], and wake the loop that runs it: the sleep it
+/// announces waits for us.
+fn tell(events: &Events, event: Event) {
+    lock(events).push_back(event);
+    crate::stillness::ring();
 }
 
 /// `Session.SetLockedHint`, off the main thread. Waits briefly for the
@@ -850,11 +857,11 @@ fn listen(address: Option<String>, events: Events, session_path: SessionPath) {
             continue;
         };
         match (interface.as_str(), member.as_str()) {
-            (SESSION_INTERFACE, "Lock") => lock(&events).push_back(Event::Lock),
-            (SESSION_INTERFACE, "Unlock") => lock(&events).push_back(Event::Unlock),
+            (SESSION_INTERFACE, "Lock") => tell(&events, Event::Lock),
+            (SESSION_INTERFACE, "Unlock") => tell(&events, Event::Unlock),
             (MANAGER_INTERFACE, "PrepareForSleep") => {
                 if let Ok(asleep) = message.body().deserialize::<bool>() {
-                    lock(&events).push_back(Event::PrepareForSleep(asleep));
+                    tell(&events, Event::PrepareForSleep(asleep));
                 }
             }
             _ => {}

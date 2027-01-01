@@ -30,6 +30,8 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
+use crate::stillness::Ringing as _;
+
 use super::{
     content,
     model::{Incoming, Urgency},
@@ -350,7 +352,7 @@ fn run(
                 bus = address,
                 "no session bus: notifications are not received"
             );
-            let _ = facts.send(Fact::Down);
+            let _ = facts.send_and_ring(Fact::Down);
             return;
         }
     };
@@ -367,7 +369,7 @@ fn run(
         tracing::warn!(?err, "{NAME}: the session bus refused this");
         let _ = connection.close();
     }
-    let _ = facts.send(Fact::Down);
+    let _ = facts.send_and_ring(Fact::Down);
 }
 
 fn serve(
@@ -401,11 +403,11 @@ fn serve(
             zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
         ) => {
             tracing::info!("owning {NAME}: Solium is the notification server");
-            let _ = facts.send(Fact::Serving(true));
+            let _ = facts.send_and_ring(Fact::Serving(true));
         }
         Ok(_) | Err(zbus::Error::NameTaken) => {
             tracing::info!("{NAME} is owned by another program: waiting for it, in the queue");
-            let _ = facts.send(Fact::Serving(false));
+            let _ = facts.send_and_ring(Fact::Serving(false));
             let _ = work_out.try_send(Work::Owner);
         }
         Err(err) => return Err(err),
@@ -767,7 +769,7 @@ fn spawn_worker(
                     Work::Close { id } => Fact::Close { id },
                     Work::Owner => Fact::Owner(proxy.as_ref().and_then(owner)),
                 };
-                if facts.send(fact).is_err() {
+                if facts.send_and_ring(fact).is_err() {
                     return;
                 }
             }

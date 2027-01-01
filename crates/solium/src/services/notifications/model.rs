@@ -400,6 +400,17 @@ impl Notifications {
         effects
     }
 
+    /// When the next banner's time is up, if one is running.
+    pub(crate) fn next_expiry(&self) -> Option<Duration> {
+        self.items
+            .iter()
+            .filter_map(|item| match item.shown {
+                Shown::Banner { deadline, .. } => deadline,
+                Shown::Stored => None,
+            })
+            .min()
+    }
+
     /// A pointer or a finger rests on a banner: its time stops.
     /// `holding_a_banner_stops_its_time_and_letting_go_gives_back_what_was_left`.
     pub(crate) fn hold(&mut self, id: u32, now: Duration) {

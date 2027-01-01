@@ -39,6 +39,7 @@ use crate::services::notifications::{
     icon_name,
     server::{Owner, lock},
 };
+use crate::stillness::Ringing as _;
 
 pub(crate) const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 pub(crate) const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -471,7 +472,7 @@ fn run(
         Ok(connection) => connection,
         Err(err) => {
             tracing::warn!(?err, bus = address, "no session bus: no tray");
-            let _ = facts.send(Fact::Down);
+            let _ = facts.send_and_ring(Fact::Down);
             return;
         }
     };
@@ -488,7 +489,7 @@ fn run(
         tracing::warn!(?err, "{WATCHER}: the session bus refused this");
         let _ = connection.close();
     }
-    let _ = facts.send(Fact::Down);
+    let _ = facts.send_and_ring(Fact::Down);
 }
 
 fn serve(
@@ -535,7 +536,7 @@ fn serve(
         ) => acquired(connection, registry, facts),
         Ok(_) | Err(zbus::Error::NameTaken) => {
             tracing::info!("{WATCHER} is owned by another program: waiting for it, in the queue");
-            let _ = facts.send(Fact::Serving(false));
+            let _ = facts.send_and_ring(Fact::Serving(false));
             let _ = work_out.try_send(Work::Owner);
         }
         Err(err) => return Err(err),
@@ -1262,7 +1263,7 @@ fn spawn_reader(
                     kept.retain(|key, _| registry.get(key).is_some());
                 }
                 if let Some(fact) = fact
-                    && facts.send(fact).is_err()
+                    && facts.send_and_ring(fact).is_err()
                 {
                     return;
                 }

@@ -84,6 +84,7 @@ mod signals;
 mod single_pixel;
 mod stack;
 mod state;
+mod stillness;
 mod style;
 mod successor;
 mod surface;

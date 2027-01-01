@@ -36,7 +36,7 @@ use smithay::{
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
         },
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::{Event as _, InputEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
@@ -46,7 +46,9 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle, LoopSignal,
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode as Polled, PostAction,
+            RegistrationToken,
+            generic::Generic,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as _, Mode as DrmMode, ModeTypeFlags, connector, crtc},
@@ -545,6 +547,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         handle: event_loop.handle(),
         active: true,
         chain: None,
+        look: None,
+        looking: false,
+        woken: Duration::ZERO,
     };
 
     // Whether the seat has been handed over yet.
@@ -853,19 +858,24 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         "solium is up on the hardware -- run clients with WAYLAND_DISPLAY set to this"
     );
 
+    crate::stillness::hang(&state.handle)?;
+
     // A first frame, then the vblank drives the rest.
     state.render();
 
     event_loop
-        .run(Some(Duration::from_millis(16)), &mut state, |state| {
+        // Woken by what happens, and by the timer `State::sleep` leaves for
+        // what has to be looked for. Ten seconds is for the case in which that
+        // timer could not be made.
+        .run(Some(Duration::from_secs(10)), &mut state, |state| {
             // Drawn when something has changed, and not otherwise. The test
             // used to be "is any window's drawn rect non-empty", which is true
             // of every mapped window forever: a completely still screen was
             // being redrawn every tick, on a 260 Hz panel, for nothing.
             //
             // Client damage arrives as an event, so the loop is already awake
-            // when it matters; the timeout only governs how long it sleeps when
-            // nothing at all is happening.
+            // when it matters; how long it sleeps when nothing at all is
+            // happening is `stillness.rs`.
             // Before the frame is decided: a drag that moved since the last
             // one is applied once, here, however many times the mouse
             // reported it. See `settle_resize`.
@@ -914,8 +924,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             }
             state.solium.popups.cleanup();
             // Who has been idle long enough to be told about it. Once a frame
-            // rather than on a timer: both loops wake at least every 16 ms, and
-            // a notification that arrives up to one frame late is a notification
+            // rather than on a timer: a still loop looks once a second, and a
+            // notification that arrives up to a second late is a notification
             // about somebody having left the room.
             crate::idle::settle(&mut state.solium);
             // What logind's `Lock` and sleep signals ask for: see `logind.rs`.
@@ -957,6 +967,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             let coming = state.frame_coming();
             state.qt.arm(coming);
             let _ = state.solium.display_handle.flush_clients();
+            state.sleep();
         })
         // The totals however the loop ended: a session that died is the one
         // whose numbers are wanted. This needs a session, and no test
@@ -1116,9 +1127,65 @@ pub(crate) struct State {
     /// The loop, for the timers that tell a screen's clients they may draw
     /// after a pass that queued nothing there ([`State::answer_unqueued`]).
     handle: LoopHandle<'static, State>,
+    /// The next look at what does not wake the loop by itself, and when, on
+    /// the monotonic clock ([`State::sleep`]).
+    look: Option<(RegistrationToken, Duration)>,
+    /// This pass is that look and nothing else.
+    looking: bool,
+    /// When the loop was last woken by anything else.
+    woken: Duration,
 }
 
 impl State {
+    /// Before the loop waits again: leave a timer for the next look at what
+    /// does not wake it by itself. How long is `stillness::sleep`'s and
+    /// `stillness::tests`'; the timer needs a session, and no test reaches it.
+    fn sleep(&mut self) {
+        if let Some(watched) = self.solium.files.take_watched() {
+            let heard = self.handle.insert_source(
+                Generic::new(watched, Interest::READ, Polled::Level),
+                // Read by `files::settle`, in this same pass.
+                |_, _, _| Ok(PostAction::Continue),
+            );
+            if let Err(err) = heard {
+                tracing::warn!(err = %err.error, "file changes are heard once a second");
+            }
+        }
+        let now = crate::pacing::monotonic_now();
+        if !std::mem::take(&mut self.looking) {
+            self.woken = now;
+        }
+        let drawing = self.active
+            && (self.solium.redraw
+                || self.animating
+                || self.screens.iter().any(|screen| screen.owed));
+        let sleep = crate::stillness::sleep(
+            drawing || self.solium.waits_on_ticks(),
+            now.saturating_sub(self.woken),
+            self.solium.next_due(),
+        );
+        let until = now + sleep;
+        // One sooner than needed is kept: it looks, and sleeps anew. So a
+        // busy loop arms one timer a tick and not one a pass.
+        if self.look.is_some_and(|(_, at)| at <= until) {
+            return;
+        }
+        if let Some((later, _)) = self.look.take() {
+            self.handle.remove(later);
+        }
+        let armed =
+            self.handle
+                .insert_source(Timer::from_duration(sleep), |_, (), state: &mut State| {
+                    state.look = None;
+                    state.looking = true;
+                    TimeoutAction::Drop
+                });
+        match armed {
+            Ok(token) => self.look = Some((token, until)),
+            Err(err) => tracing::warn!(err = %err.error, "could not arm the loop's next look"),
+        }
+    }
+
     /// Drive one connector: a DRM surface, an output, a display pipeline.
     ///
     /// Split out of `open_gpu` for hotplug. A monitor plugged in while the
@@ -1519,7 +1586,16 @@ impl State {
         // compositor below.
         #[expect(unsafe_code, reason = "EGLDisplay::new is unsafe by contract")]
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("creating the EGL display")?;
-        let context = EGLContext::new(&egl).context("creating the EGL context")?;
+        // At high priority, so a game with the GPU to itself does not hold up
+        // the frame that shows it: a hint, which a driver without
+        // `EGL_IMG_context_priority` never hears and another may refuse. A
+        // refused one is asked for again without it.
+        let context = EGLContext::new_with_priority(&egl, ContextPriority::High)
+            .or_else(|err| {
+                tracing::info!(?err, "no high-priority EGL context; an ordinary one");
+                EGLContext::new(&egl)
+            })
+            .context("creating the EGL context")?;
         #[expect(unsafe_code, reason = "GlesRenderer::new is unsafe by contract")]
         let mut renderer =
             unsafe { GlesRenderer::new(context) }.context("creating the renderer")?;

@@ -4,9 +4,8 @@
 //!
 //! Each service keeps its rules in a pure model (no bus, no Qt, time passed
 //! in), talks to its daemon from threads of its own, and is driven from here,
-//! once each time round the event loop, as `logind` and `idle` are: both
-//! loops wake at least every 16 ms, and what a thread heard waits no longer
-//! than that.
+//! once each time round the event loop, as `logind` and `idle` are: what
+//! a thread heard wakes a sleeping loop (`stillness.rs`).
 
 pub(crate) mod audio;
 pub(crate) mod media;
