@@ -2335,6 +2335,7 @@ dependencies = [
  "smithay",
  "solium-animation",
  "solium-auth",
+ "solium-bodies",
  "solium-effects",
  "solium-json",
  "solium-lua",
@@ -2366,6 +2367,10 @@ dependencies = [
  "argon2",
  "libc",
 ]
+
+[[package]]
+name = "solium-bodies"
+version = "0.0.0"
 
 [[package]]
 name = "solium-effects"

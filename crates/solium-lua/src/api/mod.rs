@@ -3,6 +3,7 @@
 use mlua::{Lua, Table};
 
 mod bindings;
+pub(crate) mod bodies;
 mod input;
 mod keep;
 mod monitors;
@@ -76,6 +77,7 @@ pub fn build_api(lua: &Lua) -> mlua::Result<Table> {
     bindings::register(lua, &sol)?;
     process::register(lua, &sol)?;
     space::register(lua, &sol)?;
+    bodies::register(lua, &sol)?;
     rules::register(lua, &sol)?;
 
     Ok(sol)

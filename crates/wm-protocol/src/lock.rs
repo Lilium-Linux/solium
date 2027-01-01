@@ -46,6 +46,11 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::OperationEnd
         | C::SetFullscreen(_)
         | C::Unfocus
+        | C::World(_)
+        | C::WorldGone(_)
+        | C::Body(_)
+        | C::BodyGone(_)
+        | C::Push(_)
         | C::Close(_)
         | C::Quit => true,
         // Declaring the workspaces moves windows between them.
@@ -95,6 +100,8 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::TakeShortcutsBack
         // Nor the pointer: nothing holds it at the lock.
         | C::ReleasePointer
+        // When the next frame is, which says nothing of what is in it.
+        | C::FrameClock(_)
         // A word to a program that asked.
         | C::AnswerCall(_)
         | C::Reload => false,

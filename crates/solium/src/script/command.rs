@@ -343,6 +343,29 @@ pub(crate) enum Command {
     Unplace {
         id: u64,
     },
+    /// What the bodies of a world are in, by its name.
+    World(String, solium_bodies::Space),
+    /// Forget a world.
+    WorldGone(String),
+    /// Give a window or a group a body, or say anew what its body is
+    /// (`crate::bodies`).
+    Body(Box<crate::bodies::Declared>),
+    /// Take a body away: what it was the body of comes to a stop over this.
+    BodyGone {
+        of: crate::bodies::Of,
+        animation: AnimationSpec,
+    },
+    /// Add to a body's speed, in pixels and radians a second.
+    Push {
+        of: crate::bodies::Of,
+        speed: solium_bodies::Vector,
+        spin: f64,
+    },
+    /// Tell of a monitor's frames (`crate::frame_clock`), or no longer.
+    FrameClock {
+        monitor: Option<String>,
+        on: bool,
+    },
     /// Solve a tree of boxes, place its windows in their boxes, and keep it
     /// solved under `key`; `None` takes the tree away. See `crate::space`.
     Arrange {

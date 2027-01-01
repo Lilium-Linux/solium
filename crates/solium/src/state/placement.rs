@@ -318,6 +318,11 @@ impl Solium {
         let Some(pane) = self.panes.by_script_id(id).map(Pane::id) else {
             return;
         };
+        // One its body was moving is placed from where that has it, at its
+        // speed, and has no body any more.
+        if !self.bodies.idle() {
+            self.leave_body(id, animation, now);
+        }
         // Captured before anything moves: this is where the animation starts.
         let Some(was) = self.pane_outer_of(pane) else {
             return;

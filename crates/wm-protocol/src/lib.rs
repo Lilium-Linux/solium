@@ -273,6 +273,6 @@ mod tests {
 
     #[test]
     fn the_version_is_the_wit_packages() {
-        assert_eq!(crate::VERSION, "0.2.0");
+        assert_eq!(crate::VERSION, "0.2.1");
     }
 }

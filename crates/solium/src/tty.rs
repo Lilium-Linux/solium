@@ -707,6 +707,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 // on its behalf. Not one that rests: the end of its rest asks.
                 let owed = state.owed_now(crate::pacing::monotonic_now());
                 if state.solium.redraw || state.animating || owed {
+                    // A window manager on the frame clock has this frame's
+                    // poses in it if they are here by now.
+                    state.solium.hear_for_frame();
                     state.chain = flip.map(|flip| (crtc, flip));
                     state.render();
                     state.chain = None;
@@ -2441,6 +2444,20 @@ impl State {
 
         if let Some(renderer) = self.renderer.as_mut() {
             crate::explicit_sync::submitted(&mut self.solium, renderer, source_buffers);
+        }
+
+        // When the frame after this one will be seen, to a window manager
+        // that asked: this one at the next vblank, and that a refresh later.
+        // This needs a display; `Solium::frame_drawn`'s test plays the rest.
+        if !self.solium.frame_clocks.idle() {
+            for (screen, step) in self.screens.iter().zip(&steps) {
+                if matches!(step, Some(Step::Draw | Step::Wake)) {
+                    let interval = frame_interval(&screen.output);
+                    let seen = screen.cadence.next(ready_at, interval) + interval;
+                    let after = seen.saturating_sub(crate::pacing::monotonic_now());
+                    self.solium.frame_drawn(&screen.output, after, interval);
+                }
+            }
         }
 
         {

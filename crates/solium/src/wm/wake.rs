@@ -68,7 +68,7 @@ impl Watch {
 
 /// Read what the window manager has sent since it was last read, and apply
 /// the answers nobody was waiting for: whether it is still there to read.
-fn heard(state: &mut Solium) -> bool {
+pub(crate) fn heard(state: &mut Solium) -> bool {
     let Some(scripts) = state.scripts.as_mut() else {
         return false;
     };
@@ -111,6 +111,9 @@ pub(crate) fn settle(state: &mut Solium) {
 /// drag is there in the frame about to be drawn
 /// ([`crate::wm::Scripts::before_frame`]). What it answered is applied
 /// either way.
+///
+/// What it has sent for this frame unasked, as on the frame clock, is read
+/// too ([`Solium::hear_for_frame`]).
 pub(crate) fn before_frame(state: &mut Solium, drawable: bool) {
     let Some(scripts) = state.scripts.as_mut() else {
         return;
@@ -121,4 +124,5 @@ pub(crate) fn before_frame(state: &mut Solium, drawable: bool) {
         scripts.flush();
     }
     state.apply_late();
+    state.hear_for_frame();
 }

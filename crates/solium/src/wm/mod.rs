@@ -20,4 +20,4 @@ pub(crate) use chosen::Speaks;
 pub(crate) use chosen::{Chosen, Which};
 pub(crate) use scripts::{Keeps, Late, Scripts};
 pub(crate) use settings::{Restarts, Settings, Start, Wait};
-pub(crate) use wake::{Watch, before_frame, settle};
+pub(crate) use wake::{Watch, before_frame, heard, settle};

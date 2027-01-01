@@ -472,3 +472,90 @@ fn every_event_listened_for_is_one_that_is_sent() {
         );
     }
 }
+
+/// The page a window manager in any language is written from.
+const WINDOW_MANAGERS: &str = include_str!("../../../docs/window-managers.md");
+
+/// The rows of the tables under a heading, each as its cells.
+fn rows(page: &str, heading: &str) -> Vec<Vec<String>> {
+    let section = page
+        .split_once(heading)
+        .map(|(_, after)| after.split("\n## ").next().unwrap_or_default())
+        .unwrap_or_default();
+    section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .map(|line| {
+            line.trim_matches('|')
+                .split(" | ")
+                .map(|cell| cell.trim().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// What is between backticks in `text`.
+fn quoted(text: &str) -> Vec<&str> {
+    text.split('`').skip(1).step_by(2).collect()
+}
+
+/// **Every function of `sol` is in the page's table of what Lua can do**, by
+/// the word of the protocol that does it or with the reason there is none,
+/// and each of those words is the protocol's. So a function added to Lua and
+/// forgotten for everybody else is a failing test.
+#[test]
+fn every_sol_function_is_told_to_a_window_manager_in_another_language() {
+    let rows = rows(WINDOW_MANAGERS, "\n## Everything Lua can do\n");
+    assert!(rows.len() > 30, "found {} rows", rows.len());
+    let listed: BTreeSet<&str> = rows
+        .iter()
+        .flat_map(|row| quoted(row.first().map_or("", String::as_str)))
+        .map(|name| name.trim_end_matches("()").trim_end_matches("{}"))
+        .collect();
+    let documented: BTreeSet<&str> = SOL_LUA
+        .lines()
+        .filter_map(|line| line.strip_prefix("function "))
+        .filter_map(|line| line.split('(').next())
+        // A timer's and a watch's own `cancel` are in their rows.
+        .filter(|name| name.starts_with("sol."))
+        .collect();
+    assert!(documented.len() > 90, "found {}", documented.len());
+    let missing: Vec<_> = documented.difference(&listed).collect();
+    assert!(missing.is_empty(), "not in the table: {missing:?}");
+    let gone: Vec<_> = listed.difference(&documented).collect();
+    assert!(gone.is_empty(), "in the table and not in sol: {gone:?}");
+
+    let wit = [
+        include_str!("../../wm-protocol/wit/types.wit"),
+        include_str!("../../wm-protocol/wit/commands.wit"),
+        include_str!("../../wm-protocol/wit/messages.wit"),
+    ]
+    .join("\n");
+    let words: BTreeSet<&str> = wit
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split(|c: char| !(c.is_alphanumeric() || c == '-')))
+        .collect();
+    let mut checked = 0;
+    for row in &rows {
+        let [lua, said] = row.as_slice() else {
+            panic!("a row of two: {row:?}");
+        };
+        // A settings section is named as the configuration's own, in text,
+        // and the reasons are prose.
+        if said.contains("`configure`") || !lua.contains("sol.") {
+            continue;
+        }
+        for word in quoted(said)
+            .into_iter()
+            .filter(|word| !word.contains([' ', ':', '.']))
+        {
+            assert!(
+                words.contains(word) || ["PATH", "effects", "run"].contains(&word),
+                "{lua}: `{word}` is no word of the protocol"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 60, "checked {checked}");
+}

@@ -470,6 +470,8 @@ pub(crate) fn pass(
             smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
         );
         state.send_frames_on(output, wall, interval(output));
+        // Its picture is up as it is drawn.
+        state.frame_drawn(output, interval(output), interval(output));
     }
     Some(state.settle_virtual(begun, animating))
 }

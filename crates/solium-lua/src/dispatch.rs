@@ -504,6 +504,18 @@ fn run(
             event.set("target", told.target)?;
             call_listeners(lua, "drag_and_drop", event)
         }
+        E::Bodies(told) => {
+            let told = crate::api::bodies::told(lua, told)?;
+            call_listeners(lua, "bodies", told)
+        }
+        E::FrameComing(frame) => {
+            let event = lua.create_table()?;
+            event.set("monitor", frame.monitor)?;
+            event.set("number", frame.number)?;
+            event.set("at", frame.at)?;
+            event.set("interval", frame.interval_ms)?;
+            call_listeners(lua, "frame_coming", event)
+        }
         E::SaveStores => {
             // Read whole before what was sent is looked at: reading them
             // borrows the Lua state's app data too.

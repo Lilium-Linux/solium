@@ -791,6 +791,179 @@ interface commands {
         error: option<string>,
     }
 
+    /// What has a body: a window, or a group of windows and scenes that moves
+    /// as one.
+    variant body-of {
+        window(u64),
+        /// A group, by its name: its body carries every member about in the
+        /// group's own plane, and turns them about the body's middle; a pose
+        /// then puts that plane in space.
+        group(string),
+    }
+
+    /// A place on another body.
+    record body-place {
+        of: body-of,
+        /// Where on it, as shares of its width and height.
+        at: pivot,
+    }
+
+    /// What the far end of a body's spring is fastened to.
+    variant body-end {
+        /// A point of the desktop.
+        point(point),
+        /// The pointer, wherever it is.
+        pointer,
+        /// A place on another body of the same world.
+        body(body-place),
+    }
+
+    /// A spring from a place on a body: the further it is stretched the
+    /// harder it pulls, as a motion's spring does, and with the same
+    /// numbers a body of mass 1 moves as such a motion.
+    record body-spring {
+        /// Where on the body it is fastened, as shares of its width and
+        /// height: 0.5 and 0.5 is its middle, and a spring fastened
+        /// elsewhere turns a body that `turns`.
+        at: pivot,
+        to: body-end,
+        stiffness: f64,
+        damping: f64,
+        /// How long it is when it does not pull, in logical pixels: 0 draws
+        /// the two together.
+        length: f64,
+    }
+
+    /// What turns a body back to an angle, whatever it weighs and however
+    /// large it is.
+    record body-upright {
+        /// Degrees, clockwise.
+        angle: f64,
+        stiffness: f64,
+        damping: f64,
+    }
+
+    /// How a hand holds a body.
+    record body-grip {
+        stiffness: f64,
+        damping: f64,
+    }
+
+    /// A body: a weight given to a window, or to a group, that the
+    /// compositor moves by itself for every frame it draws. It falls, slides,
+    /// swings on its springs, pushes the others and comes to rest, however
+    /// slow the window manager is. Lengths are logical pixels and speeds
+    /// logical pixels a second.
+    ///
+    /// The window lives where its body is: its rectangle moves, the pointer
+    /// finds it there, and the desktop is told of it with the next batch. It
+    /// begins where the window is drawn, at the speed the window has. Given
+    /// again, the body is what this says from now on, and goes on from where
+    /// it is at the speed it has. A window a `place` or an `arrange` puts
+    /// somewhere leaves its body, and the motion it is placed with carries
+    /// the body's speed.
+    ///
+    /// A window dragged by the pointer or a finger is in the hand, and pushes
+    /// the others; let go, its body goes on at the speed of the hand.
+    /// Fullscreen, maximised or minimized, it is no part of its world until
+    /// it is back.
+    record body {
+        of: body-of,
+        /// The world it is in, by its name. A world nobody described has
+        /// neither gravity nor walls.
+        %world: string,
+        /// Its weight; none is 1.
+        mass: option<f64>,
+        /// Whether nothing moves it but a hand: the others meet it as they
+        /// do a wall.
+        fixed: bool,
+        /// How hard its edges are to slide along, from 0; none is 0.4.
+        friction: option<f64>,
+        /// How much of the speed of a collision is given back, from 0 to 1.
+        restitution: f64,
+        /// How much of its speed it loses, a second: 3 leaves a twentieth of
+        /// it after one.
+        drag: f64,
+        /// The same of its turning.
+        spin-drag: f64,
+        /// How much it slows whatever its speed, in logical pixels a second
+        /// each second, as a thing slid along a table does. Its turning too,
+        /// unless it has an `upright` to stand it up.
+        brake: f64,
+        /// Whether it turns; otherwise it stays as upright as it is.
+        turns: bool,
+        /// Whether the other bodies and the world's blocks go through it.
+        /// The walls do not.
+        ghost: bool,
+        upright: option<body-upright>,
+        springs: list<body-spring>,
+        /// The fastest it moves, in logical pixels a second, and turns, in
+        /// degrees a second.
+        max-speed: option<f64>,
+        max-spin: option<f64>,
+        /// How far it may turn from upright, in degrees.
+        max-angle: option<f64>,
+        /// Where it is to be: the `bodies` event tells when its middle
+        /// leaves this, and when it comes back.
+        area: option<rect>,
+        /// The spring a drag moves it by; none has it exactly under the
+        /// pointer.
+        grip: option<body-grip>,
+        /// For a group, which has no rectangle of its own: where it is
+        /// before its body moves it, and how large. Read as the body is made.
+        rect: option<rect>,
+    }
+
+    /// Which sides of a world's walls are not there.
+    record open-sides {
+        top: bool,
+        right: bool,
+        bottom: bool,
+        left: bool,
+    }
+
+    /// What bodies are in, the same for all of them: bodies of two worlds do
+    /// not meet. Described again, it is what this says from now on.
+    record %world {
+        name: string,
+        /// What they fall by, in logical pixels a second each second: 0 and
+        /// 2000 falls to the foot of a monitor in about a second.
+        gravity: point,
+        /// The rectangle they are kept in.
+        walls: option<rect>,
+        open: open-sides,
+        /// Rectangles that never move, such as a dock's.
+        blocks: list<rect>,
+        /// The slowest collision the `bodies` event tells; none is 60.
+        hits-from: option<f64>,
+        /// How long a body is still before it is at rest, in milliseconds;
+        /// none is 250. Once all of them are, the world costs nothing until
+        /// something moves one.
+        rest-ms: option<f64>,
+    }
+
+    /// A body to take away, and how what it was the body of comes to a stop.
+    record body-gone {
+        of: body-of,
+        motion: motion,
+    }
+
+    /// Speed to add to a body: logical pixels a second, and degrees a second.
+    record push {
+        of: body-of,
+        x: f64,
+        y: f64,
+        spin: f64,
+    }
+
+    /// A monitor's frames, to be told of or not.
+    record frame-clock {
+        /// The monitor, by its name; none for the one the pointer is on, and
+        /// with `on` false for every one of them.
+        monitor: option<string>,
+        on: bool,
+    }
+
     /// One thing asked of the compositor.
     variant command {
         /// A settings section, as a document: `idle`, `input`, `effects`,
@@ -991,5 +1164,22 @@ interface commands {
         /// rest, or the style of the rest again. Only that window's frame is
         /// built again. Kept until the window closes, a reload included.
         window-decoration(window-decoration),
+        /// What the bodies of a world are in: gravity, walls, blocks.
+        %world(%world),
+        /// Forget a world, by its name: its bodies go on in none, where
+        /// nothing falls and there are no walls.
+        world-gone(string),
+        /// Give a window or a group a body, or say anew what its body is.
+        body(body),
+        /// Take a body away. What it was the body of slows to a stop, upright,
+        /// where its speed takes it in the motion's time.
+        body-gone(body-gone),
+        /// Add to a body's speed.
+        push(push),
+        /// Be told of a monitor's frames, each before it is drawn, with
+        /// `frame-coming`: as long as this is on, and not once it is off. One
+        /// that only needs a window moved has no use for it: a motion or a
+        /// body is the compositor's to draw.
+        frame-clock(frame-clock),
     }
 }

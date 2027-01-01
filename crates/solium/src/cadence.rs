@@ -28,6 +28,11 @@ pub(crate) struct Cadence {
 }
 
 impl Cadence {
+    /// Its first vblank after `now`.
+    pub(crate) fn next(&self, now: Duration, interval: Duration) -> Duration {
+        next_vblank(self.flipped, now, interval)
+    }
+
     /// Its frame flipped at `at`: the phase of every vblank after it, and no
     /// rest, since the flip asks for the next pass itself.
     pub(crate) fn flipped(&mut self, at: Duration) {

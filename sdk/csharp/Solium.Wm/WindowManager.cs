@@ -180,6 +180,13 @@ public abstract class WindowManager
         }
     }
 
+    /// <summary>
+    /// Where a body is this moment, and how it moves; null when that window
+    /// or group has none. A window's rectangle in <see cref="Desktop"/> is
+    /// where it was at the last batch, which is mostly enough.
+    /// </summary>
+    protected BodyState? StateOf(BodyOf of) => Ask(new Query { Body = of }).Body?.Value;
+
     private Connection Connected() =>
         _solium ?? throw new InvalidOperationException("the window manager is not running yet");
 }

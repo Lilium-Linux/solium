@@ -1805,9 +1805,17 @@ pub(crate) fn prepare(
 /// Returns that instant, which the pass is drawn at ([`plan_warps`]): the
 /// windows and the scenes' animations at one moment, and a scene that reads
 /// `Solium.groups` in step with the windows the groups carry.
+///
+/// With something in a body ([`crate::bodies`]) the instant is the one its
+/// place was worked out at, read before the models: they say where the
+/// windows are, and a window and the scene that follows it are of one moment.
 pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
+    let moved = (!state.bodies.idle()).then(|| state.clock.now());
+    if let Some(at) = moved {
+        state.tick_bodies(at);
+    }
     state.publish_models();
-    let now = state.clock.now();
+    let now = moved.unwrap_or_else(|| state.clock.now());
     if state.lock_scenes.exit_frame(now) {
         tracing::debug!("the lock's exit is drawn from this frame");
     }

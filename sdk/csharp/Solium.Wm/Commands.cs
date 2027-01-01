@@ -165,6 +165,51 @@ public static class Commands
         ClearGroup = new ClearGroup { Name = name, Motion = motion },
     };
 
+    /// <summary>
+    /// What bodies are in: <paramref name="gravity"/> down the screen, in
+    /// logical pixels a second each second, and the <paramref name="walls"/>
+    /// that keep them. Said again, it is changed for the bodies in it.
+    /// </summary>
+    public static Command World(string name, double gravity = 0, Rect? walls = null, IEnumerable<Rect>? blocks = null)
+    {
+        var world = new World { Name = name, Gravity = new Point { Y = gravity }, Open = new OpenSides(), Walls = walls };
+        if (blocks is not null)
+        {
+            world.Blocks.AddRange(blocks);
+        }
+        return new Command { World = world };
+    }
+
+    /// <summary>
+    /// Give a window or a group a body the compositor moves, or say anew
+    /// what its body is: it goes on from where it is, at the speed it has.
+    /// <see cref="Bodies"/> has what it is made of.
+    /// </summary>
+    public static Command Body(Body body) => new() { Body = body };
+
+    /// <summary>Take a body away: it slows to a stop where its speed takes it.</summary>
+    public static Command BodyGone(BodyOf of, Motion motion) =>
+        new() { BodyGone = new BodyGone { Of = of, Motion = motion } };
+
+    /// <summary>Add to a body's speed: logical pixels a second, and degrees a second.</summary>
+    public static Command Push(BodyOf of, double x, double y, double spin = 0) =>
+        new() { Push = new Push { Of = of, X = x, Y = y, Spin = spin } };
+
+    /// <summary>
+    /// Be told of each frame of a monitor before it is drawn, as
+    /// <c>FrameComing</c>, until this is said with <paramref name="on"/>
+    /// false. With no monitor, the one the pointer is on.
+    /// </summary>
+    public static Command FrameClock(bool on, string? monitor = null)
+    {
+        var clock = new FrameClock { On = on };
+        if (monitor is not null)
+        {
+            clock.Monitor = monitor;
+        }
+        return new Command { FrameClock = clock };
+    }
+
     private static readonly float[] Identity =
     {
         1, 0, 0, 0,
@@ -176,6 +221,37 @@ public static class Commands
     /// <summary>A motion of so many milliseconds, by an easing: <see cref="Ease"/> has them.</summary>
     public static Motion Motion(double milliseconds, Easing? easing = null) =>
         new() { DurationMs = milliseconds, Easing = easing ?? Ease.Linear };
+}
+
+/// <summary>What a body is made of.</summary>
+public static class Bodies
+{
+    /// <summary>The body of a window.</summary>
+    public static BodyOf Window(ulong id) => new() { Window = id };
+
+    /// <summary>The body of a group.</summary>
+    public static BodyOf Group(string name) => new() { Group = name };
+
+    /// <summary>A spring from a body's middle to a point of the desktop.</summary>
+    public static BodySpring ToPoint(double x, double y, double stiffness, double damping) =>
+        Spring(new BodyEnd { Point = new Point { X = x, Y = y } }, stiffness, damping);
+
+    /// <summary>A spring from a body's middle to the pointer.</summary>
+    public static BodySpring ToPointer(double stiffness, double damping) =>
+        Spring(new BodyEnd { Pointer = new Unit() }, stiffness, damping);
+
+    /// <summary>A spring of a length from a body's middle to another's.</summary>
+    public static BodySpring ToBody(BodyOf other, double length, double stiffness, double damping)
+    {
+        var spring = Spring(new BodyEnd { Body = new BodyPlace { Of = other, At = Middle } }, stiffness, damping);
+        spring.Length = length;
+        return spring;
+    }
+
+    private static Pivot Middle => new() { X = 0.5f, Y = 0.5f };
+
+    private static BodySpring Spring(BodyEnd to, double stiffness, double damping) =>
+        new() { At = Middle, To = to, Stiffness = stiffness, Damping = damping };
 }
 
 /// <summary>The easings that carry no numbers of their own.</summary>

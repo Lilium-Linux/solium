@@ -9,7 +9,7 @@ public static class Protocol
     /// `solium_wm.proto` was generated for. A compositor of the same major
     /// version (before 1.0, the same minor one) speaks to this package.
     /// </summary>
-    public const string Version = "0.2.0";
+    public const string Version = "0.2.1";
 
     /// <summary>Whether a compositor that says `theirs` speaks to this package.</summary>
     public static bool Speaks(string theirs)

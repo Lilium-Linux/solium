@@ -641,6 +641,8 @@
 ---| "pointer_over" # The pointer is over another window, or over none: `(id)`, or `(nil)`.
 ---| "pointer" # The pointer moved: `(x, y)`. Once a frame at most, and never while the session is locked.
 ---| "drag_and_drop" # Something an application drags was picked up, came over something else or was answered there, was dropped, or was called off: `(event)`, a `sol.DragEvent`. Never what is dragged. What happens while the session is locked is told once it is unlocked.
+---| "bodies" # What the bodies of `sol.body` did since this was last told, in the order it happened: `(list)`, of `sol.BodyTold`. Told once a frame at most.
+---| "frame_coming" # A frame of a monitor `sol.frame_clock` asked for is next to be drawn: `(frame)`, a `sol.FrameTold`. What the listener places and presents, with a motion of no length, is in that frame, all of it, when it answers before the frame is drawn; and in the next one when it does not.
 ---| "click" # A pointer or finger press while a script holds input: `(x, y)`.
 ---| "touch" # A raw finger event: `(event)`, a `sol.TouchEvent`. Down precedes delivery so Lua can claim it with `sol.touch`; without a claim it observes normal delivery. Never delivered while locked, nor replayed on unlock.
 ---| "surface" # A hosted scene sent an action: `(surface, action, data)`, `data` a table, a value or `nil`. Every action is heard, in the order sent, in a dispatch after the one that sent it; a scene that sets an `action` string property is heard the same way, with `data` `nil`.
@@ -1904,6 +1906,132 @@ function sol.solve(area, boxes, limits) end
 ---@param by number
 ---@return nil
 function sol.grow(id, axis, by) end
+
+---A spring of a body, from a place on it to something else. The further it is
+---stretched the harder it pulls; with the numbers of a motion's spring, a body
+---of mass 1 moves as that motion does.
+---@class sol.BodySpring
+---@field at? { x: number, y: number } Where on the body it is fastened, in shares of its size: its middle, 0.5 and 0.5, when not said. Fastened elsewhere it also turns a body that `turns`.
+---@field to { x: number, y: number }|"pointer"|{ body: integer|string, at?: { x: number, y: number } } A point of the desktop, the pointer, or a place on another body of the same world.
+---@field stiffness? number 170 when not said.
+---@field damping? number 26 when not said, which brings a body of mass 1 there without passing it.
+---@field length? number How long it is when it does not pull, in logical pixels; 0 draws the two together.
+
+---What a body is made of. Lengths are logical pixels, angles degrees,
+---clockwise, and speeds either of them a second.
+---@class sol.Body
+---@field world? string The world it is in (`sol.world`); one nobody described has neither gravity nor walls.
+---@field mass? number Its weight; 1 when not said.
+---@field fixed? boolean Nothing moves it but a hand, and the others meet it as they do a wall.
+---@field friction? number How hard its edges are to slide along; 0.4 when not said.
+---@field restitution? number How much of a collision's speed is given back, 0 to 1. 0 when not said: nothing bounces.
+---@field drag? number How much of its speed it loses a second: 3 leaves a twentieth of it after one.
+---@field spin_drag? number The same of its turning.
+---@field brake? number How much it slows whatever its speed, in pixels a second each second, as a thing slid along a table does. Its turning too, unless it has an `upright` to stand it up.
+---@field turns? boolean Whether it turns; otherwise it stays as upright as it is.
+---@field ghost? boolean Whether the other bodies and the world's `blocks` go through it. The walls do not.
+---@field upright? { angle?: number, stiffness?: number, damping?: number } What turns it back to an angle, 0 when not said.
+---@field springs? sol.BodySpring[]
+---@field max_speed? number
+---@field max_spin? number
+---@field max_angle? number How far from upright it may turn.
+---@field area? sol.Rect Where it is to be: the `"bodies"` event tells when its middle leaves this, and when it comes back.
+---@field grip? { stiffness?: number, damping?: number } The spring a drag moves it by; without one it is exactly under the pointer.
+---@field rect? sol.Rect For a group, which has no rectangle of its own: where it is before its body moves it. Read as the body is made.
+
+---What the bodies of a world are in.
+---@class sol.World
+---@field gravity? { x?: number, y?: number } What they fall by, in logical pixels a second each second.
+---@field walls? sol.Rect The rectangle they are kept in.
+---@field open? { top?: boolean, right?: boolean, bottom?: boolean, left?: boolean } The sides of it that are not there.
+---@field blocks? sol.Rect[] Rectangles that never move, such as a dock's.
+---@field hits_from? number The slowest collision the `"bodies"` event tells; 60 when not said.
+---@field rest_ms? number How long a body is still before it is at rest; 250 when not said.
+
+---What a body did.
+---@class sol.BodyTold
+---@field of integer|string The window, or the group.
+---@field did "hit"|"rest"|"left"|"back" Met something, told once for as long as the two stay together; came to rest; its middle left its `area`, or came back into it.
+---@field body? integer|string The body it hit.
+---@field wall? "top"|"right"|"bottom"|"left" Or the wall.
+---@field block? integer Or the block, by its place in `blocks`.
+---@field speed? number How fast the two came together.
+---@field x? number Where they met; of a rest, where the window lives now.
+---@field y? number
+---@field w? number
+---@field h? number
+
+---Where a body is this moment, and how it moves.
+---@class sol.BodyState
+---@field x number Its middle.
+---@field y number
+---@field angle number
+---@field speed_x number
+---@field speed_y number
+---@field spin number
+---@field resting boolean
+---@field held boolean Whether a hand has it.
+
+---A frame a monitor is next to draw.
+---@class sol.FrameTold
+---@field monitor string
+---@field number integer Counted from the first one told; one left out was drawn before this configuration had answered the one before it.
+---@field at number When it will be on screen, in milliseconds on the compositor's clock.
+---@field interval number How long the monitor shows a frame, in milliseconds.
+
+---Give a window, by its id, or a group, by its name, a body: a weight the
+---compositor moves for every frame it draws, with nothing asked of this
+---configuration while it does. It begins where the window is drawn, at the
+---speed the window has. Called again, the body is what this says from now on
+---and goes on from where it is, at the speed it has.
+---
+---The window lives where its body is. One dragged is in the hand, pushes the
+---others, and goes on at the speed of the hand when it is let go. `sol.place`
+---and `sol.arrange` take a window out of its body, and the motion it is placed
+---with carries the speed it had.
+---@param of integer|string
+---@param options? sol.Body
+---@return nil
+function sol.body(of, options) end
+
+---Take a body away. What it was the body of slows to a stop, upright, where
+---its speed takes it in the time of the motion `sol.animate` set.
+---@param of integer|string
+---@return nil
+function sol.body_gone(of) end
+
+---Where a body is this moment and how it moves; `nil` without one.
+---@param of integer|string
+---@return sol.BodyState|nil
+function sol.body_state(of) end
+
+---Add to a body's speed.
+---@param of integer|string
+---@param by { x?: number, y?: number, spin?: number }
+---@return nil
+function sol.push(of, by) end
+
+---Describe a world, or describe it again: what the bodies in it fall by and
+---are kept in. Bodies of two worlds do not meet.
+---@param name string
+---@param options? sol.World
+---@return nil
+function sol.world(name, options) end
+
+---Forget a world. Its bodies go on, in one with no gravity and no walls.
+---@param name string
+---@return nil
+function sol.world_gone(name) end
+
+---Be told of a monitor's frames with `"frame_coming"`, each before it is
+---drawn, or no longer. For a motion worked out frame by frame, which nothing
+---else here can express: a frame is drawn for as long as this is on, whether
+---or not anything moved, so turn it off when the motion is over. Without a
+---monitor it is the one the pointer is on, and with `false` every one.
+---@param on boolean
+---@param monitor? string
+---@return nil
+function sol.frame_clock(on, monitor) end
 
 ---Let a window go from its tile, when a layout stops arranging it.
 ---`modes.use` sends this for every window when the layout in charge changes.

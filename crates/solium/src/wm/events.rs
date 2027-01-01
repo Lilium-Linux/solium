@@ -650,6 +650,49 @@ impl Scripts {
         self.notice(snapshot, event)
     }
 
+    /// What the bodies did, each with where it is now.
+    pub(crate) fn bodies(
+        &mut self,
+        told: Vec<(crate::bodies::Of, crate::bodies::Did, crate::script::Rect)>,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        use crate::bodies::{Did, Met};
+        let told = told
+            .into_iter()
+            .map(|(of, did, place)| wire::BodyTold {
+                of: named(&of),
+                did: match did {
+                    Did::Hit { with, speed, at } => wire::BodyDid::Hit(wire::BodyHit {
+                        with: match with {
+                            Met::Body(other) => wire::BodyMet::Body(named(&other)),
+                            Met::Wall(side) => wire::BodyMet::Wall(side.to_owned()),
+                            Met::Block(index) => {
+                                wire::BodyMet::Block(u32::try_from(index).unwrap_or(u32::MAX))
+                            }
+                        },
+                        speed,
+                        x: at.x,
+                        y: at.y,
+                    }),
+                    Did::Rest => wire::BodyDid::Rest(wire::Rect {
+                        x: place.x,
+                        y: place.y,
+                        w: place.w,
+                        h: place.h,
+                    }),
+                    Did::Left => wire::BodyDid::Left,
+                    Did::Back => wire::BodyDid::Back,
+                },
+            })
+            .collect();
+        self.notice(snapshot, wire::Event::Bodies(told))
+    }
+
+    /// A monitor's next frame (`crate::frame_clock`).
+    pub(crate) fn frame_coming(&mut self, told: wire::FrameTold, snapshot: Snapshot) -> Outcome {
+        self.notice(snapshot, wire::Event::FrameComing(told))
+    }
+
     /// A notice; or at the lock screen, an event whose answer is held to
     /// what a binding may do there, since it is a key's or a button's.
     fn told(&mut self, snapshot: Snapshot, event: wire::Event) -> Outcome {
@@ -801,6 +844,14 @@ impl Answers {
     }
 }
 
+/// A body's name on the wire.
+fn named(of: &crate::bodies::Of) -> wire::BodyOf {
+    match of {
+        crate::bodies::Of::Window(id) => wire::BodyOf::Window(*id),
+        crate::bodies::Of::Group(name) => wire::BodyOf::Group(name.clone()),
+    }
+}
+
 impl Ask for Answers {
     fn ask(&self, query: wire::Query) -> Option<wire::Reply> {
         match query {
@@ -847,6 +898,25 @@ impl Ask for Answers {
                     })
                     .collect(),
             )),
+            wire::Query::Body(of) => {
+                let of = crate::wm::convert::body_of(of);
+                let seen = self
+                    .snapshot
+                    .as_ref()?
+                    .bodies
+                    .iter()
+                    .find(|seen| seen.of == of);
+                Some(wire::Reply::Body(seen.map(|seen| wire::BodyState {
+                    x: seen.state.at.x,
+                    y: seen.state.at.y,
+                    angle: seen.state.angle.to_degrees(),
+                    speed_x: seen.state.speed.x,
+                    speed_y: seen.state.speed.y,
+                    spin: seen.state.spin.to_degrees(),
+                    resting: seen.state.resting,
+                    held: seen.held,
+                })))
+            }
             wire::Query::Store(wire::StoreRead { name, max }) => {
                 Some(wire::Reply::Store(self.stores.read(&name, max)))
             }

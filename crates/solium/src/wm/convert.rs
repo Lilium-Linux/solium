@@ -276,6 +276,19 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             tile: place.tile,
             moved: place.moved,
         },
+        W::World(world) => Command::World(world.name.clone(), space(world)?),
+        W::WorldGone(name) => Command::WorldGone(name),
+        W::Body(body) => Command::Body(Box::new(a_body(body)?)),
+        W::BodyGone(wire::BodyGone { of, motion }) => Command::BodyGone {
+            of: body_of(of),
+            animation: animation(&motion)?,
+        },
+        W::Push(wire::Push { of, x, y, spin }) => Command::Push {
+            of: body_of(of),
+            speed: vector("a push", x, y)?,
+            spin: place("a push", spin)?.to_radians(),
+        },
+        W::FrameClock(wire::FrameClock { monitor, on }) => Command::FrameClock { monitor, on },
         W::Arrange(arrange) => {
             let tree = if arrange.boxes.is_empty() {
                 None
@@ -827,6 +840,155 @@ fn pose(pose: wire::Pose) -> Result<crate::group::Pose, String> {
     })
 }
 
+pub(crate) fn body_of(of: wire::BodyOf) -> crate::bodies::Of {
+    match of {
+        wire::BodyOf::Window(id) => crate::bodies::Of::Window(id),
+        wire::BodyOf::Group(name) => crate::bodies::Of::Group(name),
+    }
+}
+
+fn vector(what: &str, x: f64, y: f64) -> Result<solium_bodies::Vector, String> {
+    Ok(solium_bodies::Vector::new(place(what, x)?, place(what, y)?))
+}
+
+fn area(of: wire::Rect) -> Result<solium_bodies::Area, String> {
+    let crate::script::Rect { x, y, w, h } = rect(of)?;
+    Ok(solium_bodies::Area {
+        left: x,
+        top: y,
+        right: x + w.max(0.0),
+        bottom: y + h.max(0.0),
+    })
+}
+
+/// What a world is, for the solver.
+fn space(world: wire::World) -> Result<solium_bodies::Space, String> {
+    let usual = solium_bodies::Space::default();
+    let open = world.open;
+    Ok(solium_bodies::Space {
+        gravity: vector("gravity", world.gravity.x, world.gravity.y)?,
+        walls: world.walls.map(area).transpose()?,
+        sides: [!open.top, !open.right, !open.bottom, !open.left],
+        blocks: world
+            .blocks
+            .into_iter()
+            .map(area)
+            .collect::<Result<_, _>>()?,
+        tell_hits_from: match world.hits_from {
+            Some(speed) => amount("hits-from", speed)?,
+            None => usual.tell_hits_from,
+        },
+        sleep_after: world.rest_ms.map_or(Ok(usual.sleep_after), duration)?,
+    })
+}
+
+/// The stiffest spring and the heaviest damping a body is given: past these
+/// a spring is a rod, and one that is no such number is a mistake.
+const STIFFEST: f64 = 1e5;
+
+/// A number of a body's that is nothing or more, and no larger than makes
+/// sense.
+fn amount(what: &str, value: f64) -> Result<f64, String> {
+    if (0.0..=FARTHEST).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("a body whose {what} is {value}"))
+    }
+}
+
+fn spring(stiffness: f64, damping: f64) -> Result<(f64, f64), String> {
+    Ok((
+        amount("stiffness", stiffness)?.min(STIFFEST),
+        amount("damping", damping)?.min(STIFFEST),
+    ))
+}
+
+/// A body, for the solver, or why it cannot be one.
+/// `tests::a_body_that_cannot_be_is_refused`.
+fn a_body(body: wire::Body) -> Result<crate::bodies::Declared, String> {
+    use crate::bodies::{Declared, End, Spring};
+    let usual = solium_bodies::Stuff::default();
+    let mass = body.mass.unwrap_or(1.0);
+    if !(1e-3..=1e6).contains(&mass) {
+        return Err(format!("a body whose mass is {mass}"));
+    }
+    let share = |at: wire::Pivot| {
+        Ok::<_, String>(solium_bodies::Vector::new(
+            f64::from(number("a place on a body", at.x)?),
+            f64::from(number("a place on a body", at.y)?),
+        ))
+    };
+    Ok(Declared {
+        of: body_of(body.of),
+        world: body.world,
+        springs: body
+            .springs
+            .into_iter()
+            .map(|each| {
+                let (stiffness, damping) = spring(each.stiffness, each.damping)?;
+                Ok::<_, String>(Spring {
+                    at: share(each.at)?,
+                    to: match each.to {
+                        wire::BodyEnd::Point(wire::Point { x, y }) => {
+                            End::Point(vector("a spring", x, y)?)
+                        }
+                        wire::BodyEnd::Pointer => End::Pointer,
+                        wire::BodyEnd::Body(wire::BodyPlace { of, at }) => {
+                            End::Body(body_of(of), share(at)?)
+                        }
+                    },
+                    stiffness,
+                    damping,
+                    length: amount("spring's length", each.length)?,
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        rect: body.rect.map(rect).transpose()?,
+        stuff: solium_bodies::Stuff {
+            mass,
+            fixed: body.fixed,
+            friction: amount("friction", body.friction.unwrap_or(usual.friction))?,
+            restitution: amount("restitution", body.restitution)?.min(1.0),
+            drag: amount("drag", body.drag)?,
+            spin_drag: amount("spin-drag", body.spin_drag)?,
+            brake: amount("brake", body.brake)?,
+            turns: body.turns,
+            collides: !body.ghost,
+            upright: body
+                .upright
+                .map(|upright| {
+                    let (stiffness, damping) = spring(upright.stiffness, upright.damping)?;
+                    Ok::<_, String>(solium_bodies::Upright {
+                        angle: number("an angle", upright.angle)?.to_radians(),
+                        stiffness,
+                        damping,
+                    })
+                })
+                .transpose()?,
+            tethers: Vec::new(),
+            max_speed: body
+                .max_speed
+                .map_or(Ok(usual.max_speed), |most| amount("max-speed", most))?
+                .min(usual.max_speed),
+            max_spin: body
+                .max_spin
+                .map_or(Ok(usual.max_spin), |most| {
+                    amount("max-spin", most).map(f64::to_radians)
+                })?
+                .min(usual.max_spin),
+            max_angle: body
+                .max_angle
+                .map(|most| amount("max-angle", most).map(f64::to_radians))
+                .transpose()?,
+            area: body.area.map(area).transpose()?,
+            grip: body
+                .grip
+                .map(|grip| spring(grip.stiffness, grip.damping))
+                .transpose()?,
+        },
+    })
+}
+
 fn matrix(matrix: wire::Matrix) -> Result<crate::mat4::Mat4, String> {
     let values: [f32; 16] = matrix
         .try_into()
@@ -1162,6 +1324,49 @@ mod tests {
                 easing: wire::Easing::Linear
             })
             .is_err()
+        );
+    }
+
+    /// A number that is none, a weight of nothing and a spring that is none
+    /// are refused whole, and what is left out is what the protocol says.
+    #[test]
+    fn a_body_that_cannot_be_is_refused() {
+        let plain = super::a_body(wire::Body::default()).expect("everything left out");
+        assert_eq!(plain.stuff, solium_bodies::Stuff::default());
+        for broken in [
+            wire::Body {
+                mass: Some(0.0),
+                ..wire::Body::default()
+            },
+            wire::Body {
+                drag: f64::NAN,
+                ..wire::Body::default()
+            },
+            wire::Body {
+                restitution: -1.0,
+                ..wire::Body::default()
+            },
+            wire::Body {
+                springs: vec![wire::BodySpring {
+                    stiffness: f64::INFINITY,
+                    ..wire::BodySpring::default()
+                }],
+                ..wire::Body::default()
+            },
+        ] {
+            let said = format!("{broken:?}");
+            assert!(super::a_body(broken).is_err(), "{said}");
+        }
+        let space = super::space(wire::World {
+            open: wire::OpenSides {
+                top: true,
+                ..wire::OpenSides::default()
+            },
+            ..wire::World::default()
+        });
+        assert_eq!(
+            space.map(|space| space.sides),
+            Ok([false, true, true, true])
         );
     }
 }
