@@ -22,7 +22,7 @@ The default configuration as it is installed: the bar, rounded violet frames ove
 [`crates/solium/default-config/user.lua`](../crates/solium/default-config/user.lua)
 
 ```lua
--- Minimise into the taskbar (super+m, Solium's own), the battery, and the
+-- Minimise into the taskbar (super+m, Solium's own), and the
 -- rest of the bar's Lua.
 require("taskbar")
 -- The bar, a surface of its own on every monitor so a blur can sit behind it.
