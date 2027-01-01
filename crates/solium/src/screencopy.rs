@@ -448,7 +448,7 @@ pub(crate) fn settle(
     let captures = std::mem::take(&mut state.pending_captures);
     let mut waiting = Vec::new();
     for capture in captures {
-        if !here(&capture.output) || waits(state, &capture) {
+        if for_another_pass(state, &capture, &here) || waits(state, &capture) {
             waiting.push(capture);
             continue;
         }
@@ -480,6 +480,19 @@ pub(crate) fn answer(capture: &Capture) {
         Answer::Wlr(frame) => ready(frame, capture),
         Answer::Ext { frame, .. } => crate::image_copy::ready(frame, capture),
     }
+}
+
+/// Whether `capture` is of a monitor this pass is not over, and that another
+/// will be. None is ever over a monitor that has gone, unplugged between the
+/// request and the copy: a capture of it is refused by whichever pass comes
+/// first, or its client would wait for good.
+/// `state::tests::real_client::lock_focus::power::a_capture_waits_for_its_own_monitors_pass_and_not_for_one_that_has_gone`.
+pub(crate) fn for_another_pass(
+    state: &Solium,
+    capture: &Capture,
+    here: &impl Fn(&Output) -> bool,
+) -> bool {
+    !here(&capture.output) && state.space.outputs().any(|each| each == &capture.output)
 }
 
 /// Whether `capture` is left queued this pass rather than filled or refused.

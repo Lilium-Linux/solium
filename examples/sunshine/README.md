@@ -50,6 +50,13 @@ sol.bind("super+shift+F12", function()
 end)
 ```
 
+Without a key, the same from another VT or over SSH, as the same user, with the
+session's own display (its log says which):
+
+```sh
+WAYLAND_DISPLAY=wayland-1 solium msg virtual-monitor.remove SUNSHINE
+```
+
 `idle` in `config.lua` turns this monitor off with the others when nobody has
 touched anything for that long, and a monitor that is off cannot be captured.
 Input from the stream counts as touching; a film does not, unless its player

@@ -202,6 +202,45 @@ fn a_capture_of_one_asks_no_display_for_a_frame() {
     assert!(state.redraw);
 }
 
+/// **With a display lit beside it and nothing capturing it, a pass over one
+/// makes no picture**: a window moving on that display would else have every
+/// effect run again at the virtual monitor's refresh, out of the display's
+/// own frames. With the display off, nobody else makes them.
+#[test]
+fn one_nobody_looks_at_has_no_picture_made() {
+    fx2_fixture!(fixture, "virtual-unseen");
+    let state = &mut fixture.state;
+    state.monitors_ready();
+    arrange(state, vec![tablet(1000)]);
+    let due = vec![named(state, "TABLET").expect("it is there")];
+    let real = named(state, "fx2-virtual-unseen").expect("the fixture's monitor");
+    assert!(!state.virtual_pictures(&due));
+    state.set_power(&real, false);
+    assert!(state.virtual_pictures(&due));
+}
+
+/// **What lands in a pass over a virtual monitor is drawn where it landed on
+/// the display too.** That pass ends the movement for the whole session, and
+/// the display's last frame was of it still on its way.
+#[test]
+fn what_lands_in_its_pass_is_drawn_landed_on_the_display() {
+    fx2_fixture!(fixture, "virtual-landed");
+    let state = &mut fixture.state;
+    state.monitors_ready();
+    arrange(state, vec![tablet(1000)]);
+    state.animating = true;
+    state.redraw = false;
+    let now = state.clock.now();
+    assert!(!state.settle_virtual(now, false), "nothing moves");
+    assert!(state.redraw, "the display keeps the frame before it landed");
+    state.redraw = false;
+    assert!(!state.settle_virtual(now, false));
+    assert!(
+        !state.redraw,
+        "a pass in which nothing landed asked for one"
+    );
+}
+
 /// One turned off is passed over, and owes a pass when it is on again.
 #[test]
 fn one_turned_off_owes_nothing() {
@@ -244,6 +283,8 @@ fn the_shipped_commands_add_one_and_take_it_away() {
         (vec!["TABLET", "99999x100"], "is not a mode"),
         (vec!["TABLET", "1000x700", "size=2"], "no such setting"),
         (vec!["TABLET", "1000x700", "scale=big"], "not a value"),
+        (vec!["TABLET", "1000x700", "x=1.5"], "not a value"),
+        (vec!["TABLET", "1000x700", "x=99999999999"], "not a value"),
         (vec!["DP-7", "1000x700"], "already"),
         (vec!["fx2-virtual-msg", "1000x700"], "already"),
     ] {

@@ -4,8 +4,9 @@
 //! its scale and its workspaces, at whatever size and refresh the arrangement
 //! says. Only what is behind it differs: no display shows it, so **its picture
 //! is drawn when something captures it, straight into what captures it**, and
-//! one nothing captures costs the GPU nothing. That is a screen share, a
-//! stream to a tablet (`examples/sunshine/`), or a screenshot.
+//! one nothing captures costs the GPU nothing beside a display that is lit
+//! ([`Solium::virtual_pictures`]). That is a screen share, a stream to a
+//! tablet (`examples/sunshine/`), or a screenshot.
 //!
 //! **Paced by its own clock.** There is no flip to wait for, so a pass over it
 //! comes on a grid of its own refresh, and only while it owes one: something
@@ -20,7 +21,7 @@
 //! ([`Solium::monitor_gone`]), so its windows come home; and it goes only once
 //! the monitors the same arrangement turned on are lit, so there is somewhere
 //! for them to come home to.
-//! `state::tests::virtual_monitors`.
+//! `state::tests::real_client::virtual_monitors`.
 
 use std::time::Duration;
 
@@ -206,7 +207,7 @@ impl Solium {
 
     /// Something waits for a picture of `output`. Of a monitor with no
     /// connector it is that one's own next pass, and no display's.
-    /// `state::tests::virtual_monitors::a_capture_of_one_asks_no_display_for_a_frame`.
+    /// `state::tests::real_client::virtual_monitors::a_capture_of_one_asks_no_display_for_a_frame`.
     pub(crate) fn owe_picture(&mut self, output: &Output) {
         match self
             .virtual_monitors
@@ -342,7 +343,7 @@ impl Solium {
 
     /// Which of them a pass is due over now. One turned off is told so here,
     /// as a backend tells a display's, and passed over until it is on again.
-    /// `state::tests::virtual_monitors::one_turned_off_is_dark_and_owes_nothing`.
+    /// `state::tests::real_client::virtual_monitors::one_turned_off_owes_nothing`.
     pub(crate) fn virtual_due(&mut self, now: Duration, animating: bool) -> Vec<Output> {
         let mut gone_dark = Vec::new();
         for each in &mut self.virtual_monitors.live {
@@ -360,6 +361,34 @@ impl Solium {
         }
         self.virtual_monitors
             .due(now, self.redraw || self.animating || animating)
+    }
+
+    /// Whether a pass over `due` has a picture to make: a capture of one of
+    /// them is to be answered in it. The rest of what a picture takes, every
+    /// window's frame, capture and effect, is made for a display in its own
+    /// passes, so made here as well, with nobody looking, it would be a second
+    /// time over and out of that display's frames. With no display lit nobody
+    /// else makes it, and it is made ready here, so the first capture finds
+    /// the windows framed and the effects compiled.
+    /// `state::tests::real_client::virtual_monitors::one_nobody_looks_at_has_no_picture_made`.
+    pub(crate) fn virtual_pictures(&self, due: &[Output]) -> bool {
+        self.pending_captures.iter().any(|capture| {
+            due.contains(&capture.output) && !crate::screencopy::waits(self, capture)
+        }) || !self.displays().any(|output| !self.power.is_off(output))
+    }
+
+    /// [`Solium::settle`] after a pass over virtual monitors, begun at `now`.
+    /// Whatever landed in it was last drawn on a display on its way there, and
+    /// with nothing moving any more nothing else would ask that display for
+    /// the frame it has landed in.
+    /// `state::tests::real_client::virtual_monitors::what_lands_in_its_pass_is_drawn_landed_on_the_display`.
+    pub(crate) fn settle_virtual(&mut self, now: Duration, animating: bool) -> bool {
+        let moved = self.animating || animating;
+        let moving = self.settle(now);
+        if moved && !moving && self.displays().next().is_some() {
+            self.redraw = true;
+        }
+        moving
     }
 }
 
@@ -407,6 +436,9 @@ pub(crate) fn pass(
         .iter()
         .map(|output| state.virtual_monitors.passed(output, now))
         .collect();
+    // The session's clock, read before the picture is built, as a display's
+    // pass reads it: what has landed by then is drawn landed.
+    let begun = state.clock.now();
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -415,20 +447,22 @@ pub(crate) fn pass(
     }
     let _ = state.display_handle.flush_clients();
 
-    let read = crate::explicit_sync::snapshot(state);
     let built_under = state.lock_frame();
-    let drawing = crate::drawing::Drawing::only(due.iter().map(Output::name).collect());
-    let prepared = crate::render::prepare(state, renderer, drawing);
-    crate::screencopy::settle(state, renderer, &prepared, |output| due.contains(output));
-    crate::explicit_sync::submitted(state, renderer, read);
+    if state.virtual_pictures(&due) {
+        let read = crate::explicit_sync::snapshot(state);
+        let drawing = crate::drawing::Drawing::only(due.iter().map(Output::name).collect());
+        let prepared = crate::render::prepare(state, renderer, drawing);
+        crate::screencopy::settle(state, renderer, &prepared, |output| due.contains(output));
+        crate::explicit_sync::submitted(state, renderer, read);
+    }
 
     for (output, pass) in due.iter().zip(passes) {
         // It shows nothing of the session that a capture is not refused, so
         // from here on it has shown the lock it was passed over under.
         state.frame_presented(output, built_under);
         let mut feedback = state.presentation_feedback(output);
-        // Without the vsync flag: this is when it was drawn, and nothing
-        // scans it out.
+        // Without the vsync flag: this is when the pass over it was, and
+        // nothing scans it out.
         feedback.presented::<_, smithay::utils::Monotonic>(
             now,
             smithay::wayland::presentation::Refresh::fixed(interval(output)),
@@ -437,8 +471,7 @@ pub(crate) fn pass(
         );
         state.send_frames_on(output, wall, interval(output));
     }
-    let now = state.clock.now();
-    Some(state.settle(now))
+    Some(state.settle_virtual(begun, animating))
 }
 
 #[cfg(test)]

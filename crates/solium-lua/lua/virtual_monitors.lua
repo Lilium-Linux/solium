@@ -31,11 +31,19 @@ local virtual = {}
 -- turned off, and still are after a reload, when nothing lists them.
 local kept = sol.keep("virtual_monitors", { rows = {}, off = {} })
 
+-- A position: a whole number the compositor can hold. It refuses the whole
+-- arrangement over any other, and a row kept here is arranged again with every
+-- reload, so the configuration's own monitors would be lost with it.
+local function position(text)
+    local at = math.tointeger(tonumber(text))
+    return at and math.abs(at) < 2 ^ 31 and at or nil
+end
+
 -- What a word of the command may set, and what its value is read as.
 local keys = {
     scale = tonumber,
-    x = tonumber,
-    y = tonumber,
+    x = position,
+    y = position,
     right_of = tostring,
     left_of = tostring,
     above = tostring,

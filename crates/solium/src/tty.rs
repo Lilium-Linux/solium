@@ -953,7 +953,13 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // takes, deliberately: it is the one that gets exercised, because
             // editing a configuration is something people do at a desk and
             // unplugging a monitor is something they do once.
-            if std::mem::take(&mut state.solium.rescan_outputs) {
+            //
+            // Not while another VT has the screen, where no monitor can be
+            // lit: it waits for the switch back. Asked for from there, as one
+            // does to get screens back that a virtual monitor was added
+            // `alone` over, it would light none of them and take the virtual
+            // one away as well.
+            if state.active && std::mem::take(&mut state.solium.rescan_outputs) {
                 state.resync_screens();
                 state.solium.displays_rescanned();
             }
@@ -1606,11 +1612,15 @@ impl State {
         self.solium.output_management.dark = switched_off(&device, &self.solium.arrangement);
         self.drm = Some(device);
 
+        // With no display connected, or none wanted, a virtual monitor is
+        // enough to start on. With one connected that will not light it is
+        // not: that is a session nobody can see, on the seat.
+        let dark = !found.is_empty() || self.solium.arrangement.virtuals().next().is_none();
         for (connector, crtc, mode) in found {
             self.add_screen(&connector, crtc, mode, &formats);
         }
 
-        if self.screens.is_empty() && self.solium.arrangement.virtuals().next().is_none() {
+        if self.screens.is_empty() && dark {
             return Err(anyhow!("no connected display could be driven"));
         }
         tracing::info!(monitors = self.screens.len(), "displays up");

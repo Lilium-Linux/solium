@@ -280,7 +280,7 @@ impl Solium {
 
         // Those with no display behind them last, so one the configuration
         // does not place goes to the right of the real ones, whichever came
-        // first (`tests::virtual_monitors::one_comes_up_beside_the_real_ones`).
+        // first (`tests::real_client::virtual_monitors::one_comes_up_beside_the_real_ones`).
         let mut outputs: Vec<Output> = self.space.outputs().cloned().collect();
         outputs.sort_by_key(|output| self.is_virtual(output));
         let monitors: Vec<_> = outputs

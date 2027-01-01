@@ -1578,3 +1578,53 @@ fn a_whole_monitor_is_offered_on_the_gpu_and_a_region_is_not() {
     );
     assert_eq!(session.app.client.captures_offered, 3, "and all in memory");
 }
+
+/// **A capture waits for a pass over its own monitor, and not for one over a
+/// monitor that has gone** (#246): a display's pass leaves a virtual monitor's
+/// to that one's own, and one unplugged after it was asked for has none to
+/// come, so any pass may refuse it. And a capture is what has a virtual
+/// monitor's pass make a picture while a display is lit beside it.
+#[test]
+fn a_capture_waits_for_its_own_monitors_pass_and_not_for_one_that_has_gone() {
+    let mut session = Session::new();
+    session.app.open(&mut session.display, &mut session.state);
+    let manager = session
+        .app
+        .client
+        .screencopy
+        .clone()
+        .expect("zwlr_screencopy_manager_v1 bound");
+    let output = session.app.client.output.clone().expect("wl_output bound");
+    let shm = session.app.client.shm.clone().expect("wl_shm bound");
+    let fd = anon_file(64 * 64 * 4);
+    let pool = shm.create_pool(fd.as_fd(), 64 * 64 * 4, &session.app.qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        64,
+        64,
+        64 * 4,
+        wl_shm::Format::Xrgb8888,
+        &session.app.qh,
+        (),
+    );
+    let asked = manager.capture_output(0, &output, &session.app.qh, ());
+    session.app.pump(&mut session.display, &mut session.state);
+    let state = &session.state;
+    let monitor = state.space.outputs().next().cloned().expect("a monitor");
+    let over = vec![monitor.clone()];
+    assert!(!state.virtual_pictures(&over), "nothing captures it");
+    asked.copy(&buffer);
+    session.app.pump(&mut session.display, &mut session.state);
+
+    let state = &mut session.state;
+    assert_eq!(state.pending_captures.len(), 1, "the premise");
+    assert!(state.virtual_pictures(&over));
+    assert!(!state.virtual_pictures(&[]), "it is of another monitor");
+    let left = |state: &Solium, here: bool| {
+        crate::screencopy::for_another_pass(state, &state.pending_captures[0], &|_: &Output| here)
+    };
+    assert!(left(state, false));
+    assert!(!left(state, true));
+    state.space.unmap_output(&monitor);
+    assert!(!left(state, false), "it waits for a pass that never comes");
+}
