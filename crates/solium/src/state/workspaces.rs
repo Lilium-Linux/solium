@@ -133,7 +133,7 @@ impl Solium {
     /// [`Self::carried_by_a_selection`] asks the same selections where they
     /// are *headed*, `Groups::bound_for_window`, with the same monitor; see it
     /// for why that is not this asked late.
-    pub(super) fn carried_at(
+    pub(crate) fn carried_at(
         &self,
         pane: &Pane,
         real: Rectangle<i32, Logical>,
@@ -205,6 +205,43 @@ impl Solium {
                 .groups
                 .on_surface(id, &output.name(), self.clock.now())
                 .bends()
+    }
+
+    /// Where a point on the screen is on a scripted surface's instance that
+    /// is drawn at `area` ([`Self::carried`]): itself, and for one a selection
+    /// poses in three dimensions, or tilts, the point of it drawn there, and
+    /// how near the viewer. `None` where the ray goes by it and where it is
+    /// not drawn, as from behind. Every pointer event a scene is given is put
+    /// through this, so its items are pressed where they are seen.
+    /// `tests::real_client::reflow_on_close::scene3d::a_posed_scene_is_pressed_where_it_is_seen`.
+    pub(crate) fn on_scene(
+        &self,
+        id: crate::scripted::SurfaceId,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> Option<crate::ray::Touch> {
+        let flat = crate::ray::Touch {
+            at: location,
+            near: 0.0,
+        };
+        if self.groups.is_empty() {
+            return Some(flat);
+        }
+        let shift = self.groups.on_surface(id, &output.name(), self.clock.now());
+        if !shift.bends() {
+            return Some(flat);
+        }
+        // Posed from where it lives: `area` has the selection's offset in it.
+        let (dx, dy) = shift.offset();
+        let frame = shift.apply(Frame::real(area).shifted(-dx, -dy));
+        if !frame.shows() {
+            return None;
+        }
+        match crate::ray::Plane::of(&frame) {
+            Some(plane) => plane.touched(location),
+            None => Some(flat),
+        }
     }
 
     /// How much of a scripted surface a selection is showing.

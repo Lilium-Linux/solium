@@ -17,7 +17,10 @@ dimensions over the same windows:
   wall. You walk it as in a game: `w` `a` `s` `d` to walk, left and
   right to turn, up and down to look up and down, `space` to jump. `return`
   steps up to the window most nearly ahead: you come to where it is drawn flat
-  and at its own size, and it takes the keyboard. `super+escape` steps back.
+  and at its own size, and it takes the keyboard. Or stay where you are and
+  click a window on its wall: it is used there, across the room, its clicks
+  where they are seen, and it has the keyboard. `super+escape` leaves the
+  window and has you walking again.
 
 `super+return` opens a terminal (`$TERMINAL`, or foot), `super+q` closes the
 focused window and `super+shift+e` ends the session.
@@ -75,10 +78,6 @@ and the windows hang in an empty room.
 
 ## What it does not do yet
 
-- Clicks go to where a window lives, not where a pose draws it: a window is
-  clicked as it is drawn only once it is at rest, flat, which the front face,
-  the front card and a window stepped up to are. While walking, the pointer is
-  held by the window manager.
 - Looking around is the keys, not the mouse: the protocol tells a window
   manager about presses, not the pointer's motion.
 - The room is drawn behind the windows, which is right while nothing stands

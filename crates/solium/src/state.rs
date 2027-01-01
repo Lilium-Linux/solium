@@ -1021,6 +1021,10 @@ pub(crate) struct Solium {
     /// measured at.
     /// `tests::real_client::a_gliding_windows_t2_place_is_measured_at_the_passs_instant`.
     pub(crate) presented: crate::render::Presented,
+    /// The surface under the pointer in a window drawn in three dimensions,
+    /// and the point of it the client was told last
+    /// ([`Self::follow_picture`]); none with no such window.
+    pub(crate) followed: Option<(WlSurface, Point<f64, Logical>)>,
 
     /// Acquire transactions and GPU-completion ownership for explicit buffers.
     pub(crate) explicit_sync: crate::explicit_sync::State,
@@ -1716,6 +1720,7 @@ impl Solium {
                 warm
             },
             presented: crate::render::Presented::default(),
+            followed: None,
             textures: None,
             focusing: false,
             closing: None,
@@ -2107,10 +2112,8 @@ impl Solium {
     /// accident" true now that the workspace is a selection rather than a
     /// transform per window.
     ///
-    /// Hit-testing follows the *rectangle* and not the matrix, which is
-    /// unchanged: a window drawn in perspective is still clicked where the
-    /// layout put it, and a mode that wants otherwise inverts its own transform
-    /// through `present::to_window_space`.
+    /// Hit-testing follows the rectangle and the matrix both: a window drawn
+    /// in perspective is pressed where it is seen ([`Self::touched`]).
     ///
     /// **The instant is the caller's, and which one is a rule rather than a
     /// habit.** The renderer and a press pass the present; the focus questions
@@ -2531,6 +2534,7 @@ impl Solium {
         for pane in self.panes.iter() {
             animating |= present::settle(pane, self.pane_outer(pane), now);
         }
+        self.follow_picture();
         // A version `on_reload = "keep"` pinned is held to the end of its
         // transform, and no longer: a whole Lua state, let go once nothing
         // the pane draws keeps it
@@ -2931,8 +2935,11 @@ impl Solium {
         }
         if let Some(held) = self.scene_press.clone() {
             if let Some(event) = event {
+                let at = self
+                    .on_scene(held.surface, &held.output, held.area, location)
+                    .map_or(location, |on| on.at);
                 if let Some(surface) = self.surfaces.get_mut(held.surface) {
-                    surface.deliver(&held.output, held.area, location, event);
+                    surface.deliver(&held.output, held.area, at, event);
                 }
                 if matches!(event.kind, PointerKind::Release(_)) && event.buttons == 0 {
                     self.scene_press = None;
@@ -2960,10 +2967,13 @@ impl Solium {
         let Some(event) = event else {
             return true;
         };
+        let at = self
+            .on_scene(id, &output, area, location)
+            .map_or(location, |on| on.at);
         let Some(surface) = self.surfaces.get_mut(id) else {
             return false;
         };
-        if !surface.deliver(&output, area, location, event) {
+        if !surface.deliver(&output, area, at, event) {
             // A defence only: the claim already leaves out a monitor the
             // surface has no instance on, where `Surface::hit` answers
             // nothing
@@ -3131,7 +3141,10 @@ impl Solium {
                 let area = surface.area_on(output, geometry, primary.as_ref())?;
                 Some((surface, self.carried(surface.id(), output, area)))
             })
-            .find(|(surface, area)| surface.hit(output, *area, location).claims(asking))
+            .find(|(surface, area)| {
+                self.on_scene(surface.id(), output, *area, location)
+                    .is_some_and(|on| surface.hit(output, *area, on.at).claims(asking))
+            })
             .map(|(surface, area)| (surface.id(), area))
     }
 

@@ -407,11 +407,8 @@ pub(crate) struct Frame {
     /// the list comes out exactly as it went in. A script lifting one card of
     /// a stack does not have to restack the whole session to do it.
     ///
-    /// Draw order only. `rect` is still the truth for input, so a window
-    /// raised above its neighbour is still clicked where the layout put it —
-    /// see the spec's *Hit-testing does not move*. The alternative is
-    /// inverting a projective transform per pointer event and then explaining
-    /// to a script why the window it placed is not where clicks land.
+    /// The hit tests walk the same order (`Solium::panes_front_first`), so a
+    /// window raised above its neighbour is the one a press takes.
     pub(crate) z: f32,
     /// What `matrix` turns about, as a fraction of `rect`: `(0.5, 0.5)` is the
     /// centre, `(0.0, 0.0)` the top-left corner.
@@ -1561,7 +1558,6 @@ pub(crate) fn target_of(pane: &Pane) -> Option<Frame> {
 /// is drawn as a plain element, which is what lets a fullscreen game or video
 /// be scanned out directly once its change has landed.
 /// `a_window_glides_into_fullscreen_and_out_again`.
-#[cfg(test)]
 pub(crate) fn transformed(pane: &Pane) -> bool {
     with_slot(pane, |slot| slot.is_some()).unwrap_or(true)
 }

@@ -74,6 +74,7 @@ mod pool;
 mod power;
 mod present;
 mod qml;
+mod ray;
 mod remains;
 mod render;
 mod resizing;

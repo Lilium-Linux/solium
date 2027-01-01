@@ -418,6 +418,8 @@ struct Client {
     /// `wl_pointer.button` names no surface, so which window was
     /// clicked is only this end's to say.
     pointer_on: Option<u32>,
+    /// Where on it the pointer last was, by its `enter`s and its motions.
+    pointer_at: Option<(f64, f64)>,
     /// The serial of the last `wl_pointer.enter`, which a cursor surface
     /// is set with.
     pointer_entered: Option<u32>,
@@ -670,9 +672,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Client {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.pointer_at = Some((surface_x, surface_y)),
             wl_pointer::Event::Enter {
-                serial, surface, ..
+                serial,
+                surface,
+                surface_x,
+                surface_y,
             } => {
+                state.pointer_at = Some((surface_x, surface_y));
                 state.pointer_on = Some(wayland_client::Proxy::id(&surface).protocol_id());
                 state.pointer_entered = Some(serial);
             }

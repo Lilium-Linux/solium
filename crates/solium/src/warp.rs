@@ -54,6 +54,20 @@ pub(crate) struct Corner {
     pub(crate) v: f32,
     /// `1/w` from the projection, for perspective-correct sampling.
     pub(crate) q: f32,
+    /// How near the viewer, higher nearer, in logical pixels after the
+    /// divide: linear across a triangle on the screen, as a depth buffer
+    /// wants it.
+    pub(crate) z: f32,
+}
+
+/// What a point on the screen is of a mesh: where on its texture, 0 to 1
+/// across it each way, how near the viewer, as [`Corner::z`], and whether it
+/// is seen from behind, its picture mirrored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Touched {
+    pub(crate) uv: (f64, f64),
+    pub(crate) near: f64,
+    pub(crate) back: bool,
 }
 
 /// What a warp draws its texture through in place of its plain program: a
@@ -132,6 +146,60 @@ impl Warp {
     }
 }
 
+/// The share of each of a triangle's corners in the point `at`, negative past
+/// an edge, and twice its signed area, negative for one seen from behind;
+/// `None` for one with no area.
+fn shares(&[a, b, c]: &[Corner; 3], at: (f64, f64)) -> Option<([f64; 3], f64)> {
+    let place = |corner: Corner| (f64::from(corner.x), f64::from(corner.y));
+    let (pa, pb, pc) = (place(a), place(b), place(c));
+    // Twice the area of the triangle a point makes with an edge.
+    let cross = |from: (f64, f64), to: (f64, f64), point: (f64, f64)| {
+        (to.0 - from.0) * (point.1 - from.1) - (to.1 - from.1) * (point.0 - from.0)
+    };
+    let whole = cross(pa, pb, pc);
+    (whole.abs() >= 1e-9).then(|| {
+        (
+            [
+                cross(pb, pc, at) / whole,
+                cross(pc, pa, at) / whole,
+                cross(pa, pb, at) / whole,
+            ],
+            whole,
+        )
+    })
+}
+
+/// A triangle's corners mixed by `shares`, the perspective undone.
+fn mixed(triangle: &[Corner; 3], shares: [f64; 3], whole: f64) -> Option<Touched> {
+    let (mut u, mut v, mut q, mut near) = (0.0, 0.0, 0.0, 0.0);
+    for (share, corner) in shares.iter().zip(triangle) {
+        let weight = share * f64::from(corner.q);
+        u += weight * f64::from(corner.u);
+        v += weight * f64::from(corner.v);
+        q += weight;
+        near += share * f64::from(corner.z);
+    }
+    (q > 0.0).then(|| Touched {
+        uv: (u / q, v / q),
+        near,
+        back: whole < 0.0,
+    })
+}
+
+/// How far `at` is from the edge between two corners.
+fn away_from(from: Corner, to: Corner, at: (f64, f64)) -> f64 {
+    let (fx, fy) = (f64::from(from.x), f64::from(from.y));
+    let (dx, dy) = (f64::from(to.x) - fx, f64::from(to.y) - fy);
+    let (px, py) = (at.0 - fx, at.1 - fy);
+    let long = dx * dx + dy * dy;
+    let along = if long > 0.0 {
+        ((px * dx + py * dy) / long).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (px - along * dx).hypot(py - along * dy)
+}
+
 /// A deformed window as triangles, in physical pixels.
 ///
 /// Built per frame: the whole point is that it moves. A flat window never
@@ -143,47 +211,47 @@ pub(crate) struct Mesh {
 }
 
 impl Mesh {
-    /// Where on its texture the point drawn at `at` is from, 0 to 1 across
-    /// it each way: of the last triangle that covers the point, which is the
-    /// one drawn over the others, with the perspective undone. `None` where
-    /// it draws nothing. What a press on a bent window is taken by.
+    /// What the point drawn at `at` is, with the perspective undone: of the
+    /// nearest triangle that covers it, and of several as near, the last,
+    /// which is the one drawn over the others. `None` where it draws nothing.
+    /// What a press on a bent window is taken by.
     /// `tests::a_point_on_a_bent_window_is_found_where_it_was_drawn`.
-    pub(crate) fn texture_at(&self, at: (f64, f64)) -> Option<(f64, f64)> {
-        self.vertices
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .rev()
-            .find_map(|&[a, b, c]| {
-                let place = |corner: Corner| (f64::from(corner.x), f64::from(corner.y));
-                let (pa, pb, pc) = (place(a), place(b), place(c));
-                // Twice the area of the triangle a point makes with an edge.
-                let cross = |from: (f64, f64), to: (f64, f64), point: (f64, f64)| {
-                    (to.0 - from.0) * (point.1 - from.1) - (to.1 - from.1) * (point.0 - from.0)
-                };
-                let whole = cross(pa, pb, pc);
-                if whole.abs() < 1e-9 {
-                    return None;
-                }
-                let shares = [
-                    cross(pb, pc, at) / whole,
-                    cross(pc, pa, at) / whole,
-                    cross(pa, pb, at) / whole,
-                ];
-                // A hair of tolerance, so a point on the edge two triangles
-                // share is in one of them.
-                if shares.iter().any(|share| *share < -1e-6) {
-                    return None;
-                }
-                let (mut u, mut v, mut q) = (0.0, 0.0, 0.0);
-                for (share, corner) in shares.iter().zip([a, b, c]) {
-                    let near = share * f64::from(corner.q);
-                    u += near * f64::from(corner.u);
-                    v += near * f64::from(corner.v);
-                    q += near;
-                }
-                (q > 0.0).then(|| (u / q, v / q))
-            })
+    pub(crate) fn touched(&self, at: (f64, f64)) -> Option<Touched> {
+        let mut found: Option<Touched> = None;
+        for triangle in self.vertices.as_chunks::<3>().0.iter().rev() {
+            // A hair of tolerance, so a point on the edge two triangles
+            // share is in one of them.
+            if let Some((shares, whole)) = shares(triangle, at)
+                && shares.iter().all(|share| *share >= -1e-6)
+                && let Some(touched) = mixed(triangle, shares, whole)
+                && found.is_none_or(|nearest| touched.near > nearest.near + 1e-3)
+            {
+                found = Some(touched);
+            }
+        }
+        found
+    }
+
+    /// [`Self::touched`], and past the mesh's edge the nearest triangle
+    /// carried on in its own plane, as far as `within` pixels off: a resize
+    /// border hanging outside a bent window, or a press dragged off one.
+    /// `tests::past_its_edge_a_mesh_goes_on_as_it_was_going`.
+    pub(crate) fn touched_within(&self, at: (f64, f64), within: f64) -> Option<Touched> {
+        if let Some(touched) = self.touched(at) {
+            return Some(touched);
+        }
+        let mut best: Option<(f64, &[Corner; 3])> = None;
+        for triangle in self.vertices.as_chunks::<3>().0 {
+            let away = (0..3)
+                .map(|from| away_from(triangle[from], triangle[(from + 1) % 3], at))
+                .fold(f64::MAX, f64::min);
+            if away <= within && best.is_none_or(|(least, _)| away < least) {
+                best = Some((away, triangle));
+            }
+        }
+        let (_, triangle) = best?;
+        let (shares, whole) = shares(triangle, at)?;
+        mixed(triangle, shares, whole)
     }
 
     /// Its bounding box, whole pixels around every vertex: what a warp's
@@ -257,7 +325,14 @@ impl Mesh {
             (rect.loc.x + rect.size.w) as f32,
             (rect.loc.y + rect.size.h) as f32,
         );
-        let at = |x: f32, y: f32, u: f32, v: f32| Corner { x, y, u, v, q: 1.0 };
+        let at = |x: f32, y: f32, u: f32, v: f32| Corner {
+            x,
+            y,
+            u,
+            v,
+            q: 1.0,
+            z: 0.0,
+        };
         Self {
             vertices: vec![
                 at(x0, y0, 0.0, 0.0),
@@ -529,12 +604,14 @@ pub(crate) fn mesh_grid(
             } else {
                 0.0
             };
+            let toward = matrix.depth(x, y, z);
             let [x, y, w] = matrix.homogeneous(x, y, z);
             let w = w - near;
             #[expect(clippy::cast_possible_truncation, reason = "unit square floats")]
             points.push(Unseen {
                 x,
                 y,
+                z: toward,
                 w,
                 u: along_u as f32,
                 v: along_v as f32,
@@ -581,7 +658,7 @@ pub(crate) fn mesh_grid(
 /// How near the viewer a point may come and still be drawn: `w`, the share
 /// of the distance from the viewer to the screen it is at. A fiftieth of the
 /// way, where anything with any size is already far past the screen's edge.
-const NEAR: f32 = 0.02;
+pub(crate) const NEAR: f32 = 0.02;
 
 /// A point of a mesh through its matrix, before the divide, with its texture
 /// coordinate: what a triangle is cut at [`NEAR`] in, where every point of
@@ -590,6 +667,7 @@ const NEAR: f32 = 0.02;
 struct Unseen {
     x: f32,
     y: f32,
+    z: f32,
     w: f32,
     u: f32,
     v: f32,
@@ -610,6 +688,7 @@ impl Unseen {
         Self {
             x: lerp(self.x, to.x),
             y: lerp(self.y, to.y),
+            z: lerp(self.z, to.z),
             w: lerp(self.w, to.w),
             u: lerp(self.u, to.u),
             v: lerp(self.v, to.v),
@@ -624,6 +703,7 @@ impl Unseen {
             u: self.u,
             v: self.v,
             q: 1.0 / self.w,
+            z: self.z / self.w,
         }
     }
 }
@@ -1175,12 +1255,13 @@ mod tests {
                 "({u}, {v}) for {want:?}"
             );
         };
-        near(mesh.texture_at((150.5, 150.0)), (0.005, 0.0));
-        near(mesh.texture_at((200.0, 299.99)), (0.5, 0.99997));
+        let texture_at = |mesh: &super::Mesh, at| mesh.touched(at).map(|touched| touched.uv);
+        near(texture_at(&mesh, (150.5, 150.0)), (0.005, 0.0));
+        near(texture_at(&mesh, (200.0, 299.99)), (0.5, 0.99997));
         // Two thirds of the way down the picture is half way down the window.
-        near(mesh.texture_at((200.0, 200.0)), (0.5, 0.5));
-        assert_eq!(mesh.texture_at((110.0, 160.0)), None, "beside it");
-        assert_eq!(mesh.texture_at((200.0, 140.0)), None, "above it");
+        near(texture_at(&mesh, (200.0, 200.0)), (0.5, 0.5));
+        assert_eq!(mesh.touched((110.0, 160.0)), None, "beside it");
+        assert_eq!(mesh.touched((200.0, 140.0)), None, "above it");
 
         let folded = Grid {
             cols: 2,
@@ -1201,8 +1282,33 @@ mod tests {
             1.0,
         )
         .expect("a mesh");
-        let (u, _) = mesh.texture_at((40.0, 50.0)).expect("on it");
-        assert!((u - 0.2).abs() < 1e-3, "the nearer half has it: {u}");
+        let on = mesh.touched((40.0, 50.0)).expect("on it");
+        assert!(
+            (on.uv.0 - 0.2).abs() < 1e-3,
+            "the nearer half has it: {on:?}"
+        );
+        assert!(!on.back && on.near > 0.0);
+    }
+
+    /// **Past its edge a mesh goes on as it was going**, as far as is asked
+    /// and no further: a resize border hangs outside a bent window, and a
+    /// press dragged off one goes on being heard.
+    #[test]
+    fn past_its_edge_a_mesh_goes_on_as_it_was_going() {
+        let rect = Rectangle::new((100.0, 100.0).into(), (200.0, 100.0).into());
+        let mesh = mesh(rect, Mat4::IDENTITY, (0.5, 0.5), 1.0).expect("a mesh");
+        assert_eq!(mesh.touched((304.0, 150.0)), None);
+        let past = mesh
+            .touched_within((304.0, 150.0), 8.0)
+            .expect("the border");
+        assert!((past.uv.0 - 1.02).abs() < 1e-4 && (past.uv.1 - 0.5).abs() < 1e-4);
+        assert_eq!(mesh.touched_within((304.0, 150.0), 3.0), None);
+        // Turned over, it is seen from behind, and the same point of it is
+        // on the other side.
+        let over = super::mesh(rect, Mat4::rotate_y(std::f32::consts::PI), (0.5, 0.5), 1.0)
+            .expect("a mesh");
+        let back = over.touched((120.0, 150.0)).expect("its back");
+        assert!(back.back && (back.uv.0 - 0.9).abs() < 1e-4, "{back:?}");
     }
 
     /// **A grid of no depth is the flat grid**, vertex for vertex, whatever

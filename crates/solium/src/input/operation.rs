@@ -163,9 +163,10 @@ pub(crate) fn may_take(state: &Solium, pointer: &PointerHandle<Solium>) -> bool 
     state.scene_press.is_none()
         && state.hosted_grab.is_none()
         && state.decorations.pressed.is_none()
-        && pointer
-            .with_grab(|_, grab| grab.is::<ClickGrab<Solium>>())
-            .unwrap_or(true)
+        && (super::held::holds(pointer)
+            || pointer
+                .with_grab(|_, grab| grab.is::<ClickGrab<Solium>>())
+                .unwrap_or(true))
 }
 
 /// `operation-start`: take the pointer, showing `cursor`, until the last

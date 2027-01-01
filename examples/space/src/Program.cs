@@ -74,6 +74,12 @@ internal sealed class Spaces : WindowManager
     /// <summary>The window stepped up to, in the room: none while walking.</summary>
     private ulong? _docked;
 
+    /// <summary>
+    /// The window on a wall that was clicked from where you stand, and has
+    /// the keyboard: none while walking, when letters are steps.
+    /// </summary>
+    private ulong? _using;
+
     private const ulong ZoomBack = 1;
     private const ulong Docked = 2;
     private const ulong Fall = 3;
@@ -89,7 +95,7 @@ internal sealed class Spaces : WindowManager
     protected override IEnumerable<Command> Setup()
     {
         yield return Keys();
-        yield return Commands.Listen("opened", "closed", "monitors-changed");
+        yield return Commands.Listen("opened", "closed", "monitors-changed", "focused");
         yield return Surface();
     }
 
@@ -110,7 +116,11 @@ internal sealed class Spaces : WindowManager
                     _card += Mod(newest - _card + _windows.Count / 2, _windows.Count) - _windows.Count / 2;
                     answer.Handled = true;
                     answer.Commands.Add(Arrange(Gentle()));
-                    answer.Commands.Add(Commands.Focus(each.Opened));
+                    // While you walk nothing has the keyboard: letters are steps.
+                    if (!Walking)
+                    {
+                        answer.Commands.Add(Commands.Focus(each.Opened));
+                    }
                     break;
                 case Event.KindOneofCase.Closed:
                     _windows.Remove(each.Closed);
@@ -119,7 +129,20 @@ internal sealed class Spaces : WindowManager
                     {
                         _docked = null;
                     }
+                    if (_using == each.Closed)
+                    {
+                        answer.Commands.Add(WalkAgain());
+                    }
                     answer.Commands.Add(Arrange(Gentle()));
+                    break;
+                // A window clicked where it hangs is used there: the
+                // compositor sends the click to the point of it that is seen
+                // under the pointer, and the letters are the window's until
+                // you walk on.
+                case Event.KindOneofCase.Focused
+                    when Walking && each.Focused.Cause is (FocusCause.Click or FocusCause.Touch):
+                    _using = each.Focused.Id;
+                    answer.Commands.Add(Keys());
                     break;
                 case Event.KindOneofCase.MonitorsChanged:
                     answer.Commands.Add(Arrange(Gentle()));
@@ -171,7 +194,7 @@ internal sealed class Spaces : WindowManager
             case ZoomBack when _mode == Mode.Cube:
                 return new[] { CubePose(0, Settle()) };
             case Docked when _mode == Mode.Room && _docked is { } window:
-                return new[] { Keys(), new Command { Grab = false }, Commands.Focus(window) };
+                return new[] { Keys(), Commands.Focus(window) };
             // The top of a jump: fall as things fall, faster and faster.
             case Fall:
                 return new[]
@@ -203,6 +226,16 @@ internal sealed class Spaces : WindowManager
 
     // ---- Keys: each mode has its own, and the room takes letters while walking ----
 
+    /// <summary>Whether you are on your feet in the room, with no window in use.</summary>
+    private bool Walking => _mode == Mode.Room && _docked is null && _using is null;
+
+    /// <summary>Leave the window in use, and have the letters back to walk by.</summary>
+    private IEnumerable<Command> WalkAgain()
+    {
+        _using = null;
+        return new[] { new Command { Unfocus = new Unit() }, Keys() };
+    }
+
     private Command Keys()
     {
         var keys = new List<(string Combo, string Note, bool Repeating)>
@@ -226,7 +259,7 @@ internal sealed class Spaces : WindowManager
                 keys.Add(("super+left", "turn the ring left", false));
                 keys.Add(("super+right", "turn the ring right", false));
                 break;
-            case Mode.Room when _docked is null:
+            case Mode.Room when Walking:
                 foreach (var (key, note) in new[]
                 {
                     ("w", "walk forward"), ("s", "walk back"), ("a", "step left"), ("d", "step right"),
@@ -239,7 +272,7 @@ internal sealed class Spaces : WindowManager
                 keys.Add(("return", "step up to the window ahead", false));
                 break;
             case Mode.Room:
-                keys.Add(("super+escape", "step back", false));
+                keys.Add(("super+escape", "leave the window and walk", false));
                 break;
         }
         return new Command
@@ -272,6 +305,7 @@ internal sealed class Spaces : WindowManager
         if (mode == Mode.Room)
         {
             _docked = null;
+            _using = null;
             _airborne = false;
             (_x, _z, _yaw, _pitch) = (0, RoomDepth() / 2 - Metre() * 1.6, 0, 0);
             commands.AddRange(BuildRoom());
@@ -290,7 +324,14 @@ internal sealed class Spaces : WindowManager
             commands.Add(Commands.Uncarry(group, Gentle()));
         }
         commands.Add(Keys());
-        commands.Add(new Command { Grab = mode == Mode.Room });
+        if (mode == Mode.Room)
+        {
+            commands.Add(new Command { Unfocus = new Unit() });
+        }
+        else if (left == Mode.Room && Desktop.Focused is null && _windows.Count > 0)
+        {
+            commands.Add(Commands.Focus(_windows[^1]));
+        }
         commands.AddRange(Arrange(Gentle()));
         if (mode == Mode.Room)
         {
@@ -615,6 +656,10 @@ internal sealed class Spaces : WindowManager
 
     private IEnumerable<Command> RoomKey(string combo)
     {
+        if (_using is not null)
+        {
+            return combo == "super+escape" ? WalkAgain() : Array.Empty<Command>();
+        }
         if (_docked is not null)
         {
             if (combo != "super+escape")
@@ -625,8 +670,7 @@ internal sealed class Spaces : WindowManager
             _docked = null;
             Walk(-Metre() * 1.4, 0);
             return Camera(Commands.Motion(0, Ease.Spring(70, 16)))
-                .Append(Keys())
-                .Append(new Command { Grab = true });
+                .Concat(WalkAgain());
         }
         var step = Metre() * 0.16;
         switch (combo)

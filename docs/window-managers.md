@@ -292,8 +292,13 @@ a turn keeps its speed, and a turn passes through every angle between.
   larger. Within a layer, the scene declared first is drawn on top.
 - **At rest**, a window whose pose leaves it exactly where it lives (a front
   face, a docked window) is drawn as any window is, on the cheap path, and is
-  used as any window is. While a pose turns it, it is drawn where the pose
-  puts it, and clicks still go by where it lives.
+  used as any window is.
+- **It is used where it is seen.** A press, a motion, a scroll and a finger go
+  to the nearest window or scene drawn under them, and its application is told
+  the point of itself that is there: its menus, its frame and its resize
+  border too. A press held while the pose moves goes on being told where it
+  is, and a window turning under a still pointer says so. Dragging a window
+  and its edges goes along the plane it is posed in.
 - **A window is drawn on the screen it lives on**, whatever its pose: a
   window manager posing windows into a room keeps their places on the screen
   and moves them with the pose.
@@ -307,7 +312,7 @@ are has its walls where the windows the groups hang on them are.
 `examples/space` is a window manager in C# with three such desktops: four
 desks on a cube, every window a card on a ring, and a furnished room in Qt
 Quick 3D with the windows hung on its walls, which you walk through as in a
-game and step up to a window in.
+game, using a window from across the room with a click or stepping up to it.
 
 ### 8. Questions
 

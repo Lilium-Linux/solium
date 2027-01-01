@@ -190,6 +190,10 @@ pub(crate) struct ResizeGrab {
 pub(crate) struct ResizeDrag {
     window: Window,
     drag: u64,
+    /// The plane the window is drawn in, tilted or posed, as the drag began:
+    /// what the edge follows the hand along.
+    /// `state::tests::real_client::reflow_on_close::scene3d::a_resize_of_a_tilted_window_is_measured_along_it`.
+    plane: Option<crate::ray::Plane>,
 }
 
 /// One resize under way, the pointer's or a finger's: its geometry, and what
@@ -293,7 +297,12 @@ impl ResizeDrag {
             super::grab::Phase::Begin,
             from,
         );
-        Self { window, drag }
+        let plane = state.drawn_plane(&window);
+        Self {
+            window,
+            drag,
+            plane,
+        }
     }
 
     /// The resize is over, however it ended: released, its `end` told once
@@ -685,6 +694,9 @@ impl ResizeDrag {
             from,
             ..
         } = *resizing;
+        let (from, location) = self.plane.map_or((from, location), |plane| {
+            (plane.along(from), plane.along(location))
+        });
         // Recorded, not applied. A layout may want this to move a seam rather
         // than change one window's size, and asking it from in here would call
         // a script while the seat holds the pointer's lock — the deadlock the

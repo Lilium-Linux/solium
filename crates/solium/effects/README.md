@@ -702,17 +702,16 @@ a `perspective` of its own, the depth is seen from the nearer of the two.
 The pointer and a finger land on what is drawn under them: Solium looks the
 point up in the mesh it drew last, and the window, its frame and its buttons
 are asked at the place on the flat window that was drawn there. A point the
-window has bent away from belongs to what shows there. What does not go
-through the mesh:
+window has bent away from belongs to what shows there, and where a window
+folds over itself the part nearest you is the one. Its menus bend on a mesh
+of their own, and are asked through it. A press held goes on through the mesh
+as it moves, past its edge as the edge was going, and a window bending under
+a still pointer tells its application where the pointer is on it now. Its
+resize border is the few pixels outside its edge, measured along the mesh.
 
-- a press held while the window moves under it: the application goes on
-  hearing the pointer from where the press began, in a straight line;
-- an open menu of a bent window, which bends with it and is asked where it
-  would be flat;
-- the outside half of a resize border, which a bent window has none of;
-- `sol.window_at`, which goes by the window's rectangle;
-- a tilt by `rotate_x`, `rotate_y` or `rotate_z` alone, which is clicked
-  across its flat rectangle as ever.
+A window tilted by `rotate_x`, `rotate_y` or `rotate_z`, and one a group
+poses, is asked the same way on the plane it lies in, and dragged along it.
+`sol.window_at` alone goes by the window's rectangle.
 
 What the GPU placed is read back and checked before a point of it is drawn:
 every number finite, and every point inside a box four monitors wide and

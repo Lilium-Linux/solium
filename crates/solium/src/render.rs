@@ -42,6 +42,7 @@ use crate::{
     offscreen::PartSource,
     pane::Pane,
     present,
+    ray::Bent,
     stack::{Band, Owner},
     state::Solium,
     style::Depth,
@@ -1199,43 +1200,20 @@ pub(crate) struct Presented {
     planned: std::collections::HashMap<crate::pane::PaneId, Planned>,
     /// The windows a geometry effect bends this pass and the mesh it bends
     /// each with, kept past the drawing for the hit tests
-    /// (`Solium::through_mesh`); empty with none bent.
+    /// (`Solium::touched`); empty with none bent.
     /// `state::tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
     bent: std::collections::HashMap<crate::pane::PaneId, Bent>,
+    /// The same of a bent window's menus, drawn through a grid of their own
+    /// over their part of it, in front of it.
+    /// `state::tests::real_client::reflow_on_close::scene3d::a_press_on_a_bent_windows_menu_lands_on_the_item_drawn_there`.
+    over: std::collections::HashMap<crate::pane::PaneId, Bent>,
+    /// Whether any window is drawn in three dimensions this pass.
+    in_space: bool,
     /// The pass's one instant, the QML tick's, handed to [`plan_warps`]: what
     /// the warps, the T2 places and the walk are all measured at (amended
     /// 2026-10-14, live under motion and warps).
     /// `state::tests::real_client::a_gliding_windows_t2_place_is_measured_at_the_passs_instant`.
     at: Option<std::time::Duration>,
-}
-
-/// The mesh a window was drawn through last, and the frame it was drawn with.
-#[derive(Clone, Debug)]
-pub(crate) struct Bent {
-    frame: present::Frame,
-    grid: crate::warp::Grid,
-}
-
-impl Bent {
-    /// Where on the flat window, its unit square, the point drawn at `at`
-    /// is, or `None` where the window is not drawn.
-    /// `state::tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
-    pub(crate) fn unbent(&self, at: smithay::utils::Point<f64, Logical>) -> Option<(f64, f64)> {
-        let mesh = crate::warp::mesh_grid(
-            &self.grid,
-            smithay::utils::Point::from((0.0, 0.0)),
-            self.frame.rect,
-            self.frame.matrix,
-            self.frame.pivot,
-            1.0,
-        )?;
-        let (u, v) = mesh.texture_at((at.x, at.y))?;
-        let part = self.grid.part;
-        Some((
-            part.u0 + u * (part.u1 - part.u0),
-            part.v0 + v * (part.v1 - part.v0),
-        ))
-    }
 }
 
 impl Presented {
@@ -1252,7 +1230,29 @@ impl Presented {
         frame: present::Frame,
         grid: crate::warp::Grid,
     ) {
-        self.bent.insert(pane, Bent { frame, grid });
+        self.in_space = true;
+        self.bent.insert(pane, Bent::new(frame, grid));
+    }
+
+    /// Whether the last pass drew any window in three dimensions: tilted,
+    /// posed or bent. With none the pointer asks nothing more.
+    pub(crate) const fn in_space(&self) -> bool {
+        self.in_space
+    }
+
+    /// The mesh `pane`'s menus were bent with the last pass, if they were.
+    pub(crate) fn over(&self, pane: crate::pane::PaneId) -> Option<&Bent> {
+        self.over.get(&pane)
+    }
+
+    /// What `pane`'s menus are bent with this pass.
+    pub(crate) fn bend_over(
+        &mut self,
+        pane: crate::pane::PaneId,
+        frame: present::Frame,
+        grid: crate::warp::Grid,
+    ) {
+        self.over.insert(pane, Bent::new(frame, grid));
     }
 
     /// `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
@@ -1381,19 +1381,18 @@ pub(crate) fn plan_warps(state: &mut Solium, mesher: &mut impl Mesher, now: std:
             ..
         } = &plan
         {
-            bent.insert(
-                pane,
-                Bent {
-                    frame: *frame,
-                    grid: grid.clone(),
-                },
-            );
+            bent.insert(pane, Bent::new(*frame, grid.clone()));
         }
         planned.insert(pane, plan);
     }
+    let in_space = planned
+        .values()
+        .any(|plan| matches!(plan, Planned::Warp { .. }));
     state.presented = Presented {
         planned,
         bent,
+        in_space,
+        over: std::collections::HashMap::new(),
         at: Some(now),
     };
 }
@@ -2299,6 +2298,9 @@ impl Phases for Gpu<'_> {
                         let mut mesher = crate::effect::GlCompiler(renderer);
                         over_grid(state, &mut mesher, pane, &frame, aimed, part, scale).map(
                             |grid| {
+                                if let Some(grid) = &grid {
+                                    state.presented.bend_over(pane, frame, grid.clone());
+                                }
                                 // Their capture whole is their subject.
                                 let pixels = present_pixels(
                                     state,
@@ -6666,7 +6668,7 @@ type Node = (
 /// `slice::sort_by` handed one *may panic* — on this walk, a dead compositor.
 /// So if a second `Frame::z` producer is ever added, it needs its own refusal;
 /// this line makes the failure survivable, not impossible.
-fn by_depth<T>(nodes: &mut [(T, f32)]) {
+pub(crate) fn by_depth<T>(nodes: &mut [(T, f32)]) {
     nodes.sort_by(|(_, left), (_, right)| {
         right.partial_cmp(left).unwrap_or(std::cmp::Ordering::Equal)
     });
@@ -7188,9 +7190,8 @@ pub(crate) fn stacked(
 
     // **Depth orders this walk and nothing else.** `z` is a sort key over a
     // painter's-algorithm list, not a coordinate: it decides which window
-    // covers which, and `rect` stays the truth for input, so a window raised
-    // above its neighbour is still clicked where the layout put it. See the
-    // spec's *Hit-testing does not move*.
+    // covers which. The hit tests walk the same order
+    // (`Solium::panes_front_first`), so a press takes the one that is seen.
     //
     // **The two cheap-path gates inside [`panes`]' loop are right not to ask
     // about `z`, and this sort is the reason.** The off-screen cull and the

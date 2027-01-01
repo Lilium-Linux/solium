@@ -12,6 +12,7 @@
 
 pub(crate) mod devices;
 pub(crate) mod grab;
+pub(crate) mod held;
 pub(crate) mod operation;
 pub(crate) mod profile;
 pub(crate) mod resize;
@@ -815,6 +816,9 @@ fn pointer_motion<B: InputBackend>(
     }
 
     let under = state.surface_under(location);
+    if pointer.is_grabbed() {
+        state.hold_press(&pointer);
+    }
 
     // The two halves of the pointer, both of them held by the same grab: see
     // `release_cursor` for `status` and `Solium::assert_cursor` for `chrome`.
@@ -886,6 +890,9 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
     // the shell all answer the question "where is the pointer now", and while
     // it is locked the answer has not changed.
     if !locked {
+        if pointer.is_grabbed() {
+            state.hold_press(&pointer);
+        }
         // As in `pointer_motion`, and only for a pointer that moved.
         state.pointer.moved(event.time(), location);
         // As in `pointer_motion`: over nothing of a client's, the cursor is the
@@ -1744,6 +1751,9 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
 /// A button, on to whoever has the pointer, as it is.
 fn forward_button(state: &mut Solium, pointer: &PointerHandle<Solium>, event: &ButtonEvent) {
     pointer.button(state, event);
+    if event.state == ButtonState::Pressed {
+        state.hold_press(pointer);
+    }
     // Whoever had it may bring a window forward with its serial (#136).
     state.note_hand(
         pointer.current_focus().as_ref(),

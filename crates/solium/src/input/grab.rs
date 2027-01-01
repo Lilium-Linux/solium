@@ -75,6 +75,10 @@ pub(crate) struct Moving {
     offset: Point<f64, Logical>,
     /// Where the pointer, or the finger, is now.
     at: Point<f64, Logical>,
+    /// The plane its group poses it in, which it is dragged along: a window
+    /// on a wall follows the hand over the wall.
+    /// `state::tests::real_client::reflow_on_close::scene3d::a_window_on_a_wall_is_dragged_along_it`.
+    plane: Option<crate::ray::Plane>,
     /// Whether `drag-hold` holds the window where it is.
     held: bool,
     /// Let go of, and `end` not told yet: whether it is to be dropped. It is
@@ -231,7 +235,7 @@ pub(crate) fn hold(state: &mut Solium, window: &Window, held: bool) {
         .filter(|moving| moving.window == *window)
     {
         if moving.held && !held {
-            moving.offset = location.to_f64() - moving.at;
+            moving.offset = location.to_f64() - moving.along();
         }
         moving.held = held;
     }
@@ -278,7 +282,7 @@ pub(crate) fn grip(state: &mut Solium, window: &Window, along: (f64, f64), by: (
         .iter_mut()
         .filter(|moving| moving.window == *window)
     {
-        moving.offset = location.to_f64() - moving.at;
+        moving.offset = location.to_f64() - moving.along();
     }
     state.redraw = true;
 }
@@ -371,6 +375,11 @@ impl MoveGrab {
 }
 
 impl Moving {
+    /// Where the hand is in the plane the window is dragged along.
+    fn along(&self) -> Point<f64, Logical> {
+        self.plane.map_or(self.at, |plane| plane.along(self.at))
+    }
+
     pub(crate) const fn window(&self) -> &Window {
         &self.window
     }
@@ -403,13 +412,15 @@ impl MoveDrag {
     ) -> Self {
         state.next_drag += 1;
         let drag = state.next_drag;
+        let plane = state.posed_plane(&window);
         state.moves.push(Moving {
             drag,
             window: window.clone(),
             // Without it the window jumps so its corner meets the cursor on
             // the first motion, which reads as the compositor dropping it.
-            offset: window_location.to_f64() - from,
+            offset: window_location.to_f64() - plane.map_or(from, |plane| plane.along(from)),
             at: from,
+            plane,
             held: false,
             ending: None,
         });
@@ -428,12 +439,12 @@ impl MoveDrag {
             return;
         };
         moving.at = at;
-        let (held, offset) = (moving.held, moving.offset);
+        let (held, offset, along) = (moving.held, moving.offset, moving.along());
         tell(state, Gesture::Move, &self.window, Phase::Move, at);
         if held {
             return;
         }
-        let location = (at + offset).to_i32_round();
+        let location = (along + offset).to_i32_round();
         let was = state.space.element_location(&self.window);
         // Keep the stacking order alone: dragging does not restack.
         state

@@ -317,7 +317,7 @@ impl Solium {
     /// A motion that does not move the pointer, giving it to `focus`.
     /// `state::tests::real_client::reflow_on_close::hosted::a_grab_suspends_a_pointer_lock_and_the_lock_comes_back_after`,
     /// `state::tests::real_client::reflow_on_close::hosted::a_swallowed_outside_press_gives_the_pointer_back_to_the_window_under_it`.
-    fn motion_in_place(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
+    pub(crate) fn motion_in_place(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -591,8 +591,11 @@ impl Solium {
         let Some(grab) = self.hosted_grab.clone() else {
             return false;
         };
+        let at = self
+            .on_scene(grab.surface, &grab.output, grab.area, location)
+            .map_or(location, |on| on.at);
         if let Some(surface) = self.surfaces.get_mut(grab.surface) {
-            surface.deliver(&grab.output, grab.area, location, event);
+            surface.deliver(&grab.output, grab.area, at, event);
         }
         if event.kind == PointerKind::Motion {
             self.scene_hover_seen = Some((grab.surface, grab.output));
@@ -627,15 +630,18 @@ impl Solium {
         let Some(grab) = self.hosted_grab.clone() else {
             return GrabRoute::NoGrab;
         };
+        let at = self
+            .on_scene(grab.surface, &grab.output, grab.area, location)
+            .map_or(location, |on| on.at);
         let inside = self
             .surfaces
             .get(grab.surface)
-            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, location));
+            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, at));
         if inside {
             match event {
                 Some(event) => {
                     if let Some(surface) = self.surfaces.get_mut(grab.surface) {
-                        surface.deliver(&grab.output, grab.area, location, event);
+                        surface.deliver(&grab.output, grab.area, at, event);
                     }
                     self.scene_press = Some(ScenePress {
                         surface: grab.surface,

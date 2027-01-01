@@ -4604,6 +4604,8 @@ mod background_effect {
     }
 }
 
+mod scene3d;
+
 mod stacking;
 
 mod hosted;

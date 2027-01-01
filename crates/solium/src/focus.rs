@@ -533,8 +533,11 @@ impl Solium {
                 buttons: 0,
                 ..crate::input::scene_event(self, crate::qml::hosted::PointerKind::Release(0))
             };
+            let at = self
+                .on_scene(held.surface, &held.output, held.area, location)
+                .map_or(location, |on| on.at);
             if let Some(surface) = self.surfaces.get_mut(held.surface) {
-                surface.deliver(&held.output, held.area, location, let_go);
+                surface.deliver(&held.output, held.area, at, let_go);
             }
             self.redraw = true;
         }
