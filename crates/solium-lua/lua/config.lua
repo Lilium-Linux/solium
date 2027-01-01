@@ -2234,6 +2234,65 @@ local defaults = {
         scale = 0.88,
     },
 
+    -- Window rules: what an application's windows open as (#56).
+    -- `lua/rules.lua`.
+    --
+    --     windows = {
+    --         rules = {
+    --             { match = { app_id = "org.telegram.desktop" }, workspace = 4 },
+    --             { match = { app_id = "pavucontrol" }, float = true,
+    --               size = { w = 720, h = 0.5 }, position = { x = -24, y = 24 } },
+    --             { match = { title = "Picture-in-Picture" }, float = true,
+    --               above = true, focus = false },
+    --         },
+    --     },
+    --
+    -- `match` is "*", or keys that all have to match, each as `sol.windows()`
+    -- lists it. Words are exact, "*", or a prefix ending in "*": `app_id`,
+    -- `title`, `monitor`, `style`, `class`, `instance`, `x11_type`,
+    -- `content_type`. The rest are true or false: `modal`, `fullscreen`,
+    -- `maximized`, `focused`, `client_side`, `blur_region`, `accepts_input`.
+    -- They are what an effect rule matches a window by (`effects.rules`), but
+    -- for its `values`, and a few more.
+    --
+    -- What a rule says, each key left out if it has nothing to say of it:
+    --
+    --   workspace    the workspace it opens on, by number. The view and the
+    --                keyboard stay where they are, unless `focus = true`.
+    --   monitor      the monitor it opens on, by name; one that is not there
+    --                changes nothing.
+    --   float        true: out of the tiles and the columns, over them, as
+    --                `super+shift+space` puts it. false: a dialog among them.
+    --   size         `{ w, h }`, frame included, of a window that floats: in
+    --                pixels, or up to 1 a share of the work area, which in
+    --                floating is the work area less the Atrium's strip.
+    --   position     where one that floats goes: "center", or `{ x, y }` in
+    --                pixels from the work area's top-left corner, a negative
+    --                one from its far side.
+    --   above        true: kept above the others (`sol.keep_above`).
+    --   focus        false: it does not take the keyboard, neither as it opens
+    --                nor by asking, until you go to it. true: you go to it,
+    --                on whichever workspace it is.
+    --   fullscreen   whether it opens fullscreen, whatever it asks itself.
+    --   maximized    whether it opens maximised, whatever it asks itself.
+    --   frame        "prefer", "force" or "allow": `frames`' policy for the
+    --                application.
+    --   client_size  false: its own least and largest size are not believed,
+    --                as `tiling.client_size_ignore` has it.
+    --
+    -- The last two are decided before there is a window to ask, so a rule with
+    -- one matches by `app_id` alone. How see-through a window is belongs to an
+    -- effect rule, which takes the same `match` (docs/ricing.md, "Window
+    -- rules").
+    --
+    -- Every rule that matches counts, and for one key the last wins. They are
+    -- read as the window opens and not again, so what you then do with it
+    -- stays done. A list, so yours replaces this one whole. A key that cannot
+    -- be read is left out, named by `solium --check` and in the log.
+    windows = {
+        rules = {},
+    },
+
     -- Effects: folders of TOML and GLSL in ~/.config/solium/effects/ (yours)
     -- or shipped with Solium, put in a slot of a part of a window by a rule.
     -- See crates/solium/effects/README.md for the folders and docs/ricing.md
@@ -2463,56 +2522,8 @@ local legacy = { decoration = true }
 -- Keys the user's file set that nothing here defines, as dotted paths.
 local unrecognised = {}
 
--- How many single-character edits turn one word into the other.
---
--- Plain Levenshtein, two rows. Cheap enough not to think about: it runs only
--- on a key that is already known to be wrong, against a handful of candidates
--- of a dozen characters each, once per configuration load.
-local function distance(from, to)
-    local previous = {}
-    for column = 0, #to do
-        previous[column] = column
-    end
-    for row = 1, #from do
-        local current = { [0] = row }
-        for column = 1, #to do
-            local substitution = previous[column - 1]
-            if from:sub(row, row) ~= to:sub(column, column) then
-                substitution = substitution + 1
-            end
-            current[column] = math.min(previous[column] + 1, current[column - 1] + 1, substitution)
-        end
-        previous = current
-    end
-    return previous[#to]
-end
-
--- The nearest key that does exist, when one is near enough to be worth naming.
---
--- Two edits, which is `tilling` to `tiling` and `scal` to `scale` but not
--- `dock` to `pane`. A suggestion that is wrong is worse than none: it sends
--- somebody to rewrite a line that was not the problem.
-local function nearest(key, base, accepted)
-    local best, best_distance = nil, 3
-    local function consider(candidate)
-        if type(candidate) ~= "string" then
-            return
-        end
-        local apart = distance(key:lower(), candidate:lower())
-        if apart < best_distance then
-            best, best_distance = candidate, apart
-        end
-    end
-    for candidate in pairs(base) do
-        consider(candidate)
-    end
-    if type(accepted) == "table" then
-        for candidate in pairs(accepted) do
-            consider(candidate)
-        end
-    end
-    return best
-end
+-- The nearest key that does exist, for a key that does not: `lua/nearest.lua`.
+local nearest = require("nearest")
 
 -- Merge `over` onto `base`, and say what could not have been meant.
 --

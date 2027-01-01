@@ -4419,6 +4419,8 @@ mod output_management {
 
 mod framing;
 
+mod rules;
+
 /// What is behind a surface, blurred at its client's asking (#78):
 /// `ext-background-effect-v1` against a real client.
 mod background_effect {

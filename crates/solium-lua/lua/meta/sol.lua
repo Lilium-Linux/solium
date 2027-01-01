@@ -1801,6 +1801,34 @@ function sol.keep_above(id, on) end
 ---@return nil
 function sol.focus_by_hand(id, on) end
 
+---Read a rule's `match` and answer with a function that says whether a row of
+---`sol.windows()` is what it asks for. `"*"` is any window. Otherwise every key
+---given has to match: a word exact, `"*"`, or a prefix ending in `*`, and a flag
+---equal. They are an effect rule's keys for a window, but for `values`, and a
+---few only a window rule has a use for. A `match` that cannot be read is an
+---error that says why.
+---@param match "*"|sol.WindowMatch
+---@return fun(window: sol.Window): boolean
+function sol.matcher(match) end
+
+---What `sol.matcher` reads, each key as `sol.windows()` has it.
+---@class sol.WindowMatch
+---@field app_id? string
+---@field title? string
+---@field monitor? string
+---@field style? string
+---@field class? string
+---@field instance? string
+---@field x11_type? string
+---@field content_type? string
+---@field focused? boolean
+---@field fullscreen? boolean
+---@field maximized? boolean
+---@field client_side? boolean
+---@field blur_region? boolean
+---@field modal? boolean
+---@field accepts_input? boolean
+
 ---Perform an action of the vocabulary: the same names a scene sends with
 ---`Solium.send`, `windows.focus`, `windows.close`, `windows.fullscreen`,
 ---`windows.maximize`, `windows.minimize` and `windows.unminimize`, each with

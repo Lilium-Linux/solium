@@ -17,8 +17,19 @@
 -- See config.lua for what each does to an arrangement.
 
 local config = require("config")
+local rules = require("rules")
 
 local sizes = {}
+
+-- The applications named by `tiling.client_size_ignore`, and by a window rule
+-- with `client_size = false` (#56), each exact, `*`, or a prefix ending in `*`.
+local unbelieved = rules.unbelieved()
+for _, app in ipairs(type(config.tiling.client_size_ignore) == "table"
+    and config.tiling.client_size_ignore or {}) do
+    if type(app) == "string" and app ~= "" then
+        unbelieved[#unbelieved + 1] = app
+    end
+end
 
 -- A floating window's edge drag is held to its application's sizes by the
 -- compositor, since no layout is asked about one: so the two settings that
@@ -30,20 +41,24 @@ local sizes = {}
 -- `the_floating_setting_and_the_ignored_applications_reach_the_compositor`.
 sol.client_sizes({
     floating = type(config.floating) == "table" and config.floating.client_limits or nil,
-    ignore = config.tiling.client_size_ignore,
+    ignore = unbelieved,
 })
 
 -- Whether this window's application is one the user has said not to believe.
 --
 -- A list that is not a list believes everyone, which is how tiling behaved
 -- before the setting existed.
+local disbelieved = {}
+for index, app in ipairs(unbelieved) do
+    disbelieved[index] = sol.matcher({ app_id = app })
+end
+
 local function ignored(window)
-    local list = config.tiling.client_size_ignore
-    if type(list) ~= "table" or not window.app_id or window.app_id == "" then
+    if not window.app_id or window.app_id == "" then
         return false
     end
-    for _, app in ipairs(list) do
-        if app == window.app_id then
+    for _, named in ipairs(disbelieved) do
+        if named(window) then
             return true
         end
     end

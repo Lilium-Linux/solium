@@ -2781,6 +2781,62 @@ should not.
 change as well as at load, so a mode switch applies at once and a reload
 keeps whichever model the session was already in.
 
+### Window rules
+
+What an application's windows open as, in `user.lua` (#56):
+
+```lua
+return {
+    windows = {
+        rules = {
+            { match = { app_id = "org.telegram.desktop" }, workspace = 4 },
+            { match = { app_id = "org.pulseaudio.pavucontrol" }, float = true,
+              size = { w = 720, h = 0.5 }, position = { x = -24, y = 24 } },
+            { match = { title = "Picture-in-Picture" }, float = true, above = true, focus = false },
+            { match = { app_id = "steam*" }, client_size = false, frame = "force" },
+        },
+    },
+}
+```
+
+`match` names windows as an effect rule's does, by `app_id`, `title`,
+`monitor`, `style`, `focused`, `fullscreen`, `maximized`, `client_side` and
+`blur_region` (not `values`), and by `class`, `instance`, `x11_type`,
+`content_type`, `modal` and `accepts_input` as well; `"*"` is every window.
+`sol.windows()` says what each of yours is called.
+
+| key | what the window opens as |
+|---|---|
+| `workspace` | on that workspace; the view and the keyboard stay where you are |
+| `monitor` | on the monitor of that name, if it is there |
+| `float` | `true` over the layout, `false` in it, a dialog too |
+| `size` | `{ w, h }` with its frame, in pixels or up to 1 as a share of the work area (in floating, less the Atrium's strip), if it floats |
+| `position` | `"center"`, or `{ x, y }` in pixels from the work area's top-left, negative from its far side, if it floats |
+| `above` | kept above the others |
+| `focus` | `false`: without the keyboard, until you go to it. `true`: with it, and the view goes to its workspace |
+| `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
+| `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
+| `client_size` | `false`: its own least and largest size are not believed |
+
+Every rule that matches counts, and the last to say a key wins. They are read
+once, as the window opens (a launched one, once its application has said its
+name); after that the window is yours to move. `frame` and `client_size` are
+settled before there is a window to ask about, so they want a rule whose
+`match` is `app_id` alone. A key or a match that cannot be read is left out,
+and `solium --check` names it: `windows.rules[2].flaot`, did you mean
+`windows.rules[2].float`.
+
+How see-through a window is belongs to an effect rule, with the same `match`
+(`alpha` is the default configuration's, in its `effects/`):
+
+```lua
+{ match = { app_id = "kitty" }, part = "client", slot = "replace", effect = "alpha" }
+```
+
+All of it is `lua/rules.lua` and `lua/opening.lua`, over calls your own
+handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.keep_above`,
+`sol.place`. Something a rule cannot say is an `open` handler of yours.
+
 ### Your own mode
 
 A mode is a Lua module that reacts to events — a window opening, closing or

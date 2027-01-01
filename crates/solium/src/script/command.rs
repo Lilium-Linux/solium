@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::effect::rules::Glob;
 use crate::mat4::Mat4;
 use crate::script::{Press, Rect, TouchAction};
 
@@ -209,13 +210,13 @@ pub(crate) enum Command {
         id: u64,
         on: Option<bool>,
     },
-    /// One press and release delivered to a window, as a device would
     /// Give a window the keyboard only by the user's hand, or as any other:
     /// `focus-by-hand` (#56). See `Solium::by_hand`.
     FocusByHand {
         id: u64,
         on: bool,
     },
+    /// One press and release delivered to a window, as a device would
     /// deliver it: `press`. A key gives the window the keyboard first,
     /// and the focus is told with `source`, what the handler that asked was
     /// answering. See `Solium::press`.
@@ -512,10 +513,10 @@ pub(crate) enum Command {
         /// by word (#128): `config.focus.after_close` for the mode. See
         /// `crate::successor`.
         after_close: Option<Vec<crate::successor::Successor>>,
-    },
         /// How long after a press a client's token still takes the keyboard
         /// (#136): `config.focus.activation_timeout`. See `state::activation`.
         activation_timeout: Option<std::time::Duration>,
+    },
     /// Turn one monitor, by name, or every one, on or off. See `power.rs`.
     Power {
         monitor: Option<String>,
@@ -689,7 +690,8 @@ pub(crate) struct ClientSizes {
     /// `floating.client_limits`, anything but `"ignore"`.
     pub(crate) floating: bool,
     /// Applications whose limits are not believed, by the name
-    /// `Solium::script_app_id` gives them.
+    /// `Solium::script_app_id` gives them, each exact, `*`, or a prefix
+    /// ending in `*`.
     pub(crate) ignored: Vec<String>,
 }
 
@@ -708,7 +710,12 @@ impl ClientSizes {
     /// list, as `sizes.lua` has it, even a list with an empty name on it.
     /// `real_client::client_sizes::a_floating_drag_of_an_application_not_believed_is_not_held`.
     pub(crate) fn believes(&self, app_id: &str) -> bool {
-        self.floating && (app_id.is_empty() || !self.ignored.iter().any(|app| app == app_id))
+        self.floating
+            && (app_id.is_empty()
+                || !self
+                    .ignored
+                    .iter()
+                    .any(|app| Glob::parse(app).matches(app_id)))
     }
 }
 

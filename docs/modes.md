@@ -1450,7 +1450,7 @@ in `config.tiling` are yours:
 |---|---|---|
 | `client_minimum` | `"respect"` | lay each window out at least as large as its application's minimum, wherever there is room, taking the room from the windows beside it down to their own minimums and `minimum`; `"ignore"` lays out as though no application had one, as before #115 |
 | `client_maximum` | `"center"` | a window whose tile is larger than its maximum is its maximum size, in the middle of the tile; `"ignore"` leaves it in the tile's corner at the size it chose, as before |
-| `client_size_ignore` | `{}` | applications, by `app_id`, whose sizes are not believed at all -- for one that claims a size it does not mean |
+| `client_size_ignore` | `{}` | applications, by `app_id` (a trailing `*` is a prefix), whose sizes are not believed at all -- for one that claims a size it does not mean; a window rule's `client_size = false` is the same |
 
 Anything but `"ignore"` is read as the default. Respecting a minimum means:
 

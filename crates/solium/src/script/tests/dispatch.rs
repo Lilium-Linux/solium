@@ -2556,3 +2556,46 @@ fn a_stopped_listener_is_logged_with_its_file_and_line() {
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// **Window rules are read by the whole shipped configuration** (#56), and a
+/// key in one that nothing reads fails `solium --check` by its full path; the
+/// rules beside it and `focus.activation_timeout` are no complaint.
+#[test]
+fn a_window_rules_mistyped_key_is_reported_with_the_rule_it_is_in() {
+    let Some((directory, scripts)) = shipped_init_with_user(
+        "solium-script-test-window-rules",
+        r#"
+        return {
+            focus = { activation_timeout = 3000 },
+            windows = {
+                rules = {
+                    { match = { app_id = "chat*" }, workspace = 4, focus = true },
+                    { match = { title = "Player" }, flaot = true, above = true },
+                    { match = "*", opacity = 0.9 },
+                },
+            },
+        }
+        "#,
+    ) else {
+        return;
+    };
+    let reported: Vec<(String, Option<String>)> = scripts
+        .unknown_settings()
+        .into_iter()
+        .map(|setting| (setting.key, setting.meant))
+        .collect();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(
+        reported,
+        [
+            (
+                "windows.rules[2].flaot".to_owned(),
+                Some("windows.rules[2].float".to_owned())
+            ),
+            (
+                "windows.rules[3].opacity".to_owned(),
+                Some("effects.rules".to_owned())
+            ),
+        ]
+    );
+}

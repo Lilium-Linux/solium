@@ -37,7 +37,11 @@ local monitors = require("monitors")
 -- (`super+shift+space`, #150), by id, kept so a reload does not put them back.
 -- `a_window_floated_by_the_user_stays_out_through_a_reload`.
 local kept = sol.keep("dialogs", { lifted = {} })
-local dialogs = { moved = {}, lifted = kept.lifted }
+--
+-- `asked` is the size and the place a rule gives a window, by id, until it has
+-- been put there once: `{ size, position }`, as `config.windows.rules` has
+-- them. See `rules.lua`.
+local dialogs = { moved = {}, lifted = kept.lifted, asked = {} }
 
 -- Whether a layout should leave this window out of its arrangement.
 --
@@ -48,8 +52,54 @@ local dialogs = { moved = {}, lifted = kept.lifted }
 -- layouts then treat exactly as they treat a dialog with no parent: out of the
 -- arrangement, over the middle of its screen at the size it had.
 -- `super_shift_space_floats_a_tiled_window_and_tiles_it_again`.
+--
+-- A rule has the same say (#56), and may have it the other way: with
+-- `float = false` a modal dialog is tiled, and `lifted` holds `false`.
 function dialogs.floats(window)
-    return window.modal == true or dialogs.lifted[window.id] == true
+    local lifted = dialogs.lifted[window.id]
+    if lifted ~= nil then
+        return lifted
+    end
+    return window.modal == true
+end
+
+-- `window` at the size a rule asks for it, in `area`: pixels, or up to 1 a
+-- share of it. A side not asked for is the window's own.
+function dialogs.sized(window, area)
+    local asked = dialogs.asked[window.id]
+    if not asked or not asked.size then
+        return window
+    end
+    local function side(given, whole, own)
+        if given == nil then
+            return own
+        end
+        return math.min(math.floor((given <= 1 and given * whole or given) + 0.5), whole)
+    end
+    return setmetatable({
+        w = side(asked.size.w, area.w, window.w),
+        h = side(asked.size.h, area.h, window.h),
+        shown = true,
+    }, { __index = window })
+end
+
+-- Where a rule's `position` puts a window of this size in `area`: a corner in
+-- pixels from the area's own, from its far side when negative, and the middle
+-- for an axis not given.
+function dialogs.spot(position, window, area)
+    local given = type(position) == "table" and position or {}
+    local function along(at, start, room, side)
+        if at == nil then
+            return math.floor(start + (room - side) / 2)
+        elseif at < 0 then
+            return start + room - side + at
+        end
+        return start + at
+    end
+    return {
+        x = along(given.x, area.x, area.w, window.w),
+        y = along(given.y, area.y, area.h, window.h),
+    }
 end
 
 -- Float window `id`, or put it back into the arrangement if it floats already.
@@ -226,14 +276,36 @@ local function place_one(window, windows, area_for, placed, busy)
     end
 
     local over = dialogs.parent_of(window, windows, placed)
+    local home = monitors.named(monitors.on(window))
+    -- A rule's size is asked for until the window has answered it, which is
+    -- once its row is another size than it was when it was asked; its place
+    -- is where a drag would have left it, and moves with the window it
+    -- belongs to as one does.
+    local asked = dialogs.asked[window.id]
+    if asked then
+        asked.from = asked.from or { w = window.w, h = window.h }
+        if asked.from.w ~= window.w or asked.from.h ~= window.h then
+            asked.size = nil
+        end
+        window = dialogs.sized(window, home)
+        if asked.position then
+            local at = dialogs.spot(asked.position, window, home)
+            local base = over or home
+            dialogs.moved[window.id] = { x = at.x - base.x, y = at.y - base.y }
+            asked.position = nil
+        end
+        if not asked.size then
+            dialogs.asked[window.id] = nil
+        end
+    end
     -- Where it wants to be, and only then which screen that is. Asking in the
     -- other order is the cross-monitor bug: the dialog's *own* monitor is
     -- wherever it happens to have been mapped, and clamping into that one pins
     -- it to the edge of a screen its parent is not on. See `dialogs.rect`.
-    local wanted = dialogs.wanted(window, over or monitors.named(window.monitor),
+    local wanted = dialogs.wanted(window, over or home,
         dialogs.moved[window.id])
     local screen = monitors.covering(wanted) or monitors.covering(over)
-    local area = area_for(screen and screen.name or window.monitor)
+    local area = area_for(screen and screen.name or home.name)
 
     local rect = dialogs.within(wanted, area)
     -- Not a tile: a dialog is a floating window whichever layout is running,
@@ -304,6 +376,7 @@ end
 function dialogs.forget(id)
     dialogs.moved[id] = nil
     dialogs.lifted[id] = nil
+    dialogs.asked[id] = nil
 end
 
 -- The window with this id in a snapshot list, or nil.

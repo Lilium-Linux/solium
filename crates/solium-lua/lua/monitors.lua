@@ -13,6 +13,31 @@
 
 local monitors = {}
 
+-- Windows on their way to a monitor they are not on yet, by id: a rule's
+-- `monitor` (#56). `sol.windows()` is the desktop from before the handler
+-- ran, so a window sent in one is still listed where it was until the next.
+local sent = {}
+
+-- Send window `id` to monitor `name`, for whoever places it next; nil takes
+-- that back. A monitor that is not there is nowhere to send it.
+function monitors.send(id, name)
+    sent[id] = nil
+    for _, monitor in ipairs(name and sol.monitors() or {}) do
+        if monitor.name == name then
+            sent[id] = name
+        end
+    end
+end
+
+-- The monitor `window`, a row of `sol.windows()`, belongs to: the one it is
+-- on, or the one it was sent to until it is there.
+function monitors.on(window)
+    if sent[window.id] == window.monitor then
+        sent[window.id] = nil
+    end
+    return sent[window.id] or window.monitor
+end
+
 -- Every monitor, with the windows on it, in the order they were given.
 --
 -- The list is always complete: a monitor with nothing on it is still in it,
@@ -24,7 +49,7 @@ function monitors.each(windows)
     for _, monitor in ipairs(sol.monitors()) do
         local mine = {}
         for _, window in ipairs(windows) do
-            if window.monitor == monitor.name then
+            if monitors.on(window) == monitor.name then
                 mine[#mine + 1] = window
             end
         end
@@ -52,7 +77,7 @@ end
 function monitors.of(id)
     for _, window in ipairs(sol.windows()) do
         if window.id == id then
-            return window.monitor
+            return monitors.on(window)
         end
     end
     local active = monitors.active()

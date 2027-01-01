@@ -8,6 +8,7 @@ mod keep;
 mod monitors;
 mod present;
 mod process;
+mod rules;
 mod services;
 mod settings;
 mod space;
@@ -73,6 +74,7 @@ pub fn build_api(lua: &Lua) -> mlua::Result<Table> {
     bindings::register(lua, &sol)?;
     process::register(lua, &sol)?;
     space::register(lua, &sol)?;
+    rules::register(lua, &sol)?;
 
     Ok(sol)
 }

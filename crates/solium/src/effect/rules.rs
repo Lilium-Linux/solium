@@ -13,20 +13,13 @@
 //! `tests::a_users_rule_beats_the_styles`,
 //! `tests::tiers_follow_what_the_plan_reads_and_the_source`.
 
+/// A string match, one answer for these rules and a window manager's own.
+/// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
+pub(crate) use solium_effects::matching::Glob;
 use solium_effects::spec::Value;
 use solium_effects::stage::Reads;
 
 use crate::script::{Doc, DocTable};
-
-/// A string match: exact, `*`, or a prefix ending in `*`; no Lua patterns,
-/// which could not be evaluated per frame in Rust (Ruling 13).
-/// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Glob {
-    Any,
-    Exact(String),
-    Prefix(String),
-}
 
 /// Where an effect is drawn (Ruling 15). `part = "output"` is no variant: it
 /// is refused until X4.2 adds it.
@@ -317,38 +310,6 @@ fn meant(word: &str, among: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// `*` ends a prefix and appears nowhere else (Ruling 13).
-/// `tests::a_broken_rule_is_refused_at_its_key`.
-fn glob_word(text: &str) -> Result<Glob, String> {
-    if text.trim_end_matches('*').contains('*') || text.ends_with("**") {
-        return Err(format!(
-            "`{text}`: `*` only ends a prefix, such as `org.gnome.*`; there are no other patterns"
-        ));
-    }
-    Ok(Glob::parse(text))
-}
-
-impl Glob {
-    /// Exact, `*`, or a prefix ending in `*` (Ruling 13).
-    /// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-    pub(crate) fn parse(text: &str) -> Self {
-        match text.strip_suffix('*') {
-            Some("") => Self::Any,
-            Some(prefix) => Self::Prefix(prefix.to_owned()),
-            None => Self::Exact(text.to_owned()),
-        }
-    }
-
-    /// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-    pub(crate) fn matches(&self, value: &str) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Exact(exact) => value == exact,
-            Self::Prefix(prefix) => value.starts_with(prefix.as_str()),
-        }
-    }
-}
-
 impl Part {
     /// `tests::what_waits_for_a_later_item_is_refused_by_name`,
     /// `tests::an_unknown_part_is_refused_with_its_rule_number_and_a_suggestion`.
@@ -386,7 +347,7 @@ impl Part {
                 ));
             }
             "surface" => Self::Surface(name.to_owned()),
-            _ => Self::LayerShell(glob_word(name)?),
+            _ => Self::LayerShell(Glob::word(name)?),
         })
     }
 
@@ -707,7 +668,7 @@ fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
                 "`{text}`: matching a plane (`shell/dock`) arrives with P8"
             ));
         }
-        let glob = Some(glob_word(text)?);
+        let glob = Some(Glob::word(text)?);
         match key.as_str() {
             "app_id" => read.app_id = glob,
             "title" => read.title = glob,
@@ -1230,6 +1191,25 @@ mod tests {
         crate::effect::lua_doc::doc_of_plain(&value)
             .expect("readable")
             .expect("a value")
+    }
+
+    /// **A window rule matches on what an effect rule does** (#56), but for
+    /// `values`, which are given to a window once it is there.
+    #[test]
+    fn the_keys_shared_with_window_rules_are_every_one_but_values() {
+        use solium_effects::matching::{WINDOW_FLAGS, WINDOW_WORDS};
+        let mut shared: Vec<&str> = WINDOW_WORDS.into_iter().chain(WINDOW_FLAGS).collect();
+        shared.push("values");
+        shared.sort_unstable();
+        let mut ours = super::WINDOW_KEYS.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, shared);
+        for word in WINDOW_WORDS {
+            let rule = format!(
+                "{{ {{ match = {{ {word} = 'a*' }}, part = 'pane', slot = 'behind', effect = 'e' }} }}"
+            );
+            assert!(parse(&rules(&rule)).is_ok(), "{word} is a word here too");
+        }
     }
 
     /// **`mask = "region"` and `blur_region` are read** (#78): for a

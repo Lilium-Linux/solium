@@ -667,24 +667,26 @@ end
 -- mapped it with (#222). A dialog is never this file's: `dialogs.lua` lifts
 -- it out of any arrangement already, and placing it here too would fight
 -- whichever window later centres it over its parent.
-sol.on("open", function(id)
-    if modes.current() ~= "floating" or dialogs.floating(id) then
-        return
-    end
+--
+-- `settle(id)`, so that a launched window whose application has just said its
+-- name is placed again by its rule (`opening.lua`, #56). A window a rule
+-- floats is placed here like any other: with no layout in charge it is one.
+function floating.settle(id)
     local window = dialogs.by_id(id)
-    if not window then
+    if modes.current() ~= "floating" or not window or window.modal then
         return
     end
+    local home = monitors.on(window)
     -- The focused monitor's work area: the compositor opens every new window
     -- on the monitor under the pointer (`Solium::active_output`, which both
     -- a launch's slot and a client's first placement read), so at this
     -- moment that is the one `window.monitor` names -- and naming it rather
     -- than asking again keeps the window on the monitor `workspaces.lua`'s
     -- own `open` has just filed it under. `desktop-placement-two-monitors.lua`.
-    local area = atrium.stage_area(monitors.named(window.monitor))
+    local area = atrium.stage_area(monitors.named(home))
     local others = {}
     for _, each in ipairs(workspaces.visible()) do
-        if each.id ~= id and each.monitor == window.monitor and not each.leaving
+        if each.id ~= id and each.monitor == home and not each.leaving
             and not dialogs.floats(each)
         then
             others[#others + 1] = each
@@ -694,7 +696,13 @@ sol.on("open", function(id)
     -- `config.open.motion`, set earlier in this same dispatch) rather than a
     -- setting of this file's: this is still the window opening, and
     -- `placement.size` only decides how big, not how it gets there.
-    local rect = floating.placement_for(window, area, others)
+    local rect = floating.placement_for(dialogs.sized(window, area), area, others)
+    local asked = dialogs.asked[id]
+    if asked and asked.position then
+        local at = dialogs.spot(asked.position, rect, area)
+        rect = dialogs.within({ x = at.x, y = at.y, w = rect.w, h = rect.h }, area)
+    end
+    dialogs.asked[id] = nil
     if not window.shown then
         -- Nothing of it is on screen at a size of its own yet: a launch's
         -- waiting window, which the compositor opened in a slot of its own,
@@ -711,6 +719,8 @@ sol.on("open", function(id)
         return
     end
     sol.place(id, { x = rect.x, y = rect.y, w = rect.w, h = rect.h, tile = false })
-end)
+end
+
+sol.on("open", floating.settle)
 
 return floating
