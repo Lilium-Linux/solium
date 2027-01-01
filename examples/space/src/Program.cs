@@ -138,9 +138,10 @@ internal sealed class Spaces : WindowManager
                 // A window clicked where it hangs is used there: the
                 // compositor sends the click to the point of it that is seen
                 // under the pointer, and the letters are the window's until
-                // you walk on.
+                // you walk on, or click another window on the walls.
                 case Event.KindOneofCase.Focused
-                    when Walking && each.Focused.Cause is (FocusCause.Click or FocusCause.Touch):
+                    when _mode == Mode.Room && _docked is null
+                        && each.Focused.Cause is (FocusCause.Click or FocusCause.Touch):
                     _using = each.Focused.Id;
                     answer.Commands.Add(Keys());
                     break;
