@@ -198,8 +198,8 @@ interface messages {
         changed: bool,
     }
 
-    /// A window asking to be brought forward, and why: `launch` or
-    /// `request`.
+    /// A window asking to be brought forward, and why: `launch`,
+    /// `request` or `refused`.
     record activation {
         id: u64,
         why: string,
@@ -300,7 +300,9 @@ interface messages {
         text-input(string),
         /// A window asked to be brought forward: its id, and why, `launch`
         /// when an application already running answered a launch with a
-        /// window it had, `request` for anything else.
+        /// window it had, `request` for anything else the user's hand was
+        /// behind, and `refused` when nothing they pressed was: the
+        /// keyboard stayed where it was, and the window is urgent.
         activated(activation),
         /// A window's title, or its application's name, changed: the
         /// window's id. Its row has them.

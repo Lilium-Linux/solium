@@ -98,6 +98,7 @@ use crate::{
 };
 
 mod above;
+mod activation;
 mod close;
 mod commands;
 mod frames;
@@ -323,6 +324,21 @@ pub(crate) struct Solium {
     /// each is focused: `Windows`' `urgent` (Ruling 18).
     /// `tests::real_client::reflow_on_close::keyboard_at_open::a_refused_activation_marks_the_window_urgent_until_it_is_focused`.
     pub(crate) urgent: std::collections::HashSet<u64>,
+
+    /// The client the user's hand is on, whose token may take the keyboard
+    /// (#136), and for how long after a press it may:
+    /// `focus.activation_timeout`. See `activation`.
+    hand: activation::Hand,
+    pub(crate) activation_timeout: std::time::Duration,
+
+    /// Windows that get the keyboard only by the user's hand: not as they
+    /// open, and not by asking (`focus-by-hand`, a window rule's
+    /// `focus = false`, #56). Gone with the window.
+    /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
+    pub(crate) by_hand: std::collections::HashSet<u64>,
+
+    /// Which toplevels are told they are activated. See `activation`.
+    activated: activation::Activated,
 
     /// The workspaces Lua last declared with `workspaces`, less what the
     /// compositor does not have; until then `None`, with no `Workspaces`
@@ -817,7 +833,8 @@ pub(crate) struct Solium {
     /// A token is minted by the launcher, travels to the launched program in
     /// its environment, and comes back when that program has a window. Two
     /// things fall out of it: an application can raise itself without any
-    /// window being able to steal focus by simply asking, and the compositor
+    /// window being able to steal focus by simply asking (`activation` has
+    /// which tokens count, #136), and the compositor
     /// can recognise the window it opened for a program *whatever* the program
     /// did to its own processes on the way — which is the one thing walking up
     /// from a pid cannot do.
@@ -1582,6 +1599,10 @@ impl Solium {
             after_close: crate::successor::Successor::UNCONFIGURED.to_vec(),
             keyboard_left: None,
             urgent: std::collections::HashSet::new(),
+            hand: activation::Hand::default(),
+            activation_timeout: activation::ACTIVATION_TIMEOUT,
+            by_hand: std::collections::HashSet::new(),
+            activated: activation::Activated::default(),
             workspaces: None,
             apps: std::rc::Rc::default(),
             apps_scan_pending: true,
@@ -2345,6 +2366,8 @@ impl Solium {
         self.tell_x11_where_they_are();
         // And a window the keyboard has left lets go of the pointer (#427).
         self.settle_pointer_hold();
+        // The window the keyboard is on is the one told it is activated (#136).
+        self.settle_activated();
         // A scene whose application has painted has been replaced, and can go.
         //
         // Here rather than where a client is first shown, because that is not
@@ -2427,6 +2450,7 @@ impl Solium {
         // A window appearing or going is exactly when the keyboard can be left
         // with nowhere to be, and the only moment worth checking.
         self.settle_focus();
+        self.settle_activated();
         true
     }
 

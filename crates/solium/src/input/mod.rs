@@ -192,11 +192,12 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         state.wake_screens();
     }
 
+    let serial = SERIAL_COUNTER.next_serial();
     let bound = keyboard.input(
         state,
         code,
         key_state,
-        SERIAL_COUNTER.next_serial(),
+        serial,
         time,
         |state, modifiers, handle| {
             let locked = state.lock.is_some();
@@ -247,6 +248,13 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
             result
         },
     );
+
+    // A key a window was given is its leave to bring one forward (#136). One
+    // that was a binding's is not: whatever it does to the keyboard says
+    // where the user went.
+    if bound.is_none() {
+        state.note_hand(keyboard.current_focus().as_ref(), serial, pressed);
+    }
 
     // A layout or a lock the key changed is told before any binding runs:
     // `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
@@ -1730,6 +1738,12 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
 /// A button, on to whoever has the pointer, as it is.
 fn forward_button(state: &mut Solium, pointer: &PointerHandle<Solium>, event: &ButtonEvent) {
     pointer.button(state, event);
+    // Whoever had it may bring a window forward with its serial (#136).
+    state.note_hand(
+        pointer.current_focus().as_ref(),
+        event.serial,
+        event.state == ButtonState::Pressed,
+    );
     pointer.frame(state);
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else

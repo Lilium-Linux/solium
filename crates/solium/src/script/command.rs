@@ -210,6 +210,12 @@ pub(crate) enum Command {
         on: Option<bool>,
     },
     /// One press and release delivered to a window, as a device would
+    /// Give a window the keyboard only by the user's hand, or as any other:
+    /// `focus-by-hand` (#56). See `Solium::by_hand`.
+    FocusByHand {
+        id: u64,
+        on: bool,
+    },
     /// deliver it: `press`. A key gives the window the keyboard first,
     /// and the focus is told with `source`, what the handler that asked was
     /// answering. See `Solium::press`.
@@ -507,6 +513,9 @@ pub(crate) enum Command {
         /// `crate::successor`.
         after_close: Option<Vec<crate::successor::Successor>>,
     },
+        /// How long after a press a client's token still takes the keyboard
+        /// (#136): `config.focus.activation_timeout`. See `state::activation`.
+        activation_timeout: Option<std::time::Duration>,
     /// Turn one monitor, by name, or every one, on or off. See `power.rs`.
     Power {
         monitor: Option<String>,

@@ -470,18 +470,20 @@ impl Solium {
         // Frames are drawn differently focused and unfocused, and restacking
         // changes what covers what. Both are the screen changing.
         self.redraw = true;
-        // `true` restacks: a clicked window comes to the front.
-        self.map_stacked(window.clone(), location, true);
+        // A restack: a clicked window comes to the front.
+        self.map_stacked(window.clone(), location, false);
 
         if self.seat.get_keyboard().is_some() {
             // The window's own surface, so this works for an X11 window as
             // well as an xdg one.
             let surface = window.wl_surface().map(|surface| surface.into_owned());
+            self.note_went_to(surface.as_ref(), source);
             self.give_keyboard(surface.clone(), serial);
             // X11 wants telling separately, in its own terms: a window that
             // has keyboard focus but was never activated draws itself
             // unfocused however much typing goes into it.
             crate::xwayland::activate(self, surface.as_ref());
+            self.settle_activated();
         }
 
         // Most recently focused first, for `Windows`' `focusOrder`, and a
@@ -501,6 +503,7 @@ impl Solium {
         self.focus_history.insert(0, id);
         self.urgent.remove(&id);
         self.urgent.retain(open);
+        self.by_hand.retain(open);
 
         // A layout may want to follow: a scroller brings the focused column
         // fully into view, which is the difference between clicking a window

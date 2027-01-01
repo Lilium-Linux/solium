@@ -1113,6 +1113,18 @@ local defaults = {
         -- takes it.
         clear_on_empty_click = true,
 
+        -- How long after a key or a press in an application, in milliseconds,
+        -- it may still bring a window forward for it: the browser answering a
+        -- link clicked in a chat (#136). An application asking later, or with
+        -- nothing of yours behind it, or once you have pressed something in
+        -- another, leaves the keyboard where it is, and its window is marked
+        -- `urgent` instead. `0` is never. A new window is not asked about: it
+        -- takes the keyboard as it opens, unless a rule says `focus = false`
+        -- (`windows.rules`).
+        -- `a_token_a_client_mints_itself_does_not_take_the_keyboard`,
+        -- `a_serial_too_old_for_activation_timeout_does_not_take_the_keyboard`.
+        activation_timeout = 10000,
+
         -- Per mode (the names `modes.register` uses): `"click"` focuses a
         -- window only on a press; `"follow"` also focuses it when the
         -- pointer moves over it. Applied the moment the mode changes, and

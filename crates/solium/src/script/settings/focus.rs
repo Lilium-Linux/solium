@@ -1,6 +1,8 @@
 //! `focus_mode`: how a click and the pointer move the keyboard, and where it
 //! goes when the window that has it closes.
 
+use std::time::Duration;
+
 use crate::script::doc::{Doc, describe};
 use crate::successor::Successor;
 
@@ -11,6 +13,7 @@ pub(crate) struct FocusMode {
     pub(crate) follow: Option<bool>,
     pub(crate) clear_on_empty_click: Option<bool>,
     pub(crate) after_close: Option<Vec<Successor>>,
+    pub(crate) activation_timeout: Option<Duration>,
 }
 
 /// Read the section. A key left out, or of the wrong kind, which the log
@@ -35,7 +38,28 @@ pub(crate) fn parse(options: &Doc) -> FocusMode {
         follow: flag("follow"),
         clear_on_empty_click: flag("clear_on_empty_click"),
         after_close: after_close(options.get("after_close")),
+        activation_timeout: activation_timeout(options.get("activation_timeout")),
     }
+}
+
+/// `activation_timeout`: how long after a key or a press a window may still be
+/// brought forward with it, in milliseconds (#136). Anything but a number of 0
+/// or more is named in the log and read as nil, the compositor's own.
+/// `sol_focus_mode_reads_the_activation_timeout`.
+fn activation_timeout(value: &Doc) -> Option<Duration> {
+    if *value == Doc::Nil {
+        return None;
+    }
+    let read = value
+        .number()
+        .and_then(|millis| Duration::try_from_secs_f64(millis / 1000.0).ok());
+    if read.is_none() {
+        tracing::warn!(
+            value = describe(value),
+            "focus_mode: activation_timeout is milliseconds, 0 or more; reading it as nil"
+        );
+    }
+    read
 }
 
 /// `after_close`: one word of [`Successor`], or a list of them in order

@@ -108,14 +108,20 @@ impl Solium {
             pointer.frame(self);
         }
         for state in [ButtonState::Pressed, ButtonState::Released] {
+            let serial = SERIAL_COUNTER.next_serial();
             pointer.button(
                 self,
                 &ButtonEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
+                    serial,
                     time,
                     button,
                     state,
                 },
+            );
+            self.note_hand(
+                pointer.current_focus().as_ref(),
+                serial,
+                state == ButtonState::Pressed,
             );
             pointer.frame(self);
         }
@@ -161,13 +167,14 @@ impl Solium {
         }
         let time = u32::try_from(self.clock.now().as_millis()).unwrap_or(u32::MAX);
         let send = |state: &mut Self, code, key_state| {
-            keyboard.input::<(), _>(
-                state,
-                code,
-                key_state,
-                SERIAL_COUNTER.next_serial(),
-                time,
-                |_, _, _| FilterResult::Forward,
+            let serial = SERIAL_COUNTER.next_serial();
+            keyboard.input::<(), _>(state, code, key_state, serial, time, |_, _, _| {
+                FilterResult::Forward
+            });
+            state.note_hand(
+                keyboard.current_focus().as_ref(),
+                serial,
+                key_state == KeyState::Pressed,
             );
         };
         for &code in &codes {

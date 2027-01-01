@@ -131,6 +131,7 @@ local function apply_focus_mode(name)
         follow = follow_for(name),
         clear_on_empty_click = config.focus.clear_on_empty_click,
         after_close = type(after_close) == "table" and after_close[name] or nil,
+        activation_timeout = config.focus.activation_timeout,
     })
 end
 

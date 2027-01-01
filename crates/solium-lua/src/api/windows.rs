@@ -525,6 +525,22 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Whether window `id` gets the keyboard only by the user's hand (#56).
+    // `real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
+    sol.set(
+        "focus_by_hand",
+        lua.create_function(|lua, (id, on): (u64, Option<bool>)| {
+            with_pending(lua, |pending| {
+                pending.push(solium_wm_protocol::Command::FocusByHand(
+                    solium_wm_protocol::WindowFlag {
+                        id,
+                        on: on.unwrap_or(true),
+                    },
+                ));
+            })
+        })?,
+    )?;
+
     sol.set(
         "toggle_maximize",
         lua.create_function(|lua, id: Option<u64>| {

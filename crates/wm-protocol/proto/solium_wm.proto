@@ -1275,6 +1275,11 @@ message Command {
     // Take the keyboard from the window that has it, and give it to
     // none.
     Unit unfocus = 61;
+    // Give a window the keyboard only by the user's hand, or, off, as
+    // any other: it is not given it as it opens, and asking to be
+    // brought forward only makes it urgent. A click, a binding and
+    // `focus` still give it. Forgotten with the window.
+    WindowFlag focus_by_hand = 62;
   }
 }
 
@@ -1478,8 +1483,8 @@ message FocusMoved {
   bool changed = 3;
 }
 
-// A window asking to be brought forward, and why: `launch` or
-// `request`.
+// A window asking to be brought forward, and why: `launch`,
+// `request` or `refused`.
 message Activation {
   uint64 id = 1;
   string why = 2;
@@ -1669,7 +1674,9 @@ message Event {
     string text_input = 11;
     // A window asked to be brought forward: its id, and why, `launch`
     // when an application already running answered a launch with a
-    // window it had, `request` for anything else.
+    // window it had, `request` for anything else the user's hand was
+    // behind, and `refused` when nothing they pressed was: the
+    // keyboard stayed where it was, and the window is urgent.
     Activation activated = 12;
     // A window's title, or its application's name, changed: the
     // window's id. Its row has them.

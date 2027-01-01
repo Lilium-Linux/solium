@@ -955,5 +955,10 @@ interface commands {
         /// Take the keyboard from the window that has it, and give it to
         /// none.
         unfocus,
+        /// Give a window the keyboard only by the user's hand, or, off, as
+        /// any other: it is not given it as it opens, and asking to be
+        /// brought forward only makes it urgent. A click, a binding and
+        /// `focus` still give it. Forgotten with the window.
+        focus-by-hand(window-flag),
     }
 }

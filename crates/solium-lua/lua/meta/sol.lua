@@ -557,6 +557,7 @@
 ---@field follow? boolean Whether moving the pointer over a window focuses it.
 ---@field after_close? sol.AfterClose|sol.AfterClose[] Where the keyboard goes when the window that has it closes, tried in order until one finds a window on screen; `{}` leaves it on nothing. Left out: `{ "pointer", "topmost" }`. An unknown word is logged and skipped.
 ---@field clear_on_empty_click? boolean Whether a press on empty desktop or the wallpaper clears keyboard focus. A press on an external layer-shell bar or panel is outside this flag; if it declines keyboard focus, the previous window stays focused.
+---@field activation_timeout? number Milliseconds after a key or a press in an application that it may still bring a window forward for it (#136); 0 is never. Left out: 10000.
 
 ---One word of `sol.FocusModeOptions.after_close` (#128).
 ---@alias sol.AfterClose
@@ -594,7 +595,7 @@
 ---@alias sol.Event
 ---| "open" # A window's life began: `(id)`.
 ---| "focus" # The keyboard moved to a window: `(id, source, changed)`, `source` what moved it, a `sol.FocusSource`, and `changed` whether it came from another window or none -- `false` for the window that had it focused again. `lua/follow.lua` takes the pointer along by them.
----| "activate" # A window asked to be brought forward, after the compositor answered: `(id, why)`. `why` is `"launch"` when an application already running answered a launch with a window it had, and `"request"` for anything else.
+---| "activate" # A window asked to be brought forward, after the compositor answered: `(id, why)`. `why` is `"launch"` when an application already running answered a launch with a window it had, `"refused"` when nothing the user pressed was behind it, so the keyboard stayed where it was and the window is urgent, and `"request"` for anything else.
 ---| "closing" # A close was asked for and the window is fading: `(id)`.
 ---| "close_landed" # A close the compositor asked for has played its animation: the window has faded out of sight where it stood, and its application has just been asked to go -- or, an X11 one that let the last request go unanswered, been ended: `(id)`. Told after `closing` and before the `close` or `refused` that follows; not told for a window that went, or answered with a dialog, before its close landed, nor for one whose application never came, which is told `close` there and then.
 ---| "refused" # Its application declined, and the window is back: `(id)`.
@@ -1791,6 +1792,15 @@ function sol.show_minimized(id, shown) end
 ---@return nil
 function sol.keep_above(id, on) end
 
+---Give a window the keyboard only by the user's hand, or, with `false`, as any
+---other: it is not given it as it opens, and when it asks to be brought
+---forward it is only urgent. A click on it, a binding and `sol.focus` still give
+---it. Forgotten with the window. What a window rule's `focus = false` is.
+---@param id integer
+---@param on? boolean `true` when left out.
+---@return nil
+function sol.focus_by_hand(id, on) end
+
 ---Perform an action of the vocabulary: the same names a scene sends with
 ---`Solium.send`, `windows.focus`, `windows.close`, `windows.fullscreen`,
 ---`windows.maximize`, `windows.minimize` and `windows.unminimize`, each with
@@ -2098,7 +2108,7 @@ function sol.unknown(key, meant) end
 ---@overload fun(event: "open"|"closing"|"close_landed"|"refused"|"close"|"minimize"|"unminimize"|"rename", handler: fun(id: integer))
 ---@overload fun(event: "size", handler: fun(id: integer, w: integer, h: integer))
 ---@overload fun(event: "focus", handler: fun(id: integer, source: sol.FocusSource, changed: boolean))
----@overload fun(event: "activate", handler: fun(id: integer, why: "launch"|"request"))
+---@overload fun(event: "activate", handler: fun(id: integer, why: "launch"|"request"|"refused"))
 ---@overload fun(event: "drag", handler: fun(id: integer, phase: "begin"|"move"|"end", x: number, y: number))
 ---@overload fun(event: "resizing", handler: fun(id: integer, phase: "begin"|"end", x: number, y: number))
 ---@overload fun(event: "drop", handler: fun(id: integer, x: number, y: number))

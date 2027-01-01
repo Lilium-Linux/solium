@@ -335,6 +335,13 @@ impl Solium {
         // leaving. Removed first because for this one line both panes hold
         // the same `Window`, and `close`'s snapshot would list it twice.
         self.panes.remove(wrong);
+        // Into the slot that was kept for it, as a window that arrives by its
+        // process is put there (#136): left where it had opened, it was drawn
+        // there, beside the room the layout had made for it.
+        // `asking::a_window_claimed_by_its_token_takes_the_slot_kept_for_it`.
+        // Its first frame has been drawn, so the hold's patience runs now.
+        self.take_slot(pane);
+        self.arrival_drawn(pane, self.clock.now());
         self.trigger_close(wrong);
         tracing::debug!(
             pane = pane.get(),
@@ -355,14 +362,15 @@ impl Solium {
     }
 
     /// Tell the scripts a window asked to be brought forward, once the
-    /// compositor has answered it, and why: see [`Claimed::why`]. Fired from
+    /// compositor has answered it, and why: see [`Claimed::why`], or `refused`
+    /// for one the user's hand was not behind (#136). Fired from
     /// `request_activation` alone, for every token that did not arrive.
-    pub(super) fn trigger_activate(&mut self, pane: crate::pane::PaneId, claim: Claimed) {
+    pub(super) fn trigger_activate(&mut self, pane: crate::pane::PaneId, why: &'static str) {
         let snapshot = self.snapshot();
         let Some(mut scripts) = self.scripts.take() else {
             return;
         };
-        let outcome = scripts.activated(pane.get(), claim.why(), snapshot);
+        let outcome = scripts.activated(pane.get(), why, snapshot);
         self.scripts = Some(scripts);
         self.apply(outcome);
     }
@@ -397,8 +405,16 @@ impl Solium {
             return self.take_pane(window);
         };
         pane.adopt(window);
-        let slot = pane.slot();
         tracing::debug!(pane = id.get(), "an application arrived in its window");
+        self.take_slot(id);
+        id.get()
+    }
+
+    /// Put the window a pane has just adopted into the pane's slot.
+    fn take_slot(&mut self, id: crate::pane::PaneId) {
+        let Some(slot) = self.panes.get(id).map(Pane::slot) else {
+            return;
+        };
 
         // Told its size straight away, rather than on its first commit. A
         // client that learns its size only after it has drawn paints one frame
@@ -423,7 +439,6 @@ impl Solium {
             self.map_stacked(window.clone(), slot.loc, false);
             self.hold_arrival(id, &window, self.clock.now());
         }
-        id.get()
     }
 
     /// Hand a window that arrived in a launch's pane back, if it cannot take
@@ -1046,7 +1061,7 @@ impl Solium {
             if size != window.geometry().size {
                 size_window(window, Rectangle::new(location, size));
             }
-            self.map_stacked(window.clone(), location, true);
+            self.map_stacked(window.clone(), location, false);
         }
 
         // How a window appears is a script's decision — that is what makes the
@@ -1111,10 +1126,13 @@ impl Solium {
     fn offer_keyboard(&mut self, window: &Window, pane: crate::pane::PaneId) {
         let landed = self.settling();
         let screens = self.screens();
+        // A rule's `focus = false` (#56): the window opens, and the keyboard
+        // stays where it is until the user goes to it.
+        let waits = self.by_hand.contains(&pane.get());
         let offer = self.panes.get(pane).map_or(FirstFocus::Stay, |held| {
             first_focus(
                 ClientKind::of(window),
-                held.managed(),
+                held.managed() && !waits,
                 self.on_stage(held, &screens, landed),
             )
         });
@@ -1126,7 +1144,8 @@ impl Solium {
             ),
             FirstFocus::Stay => tracing::debug!(
                 pane = pane.get(),
-                "a window opened where nobody can see it, and the keyboard stayed put"
+                "a window opened where nobody can see it, or waits for the hand, and the keyboard \
+                 stayed put"
             ),
         }
     }

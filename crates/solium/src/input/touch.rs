@@ -336,6 +336,8 @@ pub(crate) fn down(
     match &target {
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
+            // Its serial may bring a window forward, as a press's may (#136).
+            state.note_hand(under.as_ref().map(|(surface, _)| surface), serial, true);
             if let Some(touch) = state.seat.get_touch() {
                 touch.down(
                     state,

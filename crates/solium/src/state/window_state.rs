@@ -318,7 +318,7 @@ impl Solium {
         if let Some(pane) = self.panes.get_mut(id) {
             pane.set_slot(screen);
         }
-        self.map_stacked(window.clone(), screen.loc, true);
+        self.map_stacked(window.clone(), screen.loc, false);
         // And grown there on screen, with the motion the scripts answer
         // `fullscreen` with. Not for a second request from a window that is
         // fullscreen already: nothing has changed to tell.
@@ -413,7 +413,7 @@ impl Solium {
             if let Some(pane) = self.panes.get_mut(id) {
                 pane.set_slot(back);
             }
-            self.map_stacked(window.clone(), back.loc, true);
+            self.map_stacked(window.clone(), back.loc, false);
         }
         // Back in a tile, and the layout says where that is now, as
         // `toggle_maximize` asks it. Only then: a window going back to where
