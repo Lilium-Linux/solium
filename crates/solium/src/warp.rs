@@ -77,6 +77,9 @@ pub(crate) struct Warp {
     program: Program,
     /// A folder's pixels, drawn instead of `program` when there are some.
     pixels: Option<Pixels>,
+    /// The effects that move on their own in its texture, marked as it is
+    /// drawn (#210).
+    seen: crate::effect::element::Watch,
 }
 
 impl Warp {
@@ -102,7 +105,14 @@ impl Warp {
             alpha,
             program,
             pixels: None,
+            seen: crate::effect::element::Watch::default(),
         }
+    }
+
+    /// The same warp of a capture holding `seen`, which it marks as it is
+    /// drawn.
+    pub(crate) fn holding(self, seen: crate::effect::element::Watch) -> Self {
+        Self { seen, ..self }
     }
 
     /// The same warp drawn through `pixels`, a folder's frag, when there
@@ -623,6 +633,7 @@ impl RenderElement<GlesRenderer> for Warp {
         if damage.is_empty() {
             return Ok(());
         }
+        self.seen.mark();
         let projection = *frame.projection();
         let texture = self.texture.tex_id();
         let vertices = self.mesh.interleaved();

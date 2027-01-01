@@ -282,6 +282,18 @@ fn commit_of(pictures: &[EffectElement], weights: [f32; 3], mixed: &Mixed) -> Co
     CommitCounter::from(commit)
 }
 
+impl CrossfadeElement {
+    /// What its pictures mark as they are drawn, which they no longer do
+    /// (`effect::element::Watch::take`).
+    pub(crate) fn take_seen(&mut self) -> super::element::Watch {
+        let mut all = super::element::Watch::default();
+        for picture in &mut self.pictures {
+            all.add(picture.take_seen());
+        }
+        all
+    }
+}
+
 impl Element for CrossfadeElement {
     fn id(&self) -> &Id {
         &self.id

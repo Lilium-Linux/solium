@@ -12750,7 +12750,7 @@ fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
     let owner = Owner::Pane(pane, PaneSlot::Pane);
     // One pass: how many chains it ran, and whether a frame is asked for
     // after one in which the results were drawn, when `drawn` says they were.
-    let pass = |fixture: &mut Fixture, drawn: bool| {
+    let pass_of = |fixture: &mut Fixture, drawn: bool, drawing: crate::drawing::Drawing| {
         let mut slots = resolved(fixture);
         let key = slots.key(&owner, Slot::Front).expect("the rule's slot");
         let part = slots.boxed(&owner, Slot::Front).expect("its box");
@@ -12777,7 +12777,7 @@ fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
             xrays: &*xrays,
             motion: (std::time::Duration::ZERO, 0.0),
             waited: false,
-            drawing: crate::drawing::Drawing::every(),
+            drawing,
         };
         crate::render::run_slots(
             &mut cx,
@@ -12797,6 +12797,9 @@ fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
         fixture.state.follow_moving_effects();
         (runner.0, fixture.state.redraw)
     };
+    let pass = |fixture: &mut Fixture, drawn: bool| {
+        pass_of(fixture, drawn, crate::drawing::Drawing::every())
+    };
     let rule = |speed: &str| {
         format!(
             r#"{{ {{ match = "*", part = "pane", slot = "front", effect = {{ "runs", speed = {speed} }} }} }}"#
@@ -12809,6 +12812,16 @@ fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
     assert_eq!(pass(&mut fixture, false), (0, false), "hidden, it sleeps");
     assert_eq!(pass(&mut fixture, true), (0, true), "uncovered: as it was");
     assert_eq!(pass(&mut fixture, true), (1, true), "and on again");
+
+    // A pass for another monitor leaves it to its own monitor's.
+    assert!(pass(&mut fixture, true).1, "the premise: seen again");
+    let other = crate::drawing::Drawing::only(vec!["another".to_owned()]);
+    assert_eq!(
+        pass_of(&mut fixture, false, other).0,
+        0,
+        "not its monitor's"
+    );
+    assert_eq!(pass(&mut fixture, true).0, 1, "and run in its own");
 
     apply_rules(&mut fixture, &rule("0"));
     assert_eq!(pass(&mut fixture, true), (1, false), "at no speed: once");

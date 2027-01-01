@@ -597,6 +597,9 @@ pub(crate) struct Slots {
     /// A T2 slot's places, one per monitor its padded box overlaps
     /// (`render::record_boxes`).
     places: HashMap<(Owner, Slot), Vec<T2Place>>,
+    /// The monitors a part is on, of a slot whose chain moves on its own
+    /// (#210); nothing of any other.
+    shown_on: HashMap<(Owner, Slot), Vec<String>>,
     /// A T2 slot's result on one monitor, by the monitor's name.
     on: HashMap<(Owner, Slot, String), Option<Ready>>,
     /// The T2 places whose memos were not held this pass, over
@@ -765,6 +768,45 @@ impl Slots {
     pub(crate) fn set_ready(&mut self, owner: Owner, slot: Slot, ready: Ready) {
         self.reached(&owner, ready.reach);
         self.ready.insert((owner, slot), Some(ready));
+    }
+
+    /// The monitors a moving slot's part is on.
+    pub(crate) fn set_shown_on(&mut self, owner: Owner, slot: Slot, on: Vec<String>) {
+        self.shown_on.insert((owner, slot), on);
+    }
+
+    /// Whether this pass draws a monitor the slot's part is on; true of one
+    /// that is on none, or that nothing was said of.
+    /// `state::tests::real_client::an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other`.
+    pub(crate) fn shown_here(
+        &self,
+        owner: &Owner,
+        slot: Slot,
+        drawing: &crate::drawing::Drawing,
+    ) -> bool {
+        self.shown_on.is_empty()
+            || self
+                .shown_on
+                .get(&(owner.clone(), slot))
+                .is_none_or(|on| on.is_empty() || on.iter().any(|monitor| drawing.draws(monitor)))
+    }
+
+    /// Every result `(owner, slot)` has is drawn from a capture holding
+    /// `inside`: seen with it (`effect::element::Watch`).
+    pub(crate) fn drawn_from(&mut self, owner: &Owner, slot: Slot, inside: &super::element::Watch) {
+        let own = self
+            .ready
+            .iter_mut()
+            .filter(|((each, at), _)| each == owner && *at == slot)
+            .map(|(_, ready)| ready);
+        let on = self
+            .on
+            .iter_mut()
+            .filter(|((each, at, _), _)| each == owner && *at == slot)
+            .map(|(_, ready)| ready);
+        for ready in own.chain(on).flatten() {
+            ready.element = ready.element.clone().watched(inside.clone());
+        }
     }
 
     /// A pane reaches as far as the furthest of its slots' results; a

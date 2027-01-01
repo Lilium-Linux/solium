@@ -388,6 +388,8 @@ pub(crate) struct Warped {
     /// What it is drawn through in place of `program`: its present
     /// geometry's pixels, once they compiled ([`present_pixels`]).
     pixels: Option<crate::warp::Pixels>,
+    /// The effects that move on their own in its capture, seen when it is.
+    seen: crate::effect::element::Watch,
 }
 
 /// What a warp's mesh and its pixels are a function of, in global space, so
@@ -1330,6 +1332,7 @@ pub(crate) fn prepare(
         state,
         renderer,
         drawn: crate::effect::store::Drawn::default(),
+        inside: Vec::new(),
         warps: Vec::new(),
         overs: Vec::new(),
         hidden: Vec::new(),
@@ -1504,6 +1507,13 @@ struct Gpu<'a> {
     /// Each self input this pass, kept or drawn: what the chains read
     /// (`effect::store::tests::drawn_tells_an_input_redrawn_this_pass_from_one_kept`).
     drawn: crate::effect::store::Drawn,
+    /// The effects that move on their own inside each self input that holds
+    /// any, which its slot's result stands for ([`take_seen`]).
+    inside: Vec<(
+        crate::effect::plan::Owner,
+        Slot,
+        crate::effect::element::Watch,
+    )>,
     warps: Vec<Warped>,
     overs: Vec<Warped>,
     hidden: Vec<crate::pane::PaneId>,
@@ -1746,7 +1756,7 @@ impl Phases for Gpu<'_> {
             if Nest::of(&input.owner, crate::effect::rules::Tier::Own) != nest {
                 continue;
             }
-            let Some(job) = crate::offscreen::part_job(
+            let Some(mut job) = crate::offscreen::part_job(
                 state,
                 renderer,
                 input.owner.clone(),
@@ -1758,6 +1768,10 @@ impl Phases for Gpu<'_> {
             ) else {
                 continue;
             };
+            let inside = take_seen(&mut job.elements);
+            if !inside.is_empty() {
+                self.inside.push((input.owner.clone(), input.slot, inside));
+            }
             // The size it is drawn at, in the corner of a target with room
             // (`offscreen::draw`, #428).
             let size = (
@@ -1795,6 +1809,7 @@ impl Phases for Gpu<'_> {
             state,
             renderer,
             drawn,
+            inside,
             pass,
             ..
         } = self;
@@ -1831,6 +1846,11 @@ impl Phases for Gpu<'_> {
             let mut runner = GlRunner::new(renderer, carrier, timer.as_mut());
             run_slots(&mut cx, pool, &mut runner, slots, drawn, nest);
         });
+        // Every result made so far that is drawn from a capture with an effect
+        // in it that moves is seen with it.
+        for (owner, slot, inside) in inside.iter() {
+            slots.drawn_from(owner, *slot, inside);
+        }
         // A suffix that waited for its next tick is run on a later pass even
         // if nothing else on screen asks for one:
         // `effect::store::tests::a_moving_parts_suffix_runs_at_most_motion_hz_times_a_second`.
@@ -1842,6 +1862,7 @@ impl Phases for Gpu<'_> {
     fn warps(&mut self, slots: &Slots) {
         let (state, renderer) = (&mut *self.state, &mut *self.renderer);
         let mut jobs = Vec::new();
+        let mut inside = Vec::new();
         for (pane, window) in state.on_screen() {
             // Nothing captured means nothing to keep. A pane holds the targets it
             // was last captured into between frames -- megabytes of them -- and
@@ -2062,7 +2083,11 @@ impl Phases for Gpu<'_> {
                 if let Some(held) = panes.get_mut(pane) {
                     held.captures_mut().keep(kinds, pool);
                 }
-                if let Some(job) = job {
+                if let Some(mut job) = job {
+                    let held = take_seen(&mut job.elements);
+                    if !held.is_empty() {
+                        inside.push((pane, held));
+                    }
                     // The slots its capture holes, drawn beneath its warp
                     // (Ruling F37), read before the job is drawn or kept.
                     let holes = holes_in(&job.elements);
@@ -2082,6 +2107,7 @@ impl Phases for Gpu<'_> {
                             grid,
                             under,
                             pixels,
+                            seen: crate::effect::element::Watch::default(),
                         });
                     } else {
                         jobs.push((
@@ -2105,6 +2131,7 @@ impl Phases for Gpu<'_> {
                             grid,
                             under: Vec::new(),
                             pixels,
+                            seen: crate::effect::element::Watch::default(),
                         });
                     } else {
                         jobs.push((job, Then::Over(program, pane, shape, part, grid, pixels)));
@@ -2147,6 +2174,7 @@ impl Phases for Gpu<'_> {
                         grid,
                         under,
                         pixels,
+                        seen: crate::effect::element::Watch::default(),
                     });
                 }
                 Then::Over(program, pane, shape, part, grid, pixels) => {
@@ -2161,8 +2189,14 @@ impl Phases for Gpu<'_> {
                         grid,
                         under: Vec::new(),
                         pixels,
+                        seen: crate::effect::element::Watch::default(),
                     });
                 }
+            }
+        }
+        for (pane, held) in inside {
+            if let Some(warped) = self.warps.iter_mut().find(|warped| warped.pane == pane) {
+                warped.seen = held;
             }
         }
     }
@@ -2360,6 +2394,22 @@ fn warp_commit(
         .get_mut(pane)
         .map(|held| held.captures_mut().warp_commit_for(kind, shape, redrawn))
         .unwrap_or_default()
+}
+
+/// What the effects among `elements` mark as they are drawn, taken from them
+/// as they go into a capture, for whatever draws the capture
+/// (`effect::element::Watch`).
+/// `effect::element::region_tests::what_is_inside_a_capture_is_seen_only_when_the_capture_is`.
+fn take_seen(elements: &mut [Element]) -> crate::effect::element::Watch {
+    let mut all = crate::effect::element::Watch::default();
+    for element in elements {
+        match element {
+            Element::Effect(effect) => all.add(effect.take_seen()),
+            Element::Crossfade(crossfade) => all.add(crossfade.take_seen()),
+            _ => {}
+        }
+    }
+    all
 }
 
 /// The slots a pane's capture holes, topmost first: each `Hole` among the
@@ -3112,6 +3162,22 @@ fn record_box(
         }
         slots.set_places(owner.clone(), slot, places);
     }
+    if chain.animate
+        && let Some(rect) = part_rect(state, &found)
+    {
+        let on = state
+            .space
+            .outputs()
+            .filter(|output| {
+                state
+                    .space
+                    .output_geometry(output)
+                    .is_some_and(|screen| screen.overlaps(rect))
+            })
+            .map(smithay::output::Output::name)
+            .collect();
+        slots.set_shown_on(owner.clone(), slot, on);
+    }
     slots.set_box(owner, slot, part);
 }
 
@@ -3514,9 +3580,12 @@ pub(crate) fn run_slots(
         state.seen = cx.pass;
         // A chain that moves on its own, and was seen where it last stood,
         // counts as redrawn: it runs at this frame's time, whatever
-        // `motion_hz` says of parts that are only resized (#210).
-        let redrawn =
-            crate::effect::store::watch(&mut state.drawn, chain.animate, &cx.moving) || redrawn;
+        // `motion_hz` says of parts that are only resized (#210). Not in a
+        // pass for other monitors than its own, which would leave its own
+        // showing the time a faster one's frame was drawn at.
+        let moves = slots.shown_here(&owner, slot, &cx.drawing)
+            && crate::effect::store::watch(&mut state.drawn, chain.animate, &cx.moving);
+        let redrawn = moves || redrawn;
         // Run again only when its input was redrawn, its params changed or
         // its box changed size; a T0 chain whose box only changed size, run
         // already in this tick of `effects.motion_hz`, draws its last result
@@ -6946,7 +7015,8 @@ fn push_warp(
                                 frame.opacity,
                                 program,
                             )
-                            .with_pixels(warped.pixels.clone()),
+                            .with_pixels(warped.pixels.clone())
+                            .holding(warped.seen.clone()),
                         ));
                         // Beneath the warp, in its capture's order, through
                         // its mesh, each fragment reading the backdrop where
