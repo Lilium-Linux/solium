@@ -584,9 +584,11 @@ pictures, which would otherwise hold themselves.
 What a picture does not have: the glass or blur behind a translucent window in
 a picture of that window alone, where `color` is, and the materials of other
 scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
-sees the hole and not the picture. A thumbnail whose own `opacity` is below 1
-over an opaque card lets a little of the desktop through; fade the card with
-it, or put the picture in an item that is faded with what is under it.
+sees the hole and not the picture. On a card, a `Rectangle` of one colour the
+item is in, nothing of the desktop shows through the edge of the picture or
+through one whose own `opacity` is below 1
+(`thumbnail::tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`);
+over anything else the scene draws under it, a little does.
 
 <a id="morphs"></a>
 ### One thing in two scenes

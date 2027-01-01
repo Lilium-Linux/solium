@@ -45,6 +45,7 @@ struct Raw {
     material_revision: u64,
     picture: *const c_char,
     picture_color: [f64; 4],
+    picture_card: f64,
     width: f64,
     height: f64,
     corners: [f64; 8],
@@ -63,6 +64,7 @@ impl Raw {
         material_revision: 0,
         picture: std::ptr::null(),
         picture_color: [0.0; 4],
+        picture_card: 0.0,
         width: 0.0,
         height: 0.0,
         corners: [0.0; 8],
@@ -96,6 +98,8 @@ pub(crate) struct Region {
     pub(crate) picture: Option<crate::thumbnail::Subject>,
     /// What is under its picture where that is see-through, premultiplied.
     pub(crate) under: [f32; 4],
+    /// How opaque the card is that its picture is on, its opacity with it.
+    pub(crate) card: f64,
     /// The item's own size, before any transform.
     pub(crate) size: Size<f64, Logical>,
     /// Where its corners are drawn: top-left, top-right, bottom-right and
@@ -191,6 +195,7 @@ impl From<&Raw> for Region {
             revision: raw.material_revision,
             picture: crate::thumbnail::Subject::read(&text(raw.picture)),
             under: raw.picture_color.map(colour),
+            card: raw.picture_card,
             size: (raw.width, raw.height).into(),
             corners: [
                 (ax, ay).into(),
@@ -388,6 +393,40 @@ mod tests {
             assert_eq!(without, None, "a scene without regions was read");
             let moved = moved.expect("moved");
             assert!((moved[0].bounds().loc.x - 30.5).abs() < 1e-9);
+        });
+    }
+
+    /// **A thumbnail knows how opaque the card it is on is**: the rectangles
+    /// it is in whole, each as faded as it is drawn, and none it sticks out
+    /// of.
+    #[test]
+    fn a_thumbnail_knows_how_opaque_the_card_it_is_on_is() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-card",
+                r##"Rectangle { width: 200; height: 100; color: "#80000000"
+                    Item { opacity: 0.5
+                        Rectangle { width: 100; height: 50; color: "black"
+                            Thumbnail { width: 50; height: 20; window: 1 }
+                            Thumbnail { width: 150; height: 20; window: 2 }
+                            Thumbnail { width: 250; height: 20; window: 3 } } } }"##,
+            );
+            let read = scene.read_regions().expect("new");
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            let half = 128.0 / 255.0;
+            for (width, wanted) in [
+                (50.0, 1.0 - (1.0 - half) * 0.5),
+                (150.0, half),
+                (250.0, 0.0),
+            ] {
+                let card = read
+                    .iter()
+                    .find(|each| (each.size.w - width).abs() < 1e-9)
+                    .map(|each| each.card)
+                    .expect("read");
+                assert!((card - wanted).abs() < 1e-3, "{width}: {card}");
+            }
         });
     }
 

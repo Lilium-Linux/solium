@@ -229,13 +229,15 @@ pub(crate) fn scene_job(
         scale,
     )?];
     // What its thumbnails show, beneath it here as it is on the desktop.
-    if let Some((drawn, alpha)) = crate::render::surface_drawn_at(state, id, output) {
+    if let Some((drawn, alpha)) = crate::render::surface_drawn_at(state, id, output)
+        && let Some(corner) = state.on_a_pixel(output, drawn.loc)
+    {
         let plain = if alpha > 0.0 { 1.0 / alpha } else { 0.0 };
         crate::render::picture_elements(
             state,
             id,
             output,
-            (drawn.loc, scale),
+            (corner, scale),
             plain,
             true,
             &mut elements,
@@ -584,7 +586,7 @@ pub(crate) fn xray_job(
             &mut elements,
         );
         if let Some(id) = scene {
-            let from = (screen.loc, scale);
+            let from = (screen.loc.to_f64(), scale);
             crate::render::picture_elements(state, id, output, from, 1.0, false, &mut elements);
         }
     }
@@ -744,7 +746,7 @@ fn desktop_elements(
                 state,
                 id,
                 output,
-                (area.loc, scale),
+                (area.loc.to_f64(), scale),
                 1.0,
                 false,
                 &mut elements,

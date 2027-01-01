@@ -19,6 +19,7 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         revision,
         picture: None,
         under: [0.0; 4],
+        card: 0.0,
         size: (w, h).into(),
         corners: [
             (x, y).into(),
@@ -331,4 +332,40 @@ fn a_region_is_placed_where_its_surface_is_carried() {
     assert_eq!((placed.bounds.size.w, placed.bounds.size.h), (50.0, 100.0));
     let place = &slots.places(&Owner::Region(id, on.to_owned(), 8), Slot::Behind)[0];
     assert_eq!(place.part.radii, [0.0; 4], "its upright box is not rounded");
+}
+
+/// **A region is on the pixels its scene is**: a scene whose corner falls
+/// between two pixels of a monitor at 1.5 is drawn from the next whole one,
+/// and what is drawn for its items goes with it.
+#[test]
+fn a_region_is_on_the_pixels_its_scene_is() {
+    fx2_fixture!(fixture, "regions-pixels");
+    let on = "fx2-regions-pixels";
+    let screen = a_screen(&mut fixture.state, on, (1920, 0));
+    let scale = smithay::output::Scale::Fractional(1.5);
+    screen.change_current_state(None, None, Some(scale), None);
+    let id = shell(&mut fixture, on);
+    let mut across = |x: i32| {
+        // In place: its stand-in stays.
+        let _ = fixture
+            .state
+            .surfaces
+            .declare(crate::scripted::Declaration::for_test(
+                "shell",
+                std::path::PathBuf::from("/nonexistent/shell.qml"),
+                crate::scripted::Layer::Top,
+                crate::scripted::On::Rect(Rectangle::new((x, 30).into(), (301, 200).into())),
+            ));
+        let plain = region(7, "plain", None, 1);
+        let _ = pass(&mut fixture, id, on, vec![plain]);
+        let placed = fixture.state.region_at(id, &screen, 7).expect("placed");
+        // The item's own place, 10.25, is as it is.
+        (placed.bounds.loc.x - 1920.0) * 1.5 - 10.25 * 1.5
+    };
+    // 21 by 1.5 is 31.5, drawn from 32; 20 is on a pixel already.
+    let drawn = (across(1941), across(1940));
+    assert!(
+        (drawn.0 - 32.0).abs() < 1e-6 && (drawn.1 - 30.0).abs() < 1e-6,
+        "{drawn:?}"
+    );
 }

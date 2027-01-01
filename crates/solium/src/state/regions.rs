@@ -150,16 +150,19 @@ impl Solium {
     pub(crate) fn read_regions(&mut self) {
         let mut read = Vec::new();
         let mut live = Vec::new();
+        let any = !self.regions.held.is_empty();
         for surface in self.surfaces.iter_mut() {
             let id = surface.id();
             surface.read_regions(&mut |monitor, regions| {
-                live.push((id, monitor.to_owned()));
+                if any {
+                    live.push((id, monitor.to_owned()));
+                }
                 if let Some(regions) = regions {
                     read.push(((id, monitor.to_owned()), regions));
                 }
             });
         }
-        if !self.regions.held.is_empty() {
+        if any {
             let gone: Vec<_> = self
                 .regions
                 .held
@@ -387,7 +390,7 @@ impl Solium {
     pub(crate) fn region_at(&self, id: SurfaceId, output: &Output, item: u32) -> Option<Placed> {
         let region = self.regions.get(id, &output.name(), item)?;
         let (area, alpha) = crate::render::surface_drawn_at(self, id, output)?;
-        let shift = area.loc.to_f64();
+        let shift = self.on_a_pixel(output, area.loc)?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "an opacity, given to GL as a float"
@@ -418,6 +421,23 @@ impl Solium {
             clip,
             alpha,
         })
+    }
+
+    /// Where a scene whose corner is at `loc` is drawn: a scene is a picture
+    /// laid on whole pixels of its monitor, which at a fractional scale are
+    /// not always where its logical corner is, and what is drawn for its items
+    /// goes where they are.
+    /// `tests::real_client::regions::a_region_is_on_the_pixels_its_scene_is`.
+    pub(crate) fn on_a_pixel(
+        &self,
+        output: &Output,
+        loc: Point<i32, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        let screen = self.space.output_geometry(output)?.loc;
+        let scale = output.current_scale().fractional_scale();
+        let at: Point<i32, smithay::utils::Physical> =
+            (loc - screen).to_f64().to_physical(scale).to_i32_round();
+        Some(screen.to_f64() + at.to_f64().to_logical(scale))
     }
 
     /// Tell each item whether something is drawn behind it this frame, as it

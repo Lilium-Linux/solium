@@ -6489,7 +6489,8 @@ pub(crate) fn elements(
                 &mut elements,
             );
             if let Some((id, on)) = scene {
-                picture_elements(state, id, on, (screen.loc, scale), 1.0, true, &mut elements);
+                let from = (screen.loc.to_f64(), scale);
+                picture_elements(state, id, on, from, 1.0, true, &mut elements);
                 let under = (Slot::Behind, screen, scale);
                 region_elements(state, &prepared.slots, id, on, under, &mut elements);
             }
@@ -6623,7 +6624,7 @@ fn region_elements(
 /// What the `Thumbnail`s of a scene's instance on `output` show, onto `into`,
 /// topmost first as the scene's other items are: each beneath the scene,
 /// through the hole its item keeps there, where the item is this frame.
-/// `from` is what of the desktop the target's corner is, and its scale;
+/// `origin` is what of the desktop the target's corner is, and its scale;
 /// `alpha` what the scene is drawn at less than its own. `all` false leaves
 /// out the pictures of monitors and workspaces, for a target such a picture
 /// is itself made of.
@@ -6631,7 +6632,7 @@ pub(crate) fn picture_elements(
     state: &Solium,
     id: crate::scripted::SurfaceId,
     output: &smithay::output::Output,
-    (from, scale): (Point<i32, Logical>, f64),
+    (origin, scale): (Point<f64, Logical>, f64),
     alpha: f32,
     all: bool,
     into: &mut Vec<Element>,
@@ -6661,7 +6662,6 @@ pub(crate) fn picture_elements(
         ) else {
             continue;
         };
-        let origin = from.to_f64();
         let at = |corner: Point<f64, Logical>| (corner - origin).to_physical(scale);
         let (size, mesh) = match placed.turned {
             Some(corners) => (
@@ -6690,17 +6690,15 @@ pub(crate) fn picture_elements(
         } else {
             0.0
         };
-        let weight = crate::thumbnail::weight(
-            region.own_opacity,
-            inherited,
-            f64::from(surface_alpha * alpha),
-        );
+        let surface = f64::from(surface_alpha * alpha);
+        let share =
+            crate::thumbnail::Share::of((region.own_opacity, inherited, surface), region.card);
         into.extend(
             Picture::new(
                 drawn_as,
                 capture,
                 (mesh, shape, clip),
-                (weight, region.under),
+                (share, region.under),
                 program,
             )
             .map(Element::Picture),
