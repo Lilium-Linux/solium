@@ -1562,3 +1562,241 @@ fn on_two_monitors_a_fullscreen_window_covers_only_its_own_monitors_bar() {
          the press, what the press is)"
     );
 }
+
+/// What the desk's monitor draws, by [`crate::render::on_screen`]: the
+/// namespace, name or "pane" of each, topmost first.
+fn shown(desk: &Desk) -> Vec<String> {
+    crate::render::on_screen(&desk.state, screen(), desk.state.clock.now())
+        .iter()
+        .flat_map(|each| match each {
+            Stacked::Layer(surface, _) => vec![surface.namespace().to_owned()],
+            Stacked::Surface(id, ..) => vec![
+                desk.state
+                    .surfaces
+                    .get(*id)
+                    .expect("live")
+                    .name()
+                    .to_owned(),
+            ],
+            Stacked::Panes(nodes) => nodes.iter().map(|_| "pane".to_owned()).collect(),
+        })
+        .collect()
+}
+
+fn owner(desk: &Desk) -> Option<crate::owner::Owner> {
+    desk.state.owner_on(screen(), desk.state.clock.now())
+}
+
+/// The fullscreen window's client says nothing shows through it, with a new
+/// buffer: Smithay reads the region anew only with one.
+fn hides_what_is_behind(desk: &mut Desk, surface: &wl_surface::WlSurface) {
+    say_opaque(&desk.client, &desk.qh, surface);
+    commit_buffer(&desk.client, &desk.qh, surface, 1920, 1080);
+    desk.pump();
+}
+
+/// A fullscreen window its client says is opaque, over a bar, a wallpaper
+/// and another window.
+fn a_game_over_a_desktop(desk: &mut Desk) -> Opened {
+    scripted(desk, "bar", Scripted::Top, strip(0, 1920));
+    scripted(desk, "wallpaper", Scripted::Background, screen());
+    let under = desk.open_surface();
+    let window = window_of(desk, under.pane);
+    desk.state.space.map_element(window, (500, 10), false);
+    desk.state.space.refresh();
+    landed(desk);
+    let (game, _) = fullscreen(desk, (100, 100));
+    hides_what_is_behind(desk, &game.surface);
+    game
+}
+
+/// **A fullscreen window at rest owns its monitor** (#244): one see-through
+/// owns it without being all the frame is, bars left over it do not take it
+/// away, and it is gone with the window's leaving, from that moment, while the
+/// session is locked, and for a monitor the window is not on.
+#[test]
+fn a_fullscreen_window_at_rest_owns_its_monitor() {
+    let mut desk = Desk::new();
+    assert_eq!(owner(&desk), None, "an empty monitor");
+    let (game, _) = fullscreen(&mut desk, (100, 100));
+    let held = owner(&desk).expect("a fullscreen window at rest owns it");
+    assert_eq!(
+        (held.pane, held.see_through, held.scanout),
+        (game.pane, true, false),
+        "its client never said it hides what is behind it"
+    );
+    hides_what_is_behind(&mut desk, &game.surface);
+    let held = owner(&desk).expect("still");
+    assert_eq!((held.see_through, held.scanout), (false, true));
+
+    desk.state.fullscreen_covers = crate::stack::Covers::Nothing;
+    assert!(owner(&desk).is_some(), "bars over it do not take it away");
+    desk.state.fullscreen_covers = crate::stack::Covers::Top;
+
+    let elsewhere = Rectangle::new((1920, 0).into(), (1920, 1080).into());
+    assert_eq!(desk.state.owner_on(elsewhere, desk.state.clock.now()), None);
+
+    game.toplevel.unset_fullscreen();
+    desk.pump();
+    assert_eq!(owner(&desk), None, "it is leaving");
+}
+
+/// **Nothing behind a window that owns its monitor is drawn** (#244): the
+/// frame is the window, with the bar under it, the wallpaper and the window
+/// below left out. With `fullscreen.scanout` off everything is in it again,
+/// and what is over the window is in it either way.
+#[test]
+fn nothing_behind_a_window_that_owns_its_monitor_is_drawn() {
+    let mut desk = Desk::new();
+    a_game_over_a_desktop(&mut desk);
+    assert_eq!(shown(&desk), ["pane"]);
+    scripted(&mut desk, "toast", Scripted::Overlay, strip(0, 300));
+    assert_eq!(shown(&desk), ["toast", "pane"]);
+    desk.state.fullscreen.scanout = false;
+    assert_eq!(
+        shown(&desk),
+        ["toast", "pane", "bar", "pane", "wallpaper"],
+        "the full frame"
+    );
+}
+
+/// **What is over a window that owns its monitor is named**: nothing, a
+/// script's surface by its name, and under `fullscreen.covers = "none"` the
+/// bar.
+#[test]
+fn what_is_over_a_window_that_owns_its_monitor_is_named() {
+    use crate::direct::{Outcome, Planes, Why, judge};
+    let mut desk = Desk::new();
+    a_game_over_a_desktop(&mut desk);
+    let said = |desk: &Desk, planes: Planes| {
+        let now = desk.state.clock.now();
+        judge(owner(desk).as_ref(), planes, |owner| {
+            desk.state.over_owner(owner, screen(), now)
+        })
+        .to_string()
+    };
+    let drawn = Planes {
+        direct: false,
+        elements: 1,
+        pointer: false,
+        format: false,
+    };
+    assert_eq!(
+        said(
+            &desk,
+            Planes {
+                direct: true,
+                ..drawn
+            }
+        ),
+        "direct"
+    );
+    assert_eq!(said(&desk, drawn), "refused", "alone, and still drawn");
+    assert_eq!(
+        said(
+            &desk,
+            Planes {
+                format: true,
+                ..drawn
+            }
+        ),
+        "format"
+    );
+    assert_eq!(
+        said(
+            &desk,
+            Planes {
+                pointer: true,
+                ..drawn
+            }
+        ),
+        "pointer"
+    );
+    assert_eq!(
+        said(
+            &desk,
+            Planes {
+                elements: 2,
+                ..drawn
+            }
+        ),
+        "parts"
+    );
+    desk.state.fullscreen_covers = crate::stack::Covers::Nothing;
+    assert_eq!(said(&desk, drawn), "over:bar");
+    scripted(&mut desk, "toast", Scripted::Overlay, strip(0, 300));
+    assert_eq!(said(&desk, drawn), "over:toast");
+    desk.state.fullscreen.scanout = false;
+    assert_eq!(said(&desk, drawn), "configured");
+    assert_eq!(
+        judge(None, drawn, |_| None),
+        Outcome::Desktop,
+        "no window owns it"
+    );
+    desk.state.fullscreen.scanout = true;
+    let mut owner = owner(&desk).expect("owned");
+    owner.see_through = true;
+    assert_eq!(
+        judge(Some(&owner), drawn, |_| None),
+        Outcome::Drawn(Why::SeeThrough)
+    );
+}
+
+/// **The tearing hint counts from the commit after it and goes with its
+/// object** (#37), and a window that gave it may tear only where the
+/// configuration lets it.
+#[test]
+fn the_tearing_hint_counts_from_the_commit_and_goes_with_its_object() {
+    use wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_v1::PresentationHint;
+    let mut desk = Desk::new();
+    let game = a_game_over_a_desktop(&mut desk);
+    let tears = |desk: &Desk| owner(desk).expect("owned").tearing;
+    let manager = desk
+        .client
+        .tearing
+        .clone()
+        .expect("wp_tearing_control_manager_v1 is advertised");
+    let control = manager.get_tearing_control(&game.surface, &desk.qh, ());
+    control.set_presentation_hint(PresentationHint::Async);
+    desk.pump();
+    assert!(!tears(&desk), "before the commit that carries it");
+    game.surface.commit();
+    desk.pump();
+    assert!(tears(&desk));
+    desk.state.fullscreen.tearing = false;
+    assert!(!tears(&desk), "the configuration says no");
+    desk.state.fullscreen.tearing = true;
+    control.destroy();
+    desk.pump();
+    assert!(tears(&desk), "destroyed, and not committed since");
+    game.surface.commit();
+    desk.pump();
+    assert!(!tears(&desk));
+    // And once it has gone the surface may have another.
+    let again = manager.get_tearing_control(&game.surface, &desk.qh, ());
+    again.set_presentation_hint(PresentationHint::Async);
+    game.surface.commit();
+    desk.pump();
+    assert!(tears(&desk));
+}
+
+/// **A game's next buffer is newer than the one shown, and a commit without
+/// one is not** (#37): what ends the rest of a monitor whose game had nothing
+/// new, so its frame is shown at once and a mouse moving over it draws none.
+#[test]
+fn a_games_next_buffer_is_newer_than_the_one_shown() {
+    use smithay::backend::renderer::utils::with_renderer_surface_state;
+    let mut desk = Desk::new();
+    let game = a_game_over_a_desktop(&mut desk);
+    let surface = owner(&desk).expect("owned").surface;
+    let shown = with_renderer_surface_state(&surface, |state| state.buffer().cloned())
+        .flatten()
+        .expect("a buffer");
+    assert!(!crate::tearing::newer(&surface, &shown));
+    game.surface.commit();
+    desk.pump();
+    assert!(!crate::tearing::newer(&surface, &shown), "no new buffer");
+    commit_buffer(&desk.client, &desk.qh, &game.surface, 1920, 1080);
+    desk.pump();
+    assert!(crate::tearing::newer(&surface, &shown));
+}

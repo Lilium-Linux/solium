@@ -36,7 +36,7 @@ use smithay::{
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
         },
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::{Event as _, InputEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
@@ -46,7 +46,9 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle, LoopSignal,
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode as Polled, PostAction,
+            RegistrationToken,
+            generic::Generic,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as _, Mode as DrmMode, ModeTypeFlags, connector, crtc},
@@ -59,7 +61,10 @@ use smithay::{
 };
 
 use smithay::backend::allocator::format::FormatSet;
-use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::{
+    wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
+    wayland_server::backend::GlobalId,
+};
 
 use crate::{
     power::{self, Lit, Step},
@@ -545,6 +550,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         handle: event_loop.handle(),
         active: true,
         chain: None,
+        look: None,
+        looking: false,
+        woken: Duration::ZERO,
+        watched: None,
     };
 
     // Whether the seat has been handed over yet.
@@ -587,16 +596,21 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // apart, and answering the wrong one's clients with this one's
             // timestamp is exactly what presentation-time exists to prevent.
             DrmEvent::VBlank(crtc) => {
-                let Some(screen) = state
-                    .screens
-                    .iter_mut()
-                    .find(|screen| screen.crtc == crtc)
+                let Some(screen) = state.screens.iter_mut().find(|screen| screen.crtc == crtc)
                 else {
                     // A flip from a CRTC we do not drive. Nothing to do with
                     // it, and nothing to be alarmed about either.
                     return;
                 };
-                match screen.compositor.frame_submitted() {
+                // One the pipeline knows nothing of: a game's buffer, flipped
+                // in beside it (`tearing.rs`). Built under no lock, since
+                // nothing owns a monitor under one.
+                let own = screen.tearing.landed();
+                let submitted = match own {
+                    Some(_) => Ok(None),
+                    None => screen.compositor.frame_submitted(),
+                };
+                match submitted {
                     // The frame that has just reached the screen, and the lock
                     // it was built under. Not "a flip after the lock": a
                     // frame queued before the lock can be the first to flip
@@ -605,6 +619,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     // `a_flip_already_in_flight_at_the_lock_does_not_count`
                     // plays this sequence through `Solium`; this wiring needs
                     // a GPU, and no test reaches it.
+                    Ok(_) if own.is_some() => {}
                     Ok(frame) => {
                         state
                             .solium
@@ -645,7 +660,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     // than answered with our own clock, because the client
                     // was told these timestamps are CLOCK_MONOTONIC and a
                     // realtime one would be off by the epoch.
-                    let Some(crate::pacing::Flip { seq: sequence, at: time }) = flip else {
+                    let Some(crate::pacing::Flip {
+                        seq: sequence,
+                        at: time,
+                    }) = flip
+                    else {
                         feedback.discarded();
                         screen.pending = false;
                         return;
@@ -666,7 +685,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                         time,
                         smithay::wayland::presentation::Refresh::fixed(refresh),
                         u64::from(sequence),
-                        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::Vsync,
+                        if own == Some(true) {
+                            Presented::empty()
+                        } else {
+                            Presented::Vsync
+                        },
                     );
                 }
                 // This screen's pipeline is free, and its clients may draw the
@@ -675,9 +698,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 screen.pending = false;
                 // The phase its vblanks keep, for a rest after a pass that
                 // queues nothing on it (`cadence.rs`).
-                screen.cadence.flipped(
-                    flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at),
-                );
+                screen
+                    .cadence
+                    .flipped(flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at));
                 state.send_frames();
                 // `owed` as well as the usual two: this screen may have been
                 // skipped while it was busy, and nothing else is going to ask
@@ -765,6 +788,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 for screen in &mut state.screens {
                     screen.pending = false;
                     screen.queued = None;
+                    screen.tearing.forget();
                 }
             }
             SessionEvent::ActivateSession => {
@@ -853,24 +877,36 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         "solium is up on the hardware -- run clients with WAYLAND_DISPLAY set to this"
     );
 
+    crate::stillness::hang(&state.handle)?;
+
     // A first frame, then the vblank drives the rest.
     state.render();
 
     event_loop
-        .run(Some(Duration::from_millis(16)), &mut state, |state| {
+        // Woken by what happens, and by the timer `State::sleep` leaves for
+        // what has to be looked for. Ten seconds is for the case in which that
+        // timer could not be made.
+        .run(Some(Duration::from_secs(10)), &mut state, |state| {
             // Drawn when something has changed, and not otherwise. The test
             // used to be "is any window's drawn rect non-empty", which is true
             // of every mapped window forever: a completely still screen was
             // being redrawn every tick, on a 260 Hz panel, for nothing.
             //
             // Client damage arrives as an event, so the loop is already awake
-            // when it matters; the timeout only governs how long it sleeps when
-            // nothing at all is happening.
+            // when it matters; how long it sleeps when nothing at all is
+            // happening is `stillness.rs`.
             // Before the frame is decided: a drag that moved since the last
             // one is applied once, here, however many times the mouse
             // reported it. See `settle_resize`.
             // And a move drag's last motion, told once (#452).
             crate::input::operation::end_of_pass(&mut state.solium);
+            // A game that tears waits out no rest: its frame is shown as soon as
+            // there is one (`Tearing::fresh`).
+            for screen in &mut state.screens {
+                if screen.tearing.fresh() {
+                    screen.cadence.wake();
+                }
+            }
             // What this pass told the window manager without waiting (its
             // fingers, its drags), sent, and answered in time for the
             // frame when one is about to be drawn: `wm::before_frame`.
@@ -914,8 +950,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             }
             state.solium.popups.cleanup();
             // Who has been idle long enough to be told about it. Once a frame
-            // rather than on a timer: both loops wake at least every 16 ms, and
-            // a notification that arrives up to one frame late is a notification
+            // rather than on a timer: a still loop looks once a second, and a
+            // notification that arrives up to a second late is a notification
             // about somebody having left the room.
             crate::idle::settle(&mut state.solium);
             // What logind's `Lock` and sleep signals ask for: see `logind.rs`.
@@ -957,6 +993,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             let coming = state.frame_coming();
             state.qt.arm(coming);
             let _ = state.solium.display_handle.flush_clients();
+            state.sleep();
         })
         // The totals however the loop ended: a session that died is the one
         // whose numbers are wanted. This needs a session, and no test
@@ -1046,7 +1083,17 @@ struct Screen {
     /// The mode, rotation and variable refresh it was lit with: a screen
     /// the arrangement now wants lit otherwise is lit again (#51,
     /// `monitor::Arrangement::lit_as`).
-    lit_with: (DrmMode, Transform, Option<bool>),
+    lit_with: (DrmMode, Transform, Option<crate::vrr::Vrr>),
+    /// Variable refresh, as it is now. See [`Self::follow`].
+    vrr: crate::vrr::Live,
+    /// A game's frames shown as soon as they are finished, beside the
+    /// pipeline (#37).
+    tearing: crate::tearing::Tearing,
+    /// Makes a framebuffer of a client's buffer, for `tearing`; the one in
+    /// `compositor` is its own.
+    exporter: GbmFramebufferExporter<DrmDeviceFd>,
+    /// What the log last heard of how its frames reach it (`direct.rs`).
+    told_outcome: crate::direct::Told,
 }
 
 impl Screen {
@@ -1054,6 +1101,88 @@ impl Screen {
     /// and it is not resting after a pass that queued nothing (`cadence.rs`).
     fn ready(&self, now: Duration) -> bool {
         !self.pending && !self.cadence.resting(now)
+    }
+
+    /// Switch variable refresh for a frame `owner` owns, or nobody does
+    /// (#243): on the very pass that draws it, so the change goes with the
+    /// frame. Whether this frame carries a switch. The rule is
+    /// `vrr::tests::it_is_switched_once_as_a_window_comes_and_once_as_it_goes`;
+    /// the switch needs a display, and no test reaches it.
+    fn follow(&mut self, owner: Option<&crate::owner::Owner>) -> bool {
+        let Some(on) = self.vrr.change(owner.map(|owner| owner.vrr)) else {
+            return self.vrr.switching();
+        };
+        match self.compositor.use_vrr(on) {
+            Ok(()) => {
+                tracing::info!(monitor = self.output.name(), on, "variable refresh rate");
+                self.vrr.switch(on);
+            }
+            Err(err) => {
+                // Not asked again until the monitor is lit again: it would be
+                // asked at every frame.
+                tracing::warn!(?err, monitor = self.output.name(), "could not set vrr");
+                self.vrr.asked = None;
+            }
+        }
+        self.vrr.switching()
+    }
+
+    /// The display refused a frame: whether that was for the switch of
+    /// variable refresh it carried, and is put right for the next frame. What
+    /// is done is `Live::refused`'s; the modeset is Smithay's, which makes one
+    /// of the next frame once what the display has is not what it is to have.
+    fn unswitch(&mut self) -> bool {
+        let Some(retry) = self.vrr.refused() else {
+            return false;
+        };
+        tracing::warn!(
+            monitor = self.output.name(),
+            ?retry,
+            "the display would not switch its variable refresh between two frames; from here it \
+             stays as vrr_modeset says"
+        );
+        if let crate::vrr::Retry::Back(on) = retry
+            && let Err(err) = self.compositor.use_vrr(on)
+        {
+            tracing::warn!(?err, monitor = self.output.name(), "could not set vrr back");
+        }
+        if let Err(err) = self.compositor.reset_state() {
+            tracing::warn!(
+                ?err,
+                monitor = self.output.name(),
+                "could not read the display's state"
+            );
+        }
+        true
+    }
+
+    /// A game's buffer put on the display past the pipeline, as `step` says.
+    fn flip(
+        &mut self,
+        game: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        buffer: smithay::backend::renderer::utils::Buffer,
+        step: crate::tearing::Step,
+    ) -> crate::tearing::Flip {
+        let plane = self.compositor.plane();
+        self.tearing.flip(
+            (self.compositor.surface().device_fd(), plane),
+            &self.exporter,
+            (game, buffer),
+            step,
+        )
+    }
+
+    /// Say how this frame reached the monitor: in the pass's `PACING` line
+    /// and record, and in the log when it has changed.
+    fn say(&mut self, outcome: &crate::direct::Outcome, now: Duration) {
+        if !crate::direct::wanted() {
+            return;
+        }
+        let name = self.output.name();
+        crate::pacing::scanned(&name, outcome);
+        if self.told_outcome.say(outcome, now) {
+            tracing::debug!(monitor = name, scanout = %outcome, "how this monitor is shown");
+        }
     }
 }
 
@@ -1116,9 +1245,85 @@ pub(crate) struct State {
     /// The loop, for the timers that tell a screen's clients they may draw
     /// after a pass that queued nothing there ([`State::answer_unqueued`]).
     handle: LoopHandle<'static, State>,
+    /// The next look at what does not wake the loop by itself, and when, on
+    /// the monotonic clock ([`State::sleep`]).
+    look: Option<(RegistrationToken, Duration)>,
+    /// This pass is that look and nothing else.
+    looking: bool,
+    /// When the loop was last woken by anything else.
+    woken: Duration,
+    /// The configuration's file watches in the loop ([`State::hear_files`]).
+    watched: Option<RegistrationToken>,
 }
 
 impl State {
+    /// Have the loop wake for a change of a watched file, by the descriptor of
+    /// the watches there are now: a reload ends the old ones, and theirs goes
+    /// from the loop with them, since nothing reads it any more
+    /// (`files::tests::a_reload_takes_the_watches_descriptor_back`).
+    fn hear_files(&mut self) {
+        let Some(watched) = self.solium.files.take_watched() else {
+            return;
+        };
+        if let Some(old) = self.watched.take() {
+            self.handle.remove(old);
+        }
+        let Some(watched) = watched else {
+            return;
+        };
+        let heard = self.handle.insert_source(
+            Generic::new(watched, Interest::READ, Polled::Level),
+            // Read by `files::settle`, in this same pass.
+            |_, _, _| Ok(PostAction::Continue),
+        );
+        match heard {
+            Ok(token) => self.watched = Some(token),
+            Err(err) => {
+                tracing::warn!(err = %err.error, "file changes are heard once a second");
+            }
+        }
+    }
+
+    /// Before the loop waits again: leave a timer for the next look at what
+    /// does not wake it by itself. How long is `stillness::sleep`'s and
+    /// `stillness::tests`'; the timer needs a session, and no test reaches it.
+    fn sleep(&mut self) {
+        self.hear_files();
+        let now = crate::pacing::monotonic_now();
+        if !std::mem::take(&mut self.looking) {
+            self.woken = now;
+        }
+        let drawing = self.active
+            && (self.solium.redraw
+                || self.animating
+                || self.screens.iter().any(|screen| screen.owed));
+        let sleep = crate::stillness::sleep(
+            drawing || self.solium.waits_on_ticks(),
+            now.saturating_sub(self.woken),
+            self.solium.next_due(),
+        );
+        let until = now + sleep;
+        // One sooner than needed is kept: it looks, and sleeps anew. So a
+        // busy loop arms one timer a tick and not one a pass.
+        if self.look.is_some_and(|(_, at)| at <= until) {
+            return;
+        }
+        if let Some((later, _)) = self.look.take() {
+            self.handle.remove(later);
+        }
+        let armed =
+            self.handle
+                .insert_source(Timer::from_duration(sleep), |_, (), state: &mut State| {
+                    state.look = None;
+                    state.looking = true;
+                    TimeoutAction::Drop
+                });
+        match armed {
+            Ok(token) => self.look = Some((token, until)),
+            Err(err) => tracing::warn!(err = %err.error, "could not arm the loop's next look"),
+        }
+    }
+
     /// Drive one connector: a DRM surface, an output, a display pipeline.
     ///
     /// Split out of `open_gpu` for hotplug. A monitor plugged in while the
@@ -1263,27 +1468,13 @@ impl State {
         // having VRR and not offering it over the cable in use is a thing
         // that happens, and hearing so from a log beats inferring it from
         // stutter.
-        let mut compositor = compositor;
-        if let Some(vrr) = self.solium.arrangement.vrr(&name) {
-            match compositor.vrr_supported(connector.handle()) {
-                Ok(VrrSupport::NotSupported) if vrr => tracing::warn!(
-                    monitor = name,
-                    "asked for vrr and this connector does not offer it"
-                ),
-                Ok(support) => match compositor.use_vrr(vrr) {
-                    Ok(()) => {
-                        tracing::info!(
-                            monitor = name,
-                            vrr,
-                            modeset = support == VrrSupport::RequiresModeset,
-                            "variable refresh rate"
-                        );
-                    }
-                    Err(err) => tracing::warn!(?err, monitor = name, "could not set vrr"),
-                },
-                Err(err) => tracing::warn!(?err, monitor = name, "could not ask about vrr"),
-            }
-        }
+        let vrr = self.light_vrr(&compositor, connector.handle(), &name);
+        let tearing = crate::tearing::Tearing::new(
+            compositor.surface().device_fd(),
+            compositor.plane(),
+            compositor.surface().is_legacy(),
+        );
+        tracing::info!(monitor = name, tearing = tearing.able(), "page flips");
 
         self.screens.push(Screen {
             output,
@@ -1300,9 +1491,57 @@ impl State {
             told: None,
             answering: false,
             cadence: crate::cadence::Cadence::default(),
-            lit_with: (mode, transform, self.solium.arrangement.vrr(&name)),
+            lit_with: (mode, transform, vrr.asked),
+            vrr,
+            tearing,
+            exporter: GbmFramebufferExporter::new(gbm.clone(), node.into()),
+            told_outcome: crate::direct::Told::default(),
         });
         true
+    }
+
+    /// What the monitor `name` is asked for and offers of variable refresh,
+    /// off to begin with: the first frame switches it ([`Screen::follow`]).
+    /// The questions are the driver's, and no test reaches them; what is made
+    /// of the answers is `vrr::tests`'.
+    fn light_vrr(
+        &self,
+        compositor: &Compositor,
+        connector: connector::Handle,
+        name: &str,
+    ) -> crate::vrr::Live {
+        use crate::vrr::{Offer, When};
+        let asked = self.solium.arrangement.vrr(name);
+        let mut live = crate::vrr::Live::new(asked);
+        let Some(vrr) = asked.filter(|vrr| vrr.when != When::Never) else {
+            return live;
+        };
+        live.offer = match compositor.vrr_supported(connector) {
+            Ok(VrrSupport::NotSupported) => {
+                tracing::warn!(
+                    monitor = name,
+                    "asked for vrr and this connector does not offer it"
+                );
+                Offer::No
+            }
+            Ok(VrrSupport::RequiresModeset) => {
+                if vrr.when == When::Fullscreen {
+                    tracing::info!(
+                        monitor = name,
+                        on = vrr.fallback_on,
+                        "vrr = \"fullscreen\": this display goes dark at every switch, so it \
+                         stays as vrr_modeset says"
+                    );
+                }
+                Offer::Modeset
+            }
+            Ok(VrrSupport::Supported) => Offer::Yes,
+            Err(err) => {
+                tracing::warn!(?err, monitor = name, "could not ask about vrr");
+                Offer::No
+            }
+        };
+        live
     }
 
     /// Stop driving one screen and take it out of the session.
@@ -1519,7 +1758,16 @@ impl State {
         // compositor below.
         #[expect(unsafe_code, reason = "EGLDisplay::new is unsafe by contract")]
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("creating the EGL display")?;
-        let context = EGLContext::new(&egl).context("creating the EGL context")?;
+        // At high priority, so a game with the GPU to itself does not hold up
+        // the frame that shows it: a hint, which a driver without
+        // `EGL_IMG_context_priority` never hears and another may refuse. A
+        // refused one is asked for again without it.
+        let context = EGLContext::new_with_priority(&egl, ContextPriority::High)
+            .or_else(|err| {
+                tracing::info!(?err, "no high-priority EGL context; an ordinary one");
+                EGLContext::new(&egl)
+            })
+            .context("creating the EGL context")?;
         #[expect(unsafe_code, reason = "GlesRenderer::new is unsafe by contract")]
         let mut renderer =
             unsafe { GlesRenderer::new(context) }.context("creating the renderer")?;
@@ -1788,6 +2036,7 @@ impl State {
                     // plays the step; the modeset needs a GPU).
                     if let Some(screen) = self.screens.get_mut(index) {
                         screen.compositor.reset_buffers();
+                        screen.tearing.forget();
                         screen.lit = power::after(Step::Wake, true);
                         tracing::info!(monitor = screen.output.name(), "display on");
                     }
@@ -1824,9 +2073,63 @@ impl State {
                 render::Picture::screen(area, scale),
             );
 
+            let owner = self.solium.owner_on(area, now);
             let Some(screen) = self.screens.get_mut(index) else {
                 continue;
             };
+            let switched = screen.follow(owner.as_ref());
+            // The one frame that may be shown past the pipeline: a game's own
+            // buffer and nothing else (`tearing.rs`). A change of variable
+            // refresh is the pipeline's to commit, so not on that frame.
+            let game = owner
+                .as_ref()
+                .filter(|owner| owner.tearing && owner.scanout && !switched)
+                .filter(|_| screen.tearing.able())
+                .and_then(|owner| {
+                    let buffer = crate::tearing::whole(&elements, renderer, &output)?;
+                    Some((owner.surface.clone(), buffer))
+                });
+            let mut step = screen.tearing.step(game.as_ref().map(|(game, _)| game));
+            if matches!(
+                step,
+                crate::tearing::Step::Show | crate::tearing::Step::Tear
+            ) && let Some((game, buffer)) = game
+            {
+                let _commit = crate::pacing::span(crate::pacing::Phase::Commit);
+                match screen.flip(&game, buffer, step) {
+                    crate::tearing::Flip::Queued => {
+                        screen.owed = false;
+                        screen.pending = true;
+                        // Not judged late: a frame that waits for no blank
+                        // has missed none.
+                        screen.queued = None;
+                        screen.pending_feedback = Some(self.solium.presentation_feedback(&output));
+                        screen.say(
+                            &if step == crate::tearing::Step::Tear {
+                                crate::direct::Outcome::Torn
+                            } else {
+                                crate::direct::Outcome::Direct
+                            },
+                            now,
+                        );
+                        pace.drew();
+                        continue;
+                    }
+                    // Nothing new of the game's: a rest, as after any pass
+                    // that queues nothing, or a game standing still would have
+                    // a pass drawn for every event of a mouse. Its next frame
+                    // ends it (`Tearing::fresh`).
+                    crate::tearing::Flip::Same => {
+                        screen.owed = false;
+                        self.answer_unqueued(index);
+                        self.rest(index);
+                        continue;
+                    }
+                    crate::tearing::Flip::Refused => {
+                        step = screen.tearing.step(None);
+                    }
+                }
+            }
             // Drawn now, whatever the outcome: an empty result means there was
             // nothing on this screen to draw, which settles the debt as surely
             // as a queued frame does.
@@ -1854,22 +2157,49 @@ impl State {
             // `SOLIUM_FULL_REDRAW`: every frame drawn whole, as a capture is,
             // so a picture that differs between the screen and a capture can
             // be pinned on damage or ruled out (#436).
-            if full_redraw() {
+            if full_redraw() || step == crate::tearing::Step::Back {
                 screen.compositor.reset_buffer_ages();
             }
             // Nothing on an overlay plane under a live backdrop (#209): its
             // cut is drawn from the elements, and an element scanned out
             // beneath the composited frame -- an underlay, with its
             // holepunch -- would show through the blur unblurred.
-            let flags = if self.solium.xrays.live_on(&screen.output.name()) {
+            let mut flags = if self.solium.xrays.live_on(&screen.output.name()) {
                 FrameFlags::DEFAULT.difference(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT)
             } else {
                 FrameFlags::DEFAULT
             };
-            let rendered =
-                screen
-                    .compositor
-                    .render_frame(renderer, &elements, [0.05, 0.05, 0.06, 1.0], flags);
+            // A window that has the monitor to itself: its buffer whatever
+            // its format, where the display reads it, rather than only in the
+            // one the pipeline draws in (#244); and nothing showing round it.
+            let alone = owner.as_ref().is_some_and(|owner| owner.scanout);
+            if alone {
+                flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
+            }
+            if screen.vrr.pointer_waits(owner.is_some()) {
+                flags |= FrameFlags::SKIP_CURSOR_ONLY_UPDATES;
+            }
+            // A switch of variable refresh goes with a frame of the pipeline's
+            // own, so that one the display refuses was refused for the switch:
+            // over a window's buffer, the buffer would take the blame and not
+            // be tried again.
+            if switched {
+                flags.remove(
+                    FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
+                        | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
+                );
+            }
+            if step == crate::tearing::Step::Enter {
+                flags = FrameFlags::empty();
+            }
+            let ground = if alone {
+                [0.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.05, 0.05, 0.06, 1.0]
+            };
+            let rendered = screen
+                .compositor
+                .render_frame(renderer, &elements, ground, flags);
             drop(gles);
             drop(frame);
             if let (Some(timer), Some(stamp)) = (self.solium.timer.as_mut(), stamp) {
@@ -1882,6 +2212,23 @@ impl State {
             // whether it can put this buffer on that plane -- and a single
             // number covering both would name the wrong one half the time.
             let _commit = crate::pacing::span(crate::pacing::Phase::Commit);
+            // How it reached the monitor, asked before the frame is queued:
+            // the answer borrows the pipeline.
+            let outcome = match &rendered {
+                Ok(result) if !result.is_empty && crate::direct::wanted() => Some(
+                    if step == crate::tearing::Step::Enter || (switched && owner.is_some()) {
+                        crate::direct::Outcome::Drawn(crate::direct::Why::Entering)
+                    } else {
+                        crate::direct::judge(
+                            owner.as_ref(),
+                            crate::direct::Planes::of(result, &elements),
+                            |owner| self.solium.over_owner(owner, area, now),
+                        )
+                    },
+                ),
+                _ => None,
+            };
+            let empty = matches!(&rendered, Ok(result) if result.is_empty);
             let queued = match rendered {
                 Ok(result) if !result.is_empty => {
                     // `SOLIUM_SCANOUT_DUMP`: this frame as the display gets
@@ -1899,6 +2246,7 @@ impl State {
                     }
                     match screen.compositor.queue_frame(built_under) {
                         Ok(()) => {
+                            screen.vrr.took();
                             screen.pending = true;
                             screen.queued = Some(crate::pacing::Queued {
                                 at: crate::pacing::monotonic_now(),
@@ -1922,6 +2270,9 @@ impl State {
                                 monitor = output.name(),
                                 "could not queue a frame"
                             );
+                            if screen.unswitch() {
+                                self.solium.redraw = true;
+                            }
                             false
                         }
                     }
@@ -1932,6 +2283,15 @@ impl State {
                     false
                 }
             };
+            // An empty result is a display that already shows this frame, so
+            // a game may follow it as it may one that was queued. Not so after
+            // `Back`, which must put another buffer in the place of the game's.
+            if queued || (empty && step != crate::tearing::Step::Back) {
+                screen.tearing.drawn(step);
+            }
+            if let Some(outcome) = outcome.filter(|_| queued) {
+                screen.say(&outcome, now);
+            }
             // A pass that queued nothing has no flip coming to tell this
             // screen's clients they may draw, so it tells them itself, a
             // refresh after they were last told: a commit that carried no new
@@ -2028,6 +2388,9 @@ impl State {
             }
         };
         screen.pending = queued;
+        if queued {
+            screen.tearing.drawn(crate::tearing::Step::Back);
+        }
         screen.lit = power::after(Step::Blank, queued);
         if !queued {
             // No flip is coming to ask for the next step, so the loop does:

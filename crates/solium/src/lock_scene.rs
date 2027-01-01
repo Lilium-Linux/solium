@@ -690,6 +690,12 @@ impl LockScenes {
         self.enter_until.is_some()
     }
 
+    /// Whether an entry, an exit or a peek is under way, each of which ends at
+    /// a time of its own.
+    pub(crate) const fn in_motion(&self) -> bool {
+        self.enter_until.is_some() || self.exit.is_some() || self.peek.is_some()
+    }
+
     /// Whether an entry under way has reached its bound by `now`.
     fn enter_over(&self, now: Duration) -> bool {
         self.enter_until.is_some_and(|until| now >= until)

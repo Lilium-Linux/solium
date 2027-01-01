@@ -154,6 +154,11 @@ pub(crate) struct Power {
 }
 
 impl Power {
+    /// Whether any monitor is off.
+    pub(crate) const fn any_off(&self) -> bool {
+        !self.off.is_empty()
+    }
+
     /// Whether `output` has been asked to be off.
     pub(crate) fn is_off(&self, output: &Output) -> bool {
         self.off.contains(output)

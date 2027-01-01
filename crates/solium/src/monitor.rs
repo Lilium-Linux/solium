@@ -146,10 +146,10 @@ pub(crate) struct Placement {
     pub(crate) mode: Wanted,
     /// Whether to ask for variable refresh rate.
     ///
-    /// `None` leaves it alone, which on every driver means off. Worth being a
-    /// three-state rather than a bool so that a monitor mentioned for its
-    /// position does not silently have VRR turned off for it.
-    pub(crate) vrr: Option<bool>,
+    /// `None` leaves it alone, which on every driver means off, so a monitor
+    /// mentioned for its position does not silently have VRR turned off for
+    /// it. When it is on is `crate::vrr`'s.
+    pub(crate) vrr: Option<crate::vrr::Vrr>,
     /// Rotation and flipping. A monitor stood on its end is `"90"`.
     pub(crate) transform: Option<Transform>,
     /// Whether to drive it at all. A connected monitor that is switched off
@@ -175,7 +175,13 @@ pub(crate) struct Layout {
 
 /// One monitor as it is to be lit: its name, whether it is on, its mode, its
 /// rotation and its variable refresh. See [`Arrangement::lit_as`].
-pub(crate) type Lit = (String, bool, Wanted, Option<Transform>, Option<bool>);
+pub(crate) type Lit = (
+    String,
+    bool,
+    Wanted,
+    Option<Transform>,
+    Option<crate::vrr::Vrr>,
+);
 
 /// The arrangement a script asked for.
 ///
@@ -239,7 +245,7 @@ impl Arrangement {
     }
 
     /// Whether this connector was asked for variable refresh rate.
-    pub(crate) fn vrr(&self, name: &str) -> Option<bool> {
+    pub(crate) fn vrr(&self, name: &str) -> Option<crate::vrr::Vrr> {
         self.find(name)?.vrr
     }
 
@@ -650,7 +656,9 @@ mod tests {
                 }) as fn(&mut Placement),
             ),
             ("a rotation", |place| place.transform = Some(Transform::_90)),
-            ("vrr", |place| place.vrr = Some(true)),
+            ("vrr", |place| {
+                place.vrr = Some(crate::vrr::Vrr::new(crate::vrr::When::Always));
+            }),
             ("off", |place| place.enabled = false),
         ] {
             assert_ne!(base.lit_as(), with(change).lit_as(), "{what}");

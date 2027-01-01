@@ -1594,7 +1594,7 @@ fn the_shipped_fullscreen_setting_reaches_the_compositor() {
             .commands
             .into_iter()
             .filter_map(|command| match command {
-                Command::Fullscreen(covers) => Some(covers),
+                Command::Fullscreen(covers, _) => Some(covers),
                 _ => None,
             })
             .collect();

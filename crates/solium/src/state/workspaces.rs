@@ -377,6 +377,19 @@ impl Solium {
     /// ([`Self::topmost_above`], `panes_front_first`), which is what makes the
     /// window drawn over the bars the one that is clicked there.
     pub(crate) fn lifted_on(&self, screen: Rectangle<i32, Logical>) -> Option<crate::pane::PaneId> {
+        self.fullscreen_front(screen, self.fullscreen_covers)
+    }
+
+    /// The front pane of the workspace the monitor at `screen` shows, when it
+    /// is fullscreen and `covers` something: [`Self::lifted_on`], which asks
+    /// with what the configuration says, and `Solium::owner_on`, which asks
+    /// whatever it says, since bars over a fullscreen window do not stop it
+    /// being the one the monitor is showing.
+    pub(crate) fn fullscreen_front(
+        &self,
+        screen: Rectangle<i32, Logical>,
+        covers: crate::stack::Covers,
+    ) -> Option<crate::pane::PaneId> {
         let now = self.clock.now();
         crate::stack::lifted(
             self.panes.iter().rev().map(|pane| {
@@ -390,7 +403,7 @@ impl Solium {
                 };
                 (pane.id(), candidate)
             }),
-            self.fullscreen_covers,
+            covers,
         )
     }
 

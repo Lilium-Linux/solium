@@ -39,7 +39,10 @@ use super::{
     content,
     model::{Art, Call, Loop, Props, Status},
 };
-use crate::services::notifications::{content::Image, server::lock};
+use crate::{
+    services::notifications::{content::Image, server::lock},
+    stillness::Ringing as _,
+};
 
 /// Every player's name starts with this.
 pub(crate) const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -376,7 +379,7 @@ fn run(
         Ok(connection) => connection,
         Err(err) => {
             tracing::warn!(?err, bus = address, "no session bus: no media");
-            let _ = facts.send(Fact::Down);
+            let _ = facts.send_and_ring(Fact::Down);
             return;
         }
     };
@@ -393,7 +396,7 @@ fn run(
         tracing::warn!(?err, "MPRIS: the session bus refused this");
         let _ = connection.close();
     }
-    let _ = facts.send(Fact::Down);
+    let _ = facts.send_and_ring(Fact::Down);
 }
 
 fn follow(
@@ -532,7 +535,7 @@ fn appeared_or_left(
         // Told while the registry is held, so a read of it the reader is
         // finishing reaches the loop before this, never after.
         if registry.remove(name) {
-            let _ = facts.send(Fact::Gone {
+            let _ = facts.send_and_ring(Fact::Gone {
                 key: name.to_owned(),
             });
         }
@@ -545,7 +548,7 @@ fn appeared_or_left(
             });
         }
         Added::Moved => {
-            let _ = facts.send(Fact::Gone {
+            let _ = facts.send_and_ring(Fact::Gone {
                 key: name.to_owned(),
             });
             let _ = work.try_send(Work::Read {
@@ -850,7 +853,7 @@ fn read(
                         if registry.holds(key, &owner) {
                             registry.remove(key);
                             return facts
-                                .send(Fact::Gone {
+                                .send_and_ring(Fact::Gone {
                                     key: key.to_owned(),
                                 })
                                 .is_ok();
@@ -919,7 +922,7 @@ fn read(
     if !registry.holds(key, &owner) {
         return true;
     }
-    facts.send(fact).is_ok()
+    facts.send_and_ring(fact).is_ok()
 }
 
 fn spawn_caller(

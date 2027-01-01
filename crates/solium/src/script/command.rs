@@ -422,7 +422,7 @@ pub(crate) enum Command {
     Resize(crate::resizing::Settings),
     /// What a fullscreen window covers: `fullscreen.covers`. See
     /// `crate::stack::Covers`.
-    Fullscreen(crate::stack::Covers),
+    Fullscreen(crate::stack::Covers, crate::owner::Policy),
     /// The idle blank, and what a window on a screen that is off is told.
     /// See `crate::idle::Settings`.
     Idle(crate::idle::Settings),

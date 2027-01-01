@@ -115,9 +115,9 @@ mod pointer_hold;
 mod press;
 mod resize_bridge;
 mod round;
-mod snapshot;
+pub(crate) mod snapshot;
 mod trees;
-mod window_state;
+pub(crate) mod window_state;
 mod workspaces;
 mod x11;
 
@@ -795,6 +795,14 @@ pub(crate) struct Solium {
         reason = "registers wp_content_type_manager_v1; dropping it would remove the global"
     )]
     pub(crate) content_type_state: ContentTypeState,
+    /// `wp_tearing_control_manager_v1` (#37), on every backend: the wish is
+    /// kept wherever it is said, and acted on where a display can tear. See
+    /// `tearing_control.rs`.
+    #[expect(
+        dead_code,
+        reason = "kept beside the other globals; nothing removes it"
+    )]
+    pub(crate) tearing_control: smithay::reexports::wayland_server::backend::GlobalId,
     /// The windows that have asked for the compositor's own key
     /// combinations, and which of them holds them now (#58). See
     /// `shortcuts_inhibit`.
@@ -1175,6 +1183,9 @@ pub(crate) struct Solium {
     /// What a fullscreen window covers: `fullscreen.covers`. See
     /// [`crate::stack::Covers`].
     pub(crate) fullscreen_covers: crate::stack::Covers,
+    /// What a fullscreen window that owns its monitor gets there:
+    /// `fullscreen.scanout`, `tearing` and `rules`. See [`crate::owner`].
+    pub(crate) fullscreen: crate::owner::Policy,
 
     /// A drag that has finished and not yet been reported to scripts.
     ///
@@ -1553,6 +1564,7 @@ impl Solium {
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
             single_pixel_buffer_state: crate::single_pixel::state(&display_handle),
             content_type_state: ContentTypeState::new::<Self>(&display_handle),
+            tearing_control: crate::tearing_control::global(&display_handle),
             inhibitors: crate::shortcuts_inhibit::Inhibitors::new(&display_handle),
             // 1 is CLOCK_MONOTONIC, which is the clock every timestamp in this
             // compositor comes from -- both the DRM page-flip time and our own
@@ -1693,6 +1705,7 @@ impl Solium {
             resizing_marked: Vec::new(),
             resizing: crate::resizing::Settings::default(),
             fullscreen_covers: crate::stack::Covers::default(),
+            fullscreen: crate::owner::Policy::default(),
             redraw: true,
             animating: false,
             explicit_sync: crate::explicit_sync::State::default(),

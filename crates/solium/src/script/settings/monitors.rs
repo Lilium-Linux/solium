@@ -3,7 +3,10 @@
 use smithay::utils::{Logical, Point};
 
 use super::read;
-use crate::script::doc::Doc;
+use crate::{
+    script::doc::Doc,
+    vrr::{Vrr, When},
+};
 
 /// Read the list of rows. A row of the wrong kind, or a number of the wrong
 /// kind in one, refuses the list in the words Lua's conversions use; a row
@@ -135,7 +138,7 @@ pub(crate) fn parse(rows: &Doc) -> Result<Vec<crate::monitor::Placement>, String
             at,
             beside,
             mode,
-            vrr: read::flag(row, "vrr"),
+            vrr: vrr(row, &name_for_warning),
             transform,
             enabled: read::flag(row, "enabled").unwrap_or(true),
             primary: read::flag(row, "primary").unwrap_or(false),
@@ -163,4 +166,87 @@ pub(crate) fn parse(rows: &Doc) -> Result<Vec<crate::monitor::Placement>, String
         });
     }
     Ok(places)
+}
+
+/// `vrr`, `true`, `false` or `"fullscreen"`, with `vrr_modeset`, `"on"` or
+/// `"off"`, and `vrr_cursor`, `"commit"` or `"frame"`. A word none of them
+/// knows is named in the log: under `vrr` the monitor is left alone, and under
+/// the other two the default is kept. `tests::vrr_is_read_with_its_two_choices`.
+fn vrr(row: &Doc, monitor: &str) -> Option<Vrr> {
+    let when = match row.get("vrr") {
+        Doc::Text(word) if word == "fullscreen" => When::Fullscreen,
+        Doc::Text(word) => {
+            tracing::warn!(
+                monitor,
+                vrr = %word,
+                "vrr is true, false or \"fullscreen\"; leaving it alone"
+            );
+            return None;
+        }
+        _ if read::flag(row, "vrr")? => When::Always,
+        _ => When::Never,
+    };
+    let mut vrr = Vrr::new(when);
+    for (key, value, on, off) in [
+        ("vrr_modeset", &mut vrr.fallback_on, "on", "off"),
+        ("vrr_cursor", &mut vrr.cursor_commits, "commit", "frame"),
+    ] {
+        match row.get(key) {
+            Doc::Nil => {}
+            Doc::Text(word) if word == on => *value = true,
+            Doc::Text(word) if word == off => *value = false,
+            other => tracing::warn!(
+                monitor,
+                "{key} is \"{on}\" or \"{off}\", not {}; keeping the default",
+                crate::script::doc::describe(other)
+            ),
+        }
+    }
+    Some(vrr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::doc::tests::doc;
+
+    /// **`vrr` takes `"fullscreen"` beside the two it took**, and each of its
+    /// two choices changes one thing and keeps its default under a word it
+    /// does not know.
+    #[test]
+    fn vrr_is_read_with_its_two_choices() {
+        let fullscreen = Vrr::new(When::Fullscreen);
+        for (row, wanted) in [
+            ("", None),
+            ("vrr = true", Some(Vrr::new(When::Always))),
+            ("vrr = false", Some(Vrr::new(When::Never))),
+            (r#"vrr = "fullscreen""#, Some(fullscreen)),
+            (r#"vrr = "sometimes""#, None),
+            (
+                r#"vrr = "fullscreen", vrr_modeset = "off""#,
+                Some(Vrr {
+                    fallback_on: false,
+                    ..fullscreen
+                }),
+            ),
+            (
+                r#"vrr = "fullscreen", vrr_cursor = "frame", vrr_modeset = 3"#,
+                Some(Vrr {
+                    cursor_commits: false,
+                    ..fullscreen
+                }),
+            ),
+        ] {
+            let places = parse(&doc(&format!("{{ {{ name = \"DP-1\", {row} }} }}")))
+                .expect("the rows are read");
+            assert_eq!(
+                places
+                    .into_iter()
+                    .map(|place| place.vrr)
+                    .collect::<Vec<_>>(),
+                [wanted],
+                "{row}"
+            );
+        }
+    }
 }

@@ -532,7 +532,10 @@ fn configure(
         "loading" => vec![Command::Loading(settings::pane::loading(options)?)],
         "client_sizes" => vec![Command::ClientSizes(settings::client_sizes::parse(options))],
         "resize" => vec![Command::Resize(settings::resize::parse(options))],
-        "fullscreen" => vec![Command::Fullscreen(settings::fullscreen::parse(options))],
+        "fullscreen" => {
+            let (covers, policy) = settings::fullscreen::parse(options);
+            vec![Command::Fullscreen(covers, policy)]
+        }
         "cursor_theme" => vec![Command::Cursor(settings::cursor::parse(options))],
         "effects" => {
             let (rules, settings) = settings::effects::parse(options, true);

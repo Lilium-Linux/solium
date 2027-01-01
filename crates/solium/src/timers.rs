@@ -2,7 +2,7 @@
 //!
 //! A window manager names each timer by an id of its own; this keeps when
 //! each is due. [`settle`] checks once each time round the event loop, which
-//! wakes at least every 16 ms, and tells the configuration every timer due by
+//! wakes for the soonest of them (`stillness.rs`), and tells the configuration every timer due by
 //! then in one dispatch, in the order they fall due, and by creation among
 //! timers due at the same moment. One that falls due again before the next
 //! check, an `every` shorter than a loop or a timer set from inside a timer,
@@ -55,6 +55,11 @@ impl Timers {
     pub(crate) fn clear(&mut self) {
         self.queue.clear();
         self.due_at.clear();
+    }
+
+    /// When the soonest is due.
+    pub(crate) fn soonest(&self) -> Option<Duration> {
+        self.queue.keys().next().map(|(at, _)| *at)
     }
 
     /// The timers due by `now`, in order, each with whether it was its last

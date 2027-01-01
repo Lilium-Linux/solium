@@ -61,6 +61,9 @@ use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
     zwp_confined_pointer_v1, zwp_locked_pointer_v1, zwp_pointer_constraints_v1,
 };
+use wayland_protocols::wp::tearing_control::v1::client::{
+    wp_tearing_control_manager_v1, wp_tearing_control_v1,
+};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
@@ -211,6 +214,7 @@ struct Client {
     /// #71: how a surface says what it contains -- a video, a game, a
     /// photo -- which only its client can say.
     content_types: Option<wp_content_type_manager_v1::WpContentTypeManagerV1>,
+    tearing: Option<wp_tearing_control_manager_v1::WpTearingControlManagerV1>,
     /// For a window that asks to be brought forward with a token, as
     /// an application launched with one does as it opens -- GTK, Qt
     /// and winit all do. A raw client that never sends it cannot see
@@ -838,6 +842,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => state.exporter = Some(registry.bind(name, 1, qh, ())),
             "zxdg_importer_v2" => state.importer = Some(registry.bind(name, 1, qh, ())),
+            "wp_tearing_control_manager_v1" => {
+                state.tearing = Some(registry.bind(name, 1, qh, ()));
+            }
             "wp_content_type_manager_v1" => {
                 state.content_types = Some(registry.bind(name, 1, qh, ()));
             }
@@ -980,6 +987,8 @@ wayland_client::delegate_noop!(Client: ignore zxdg_importer_v2::ZxdgImporterV2);
 wayland_client::delegate_noop!(Client: ignore zxdg_imported_v2::ZxdgImportedV2);
 wayland_client::delegate_noop!(Client: ignore wp_content_type_manager_v1::WpContentTypeManagerV1);
 wayland_client::delegate_noop!(Client: ignore wp_content_type_v1::WpContentTypeV1);
+wayland_client::delegate_noop!(Client: wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+wayland_client::delegate_noop!(Client: wp_tearing_control_v1::WpTearingControlV1);
 wayland_client::delegate_noop!(
     Client: ignore zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1
 );
@@ -10624,6 +10633,57 @@ fn a_fullscreen_window_with_no_rule_takes_todays_path() {
             assert!(!ready(part, slot));
         }
     }
+}
+
+/// Everything `surface` shows hides what is behind it, from its next commit.
+fn say_opaque(client: &Client, qh: &QueueHandle<Client>, surface: &wl_surface::WlSurface) {
+    let region = client
+        .compositor
+        .as_ref()
+        .expect("wl_compositor bound")
+        .create_region(qh, ());
+    region.add(0, 0, i32::MAX, i32::MAX);
+    surface.set_opaque_region(Some(&region));
+    region.destroy();
+}
+
+/// **A fullscreen window is drawn without its effects unless asked** (#244):
+/// a rule that gives every window an effect wants nothing on one that owns
+/// its monitor, and wants it again with `fullscreen.scanout` off.
+#[test]
+fn a_fullscreen_window_is_drawn_without_its_effects_unless_asked() {
+    use crate::effect::plan::{Owner, PaneSlot};
+    use crate::effect::rules::Slot;
+    fx2_fixture!(fixture, "fullscreen-bare");
+    let (pane, window) = one_window(&mut fixture);
+    with_tint_folder(&mut fixture);
+    apply_rules(
+        &mut fixture,
+        r#"{ { match = "*", part = "client", slot = "behind", effect = "tint" } }"#,
+    );
+    let wanted = |fixture: &mut Fixture| {
+        crate::render::build_slots(&mut fixture.state)
+            .wanted(&Owner::Pane(pane, PaneSlot::Client), Slot::Behind)
+    };
+    assert!(
+        wanted(&mut fixture),
+        "the premise: the rule is on the window"
+    );
+    ask_fullscreen(&mut fixture, &window);
+    let (_, surface) = kept(&fixture, &window);
+    say_opaque(&fixture.client, &fixture.qh, &surface);
+    commit_buffer(&fixture.client, &fixture.qh, &surface, 1920, 1080);
+    pump_all(&mut fixture);
+    fixture.state.clock.advance(Duration::from_secs(1));
+    let now = fixture.state.clock.now();
+    fixture.state.settle(now);
+    pump_all(&mut fixture);
+    assert!(
+        !wanted(&mut fixture),
+        "an effect on a window that owns its monitor"
+    );
+    fixture.state.fullscreen.scanout = false;
+    assert!(wanted(&mut fixture), "asked for, and not drawn");
 }
 
 /// One window, tiled as [`one_window`] tiles it, with a 120×80 menu

@@ -6,8 +6,9 @@
 //! descriptor beyond stdio, a session of its own), with stdin on `/dev/null`
 //! and stdout and stderr piped back. The pipes are non-blocking and read once
 //! each time round the event loop, in [`settle`], as the services are: both
-//! loops wake at least every 16 ms, so nothing here ever waits for a child,
-//! and a line waits no longer than that to reach the window manager.
+//! loops wake every 16 ms while a child runs (`stillness.rs`), so nothing
+//! here ever waits for one, and a line waits no longer than that to reach the
+//! window manager.
 //!
 //! What a child may cost is bounded. Each stream keeps at most `max_output`
 //! bytes: past that the pipe is closed, so a child that goes on writing gets

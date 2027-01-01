@@ -5,8 +5,9 @@
 //! waits on a slow disk would stall every window. Here a read or a write
 //! runs on a thread of its own, and what it came to is picked up in
 //! [`settle`], once each time round the event loop, as `runs.rs` reads its
-//! children: both loops wake at least every 16 ms, so a result waits no
-//! longer than that to reach the window manager.
+//! children. A thread that is done wakes a sleeping loop, and so does a
+//! watched file that changed (`stillness.rs`), so neither waits to reach the
+//! window manager.
 //!
 //! - **A read** goes to the end of the file rather than trusting its size,
 //!   which `/proc` and `/sys` report as 0, and stops at `files.max_read`.
@@ -31,13 +32,14 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Read as _, Write as _},
+    os::fd::{AsFd as _, OwnedFd},
     path::{Path, PathBuf},
     sync::mpsc,
     thread::JoinHandle,
     time::Duration,
 };
 
-use crate::{json::Json, state::Solium};
+use crate::{json::Json, state::Solium, stillness::Ringing as _};
 
 /// How often the stores are compared with what was last written when
 /// `files.store_interval` does not say.
@@ -347,6 +349,10 @@ pub(crate) struct Files {
     heard: Vec<Heard>,
     /// One instance for every watch, made with the first.
     inotify: Option<inotify::Inotify>,
+    /// How many instances there have been, which tells one from the next.
+    instances: u64,
+    /// The instance whose descriptor [`Self::take_watched`] last gave away.
+    watched_given: Option<u64>,
     /// Each watched directory's watches.
     directories: HashMap<inotify::WatchDescriptor, Vec<u64>>,
     watches: HashMap<u64, Watch>,
@@ -373,6 +379,8 @@ impl Default for Files {
             reads_waiting: VecDeque::new(),
             heard: Vec::new(),
             inotify: None,
+            instances: 0,
+            watched_given: None,
             directories: HashMap::new(),
             watches: HashMap::new(),
             stored: HashMap::new(),
@@ -429,7 +437,7 @@ impl Files {
             .name("solium-read".to_owned())
             .spawn(move || {
                 let result = read_capped(&path, max);
-                let _ = sender.send(Finished::Read {
+                let _ = sender.send_and_ring(Finished::Read {
                     id,
                     generation,
                     result,
@@ -500,7 +508,7 @@ impl Files {
                     .and_then(|()| write_atomic(&path, &data))
                     .err()
                     .map(|err| err.to_string());
-                let _ = sender.send(Finished::Wrote {
+                let _ = sender.send_and_ring(Finished::Wrote {
                     path,
                     by,
                     text: data,
@@ -567,7 +575,10 @@ impl Files {
         };
         if self.inotify.is_none() {
             match inotify::Inotify::init() {
-                Ok(inotify) => self.inotify = Some(inotify),
+                Ok(inotify) => {
+                    self.inotify = Some(inotify);
+                    self.instances += 1;
+                }
                 Err(err) => {
                     tracing::warn!(%err, "cannot watch files: inotify refused");
                     return;
@@ -703,6 +714,29 @@ impl Files {
         self.threads.retain(|thread| !thread.is_finished());
         self.watched();
         std::mem::take(&mut self.heard)
+    }
+
+    /// The watches' own descriptor when it is not the one last given, and
+    /// `Some(None)` when that one's watches have ended and there are no
+    /// others: readable when a watched file changed, so a loop that has it
+    /// hears of the change as it happens. Only ever polled through this copy.
+    ///
+    /// The one given before has to go from the loop then. A reload starts a
+    /// new instance and nothing reads the old one again, so the next change
+    /// it heard of would wake the loop for ever.
+    /// `tests::the_watches_descriptor_is_given_once_and_wakes_on_a_change`,
+    /// `tests::a_reload_takes_the_watches_descriptor_back`.
+    pub(crate) fn take_watched(&mut self) -> Option<Option<OwnedFd>> {
+        let now = self.inotify.as_ref().map(|_| self.instances);
+        if now == self.watched_given {
+            return None;
+        }
+        self.watched_given = now;
+        Some(
+            self.inotify
+                .as_ref()
+                .and_then(|inotify| inotify.as_fd().try_clone_to_owned().ok()),
+        )
     }
 
     /// What inotify has buffered, for the watches it concerns.
@@ -1123,6 +1157,61 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&path).ok().as_deref(), Some("20"));
         assert_eq!(files.writing(), 0);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// **The watches' descriptor is given once, and is readable from a change
+    /// until the change is heard**: what wakes a loop that sleeps.
+    #[test]
+    fn the_watches_descriptor_is_given_once_and_wakes_on_a_change() {
+        use smithay::reexports::rustix::event::{PollFd, PollFlags, poll};
+        let dir = scratch("watch-fd");
+        let path = dir.join("watched");
+        let mut files = Files::default();
+        assert!(files.take_watched().is_none(), "nothing is watched");
+        files.watch(1, &path, "watched".to_owned());
+        let watched = files
+            .take_watched()
+            .flatten()
+            .expect("the watches' descriptor");
+        assert!(files.take_watched().is_none(), "given twice");
+        let readable = || {
+            let mut asked = [PollFd::new(&watched, PollFlags::IN)];
+            let now = smithay::reexports::rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            poll(&mut asked, Some(&now)).expect("polling") == 1
+        };
+        assert!(!readable());
+        fs::write(&path, "1").expect("writing");
+        assert!(readable(), "a change that wakes nobody");
+        assert!(!files.pump().is_empty());
+        assert!(!readable(), "heard, and still waking");
+    }
+
+    /// **A reload takes the watches' descriptor back**: the loop is told to
+    /// drop it when nothing is watched any more, and is given the new one
+    /// once something is. Nobody reads the old one after a reload, so left in
+    /// the loop it would wake it without end at the next change.
+    #[test]
+    fn a_reload_takes_the_watches_descriptor_back() {
+        let dir = scratch("watch-reload");
+        let path = dir.join("watched");
+        let mut files = Files::default();
+        files.watch(1, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))));
+        files.reload();
+        assert!(
+            matches!(files.take_watched(), Some(None)),
+            "the old one stays in the loop"
+        );
+        assert!(files.take_watched().is_none(), "said twice");
+        files.watch(2, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))), "the new one");
+        // And with the new watches made before the loop asks.
+        files.reload();
+        files.watch(3, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))), "replaced");
     }
 
     /// **A file replaced by a rename is still watched** (#473): the watch is

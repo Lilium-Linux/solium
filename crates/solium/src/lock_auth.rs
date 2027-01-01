@@ -858,6 +858,11 @@ impl LockAuth {
         self.start_check(now);
     }
 
+    /// Whether a check is under way, or a wait that ends by itself.
+    pub(crate) fn waiting(&self) -> bool {
+        self.until.is_some() || !matches!(self.phase, Phase::Idle | Phase::Prompting)
+    }
+
     /// Ask the helper about the submitted password, in a copy it takes.
     fn start_check(&mut self, _now: Duration) {
         self.phase = Phase::Checking;
@@ -873,6 +878,7 @@ impl LockAuth {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push_back((serial, outcome));
+            crate::stillness::ring();
         };
         if !copied {
             answer(Outcome::Unavailable {

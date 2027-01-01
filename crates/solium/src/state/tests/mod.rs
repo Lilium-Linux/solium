@@ -17,6 +17,24 @@ fn at(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+/// **A button held keeps the loop looking, and a timer says when it is to
+/// wake**: with neither, a still desktop waits for nothing.
+#[test]
+fn a_held_button_keeps_the_loop_looking_and_a_timer_says_when_it_wakes() {
+    let display = smithay::reexports::wayland_server::Display::<Solium>::new().expect("a display");
+    let mut state = Solium::new(display.handle());
+    assert!(!state.waits_on_ticks(), "a still desktop");
+    assert_eq!(state.next_due(), None);
+    state.buttons_down.insert(0x110);
+    assert!(state.waits_on_ticks());
+    state.buttons_down.clear();
+    let now = state.clock.now();
+    state.timers.add(1, now, Duration::from_secs(5), None);
+    let due = state.next_due().expect("the timer's");
+    assert!(due <= Duration::from_secs(5) && due > Duration::from_secs(1));
+    assert!(!state.waits_on_ticks(), "it says when, so nothing looks");
+}
+
 /// **The cull `render::prepare` runs before it captures anything.**
 ///
 /// A hidden workspace is not unmapped -- it is drawn a screen away -- so
