@@ -2378,8 +2378,8 @@ a `PACING` line has one word for each monitor the frame was for. `direct` is the
 window's own buffer and `torn` the same without waiting; `desktop` is a monitor
 no window owns; and anything else is what was in the way, `over:` and a name for
 something drawn over it, `pointer`, `parts` (a menu or a second surface),
-`see-through`, `format`, `refused` by the driver, `configured` by `scanout =
-false`, and `entering`, the one frame drawn as tearing starts or as variable
+`see-through`, `format`, `hdr` (converted for a monitor in HDR), `refused` by the
+driver, `configured` by `scanout = false`, and `entering`, the one frame drawn as tearing starts or as variable
 refresh is switched.
 
 See **[shell-boundary.md](shell-boundary.md)** for why hosting is the design,
