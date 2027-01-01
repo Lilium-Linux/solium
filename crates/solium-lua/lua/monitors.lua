@@ -21,21 +21,31 @@ local sent = {}
 -- Send window `id` to monitor `name`, for whoever places it next; nil takes
 -- that back. A monitor that is not there is nowhere to send it.
 function monitors.send(id, name)
-    sent[id] = nil
-    for _, monitor in ipairs(name and sol.monitors() or {}) do
+    sent[id] = name
+end
+
+local function there(name)
+    for _, monitor in ipairs(sol.monitors()) do
         if monitor.name == name then
-            sent[id] = name
+            return true
         end
     end
+    return false
 end
 
 -- The monitor `window`, a row of `sol.windows()`, belongs to: the one it is
--- on, or the one it was sent to until it is there.
+-- on, or the one it was sent to until it is there, or that monitor has gone.
+-- `a_window_on_its_way_to_a_monitor_that_went_belongs_where_it_is`.
 function monitors.on(window)
-    if sent[window.id] == window.monitor then
-        sent[window.id] = nil
+    local name = sent[window.id]
+    if name == nil then
+        return window.monitor
     end
-    return sent[window.id] or window.monitor
+    if name == window.monitor or not there(name) then
+        sent[window.id] = nil
+        return window.monitor
+    end
+    return name
 end
 
 -- Every monitor, with the windows on it, in the order they were given.

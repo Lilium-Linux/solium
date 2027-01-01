@@ -20,7 +20,8 @@ pub struct Pending {
     pub animated: bool,
     pub grab: Option<bool>,
     pub status: Option<String>,
-    /// The window a `sol.move_direction` is moving, while its listeners run.
+    /// The window a `sol.move_direction` is moving, while its listeners run,
+    /// or that a `sol.carry` named, until the dispatch ends.
     /// See `Command::Place::moved`, and
     /// `a_fullscreen_or_maximised_window_moved_to_another_monitor_is_so_on_that_one`.
     pub moving: Option<u64>,

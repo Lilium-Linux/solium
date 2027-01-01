@@ -2814,7 +2814,7 @@ return {
 | `size` | `{ w, h }` with its frame, in pixels or up to 1 as a share of the work area (in floating, less the Atrium's strip), if it floats |
 | `position` | `"center"`, or `{ x, y }` in pixels from the work area's top-left, negative from its far side, if it floats |
 | `above` | kept above the others |
-| `focus` | `false`: without the keyboard, until you go to it. `true`: with it, and the view goes to its workspace |
+| `focus` | `false`: without the keyboard, until you go to it, also when the window that had it closes. `true`: with it, and the view goes to its workspace |
 | `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
 | `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
 | `client_size` | `false`: its own least and largest size are not believed |

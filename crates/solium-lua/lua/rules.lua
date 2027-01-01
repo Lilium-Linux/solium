@@ -21,8 +21,11 @@ local nearest = require("nearest")
 local monitors = require("monitors")
 local dialogs = require("dialogs")
 
--- `said` is what the rules said of each window, by id, until it closes.
-local rules = { said = {} }
+-- `said` is what the rules said of each window, by id, until it closes. Kept,
+-- since a window is not asked about again after a reload. `waiting` is the
+-- launched ones that have opened and whose application has not come yet.
+local kept = sol.keep("rules", { said = {}, waiting = {} })
+local rules = { said = kept.said, waiting = kept.waiting }
 
 local function whole(value)
     return math.tointeger(value) ~= nil and value >= 1
@@ -220,9 +223,14 @@ function rules.tag(window, said)
     rules.said[id] = said
     if said.monitor then
         monitors.send(id, said.monitor)
+        -- And one that has gone fullscreen or maximised by itself already is
+        -- so on that monitor, where a layout would leave it on its own.
+        -- `a_rule_sends_a_window_that_opens_fullscreen_or_maximised_to_its_monitor`.
+        sol.carry(id)
     end
     if said.float ~= nil then
         dialogs.lifted[id] = said.float
+        dialogs.tiled[id] = not said.float or nil
     end
     if said.size or said.position then
         dialogs.asked[id] = { size = said.size, position = said.position }
@@ -240,7 +248,11 @@ end
 -- name to match yet: that one is `opening.lua`'s, once it has.
 sol.on("open", function(id)
     local window = dialogs.by_id(id)
-    local said = window and window.shown and rules.resolve(window)
+    if window and not window.shown then
+        rules.waiting[id] = true
+        return
+    end
+    local said = window and rules.resolve(window)
     if said then
         rules.tag(window, said)
     end
@@ -248,6 +260,7 @@ end)
 
 sol.on("close", function(id)
     rules.said[id] = nil
+    rules.waiting[id] = nil
     monitors.send(id, nil)
 end)
 

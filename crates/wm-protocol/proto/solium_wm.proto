@@ -1276,9 +1276,10 @@ message Command {
     // none.
     Unit unfocus = 61;
     // Give a window the keyboard only by the user's hand, or, off, as
-    // any other: it is not given it as it opens, and asking to be
-    // brought forward only makes it urgent. A click, a binding and
-    // `focus` still give it. Forgotten with the window.
+    // any other: it is not given it as it opens, nor when the window
+    // that had it goes, and asking to be brought forward only makes it
+    // urgent. A click, a binding and `focus` still give it. Forgotten
+    // with the window.
     WindowFlag focus_by_hand = 62;
   }
 }

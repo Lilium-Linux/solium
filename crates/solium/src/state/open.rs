@@ -346,6 +346,11 @@ impl Solium {
         self.take_slot_as_it_is(pane, &window, covered);
         self.arrival_drawn(pane, self.clock.now());
         self.trigger_close(wrong);
+        // The launch's window had no name until now, and has one: a window
+        // rule is asked of it (#56), as where its application arrived by its
+        // process and named itself after.
+        // `rules::a_rule_reaches_a_launched_window_its_token_claims`.
+        self.tell_renamed(&window);
         tracing::debug!(
             pane = pane.get(),
             was = wrong.get(),

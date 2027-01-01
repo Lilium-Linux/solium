@@ -305,12 +305,15 @@ function workspaces.go(index, monitor)
     -- left monitor must not take focus off the right one's window if there is
     -- nothing on the left to take it.
     local switched = workspaces.settings.per_monitor and held or nil
-    -- Not a minimized window, which focusing would show again (#30).
+    -- Not a minimized window, which focusing would show again (#30), nor one
+    -- a rule keeps waiting for your hand (#56): you went to the workspace.
+    -- `a_window_told_to_wait_for_the_hand_is_not_settled_on`.
     for _, window in ipairs(sol.windows()) do
         local monitor = monitors.on(window)
         if (not switched or monitor == switched)
             and workspaces.on_active(window.id, monitor)
             and not window.minimized
+            and not rules.unfocused(window.id)
         then
             sol.focus(window.id)
             -- A window that kept the keyboard while out of view -- one on no

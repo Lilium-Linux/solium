@@ -2272,7 +2272,8 @@ local defaults = {
     --                one from its far side.
     --   above        true: kept above the others (`sol.keep_above`).
     --   focus        false: it does not take the keyboard, neither as it opens
-    --                nor by asking, until you go to it. true: you go to it,
+    --                nor by asking nor when the window that had it closes,
+    --                until you go to it. true: you go to it,
     --                on whichever workspace it is.
     --   fullscreen   whether it opens fullscreen, whatever it asks itself.
     --   maximized    whether it opens maximised, whatever it asks itself.

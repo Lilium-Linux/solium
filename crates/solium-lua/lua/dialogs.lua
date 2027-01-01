@@ -40,8 +40,9 @@ local kept = sol.keep("dialogs", { lifted = {} })
 --
 -- `asked` is the size and the place a rule gives a window, by id, until it has
 -- been put there once: `{ size, position }`, as `config.windows.rules` has
--- them. See `rules.lua`.
-local dialogs = { moved = {}, lifted = kept.lifted, asked = {} }
+-- them. `tiled` is the windows a rule's `float = false` keeps in the
+-- arrangement, dialogs too. See `rules.lua`.
+local dialogs = { moved = {}, lifted = kept.lifted, asked = {}, tiled = {} }
 
 -- Whether a layout should leave this window out of its arrangement.
 --
@@ -102,11 +103,15 @@ function dialogs.spot(position, window, area)
     }
 end
 
--- Float window `id`, or put it back into the arrangement if it floats already.
+-- Float window `id`, or put it back into the arrangement if it floats already,
+-- a dialog only where a rule had put it there: `a_rule_tiles_a_dialog`.
 -- `super_shift_space_floats_a_tiled_window_and_tiles_it_again`.
 function dialogs.toggle(id)
     if dialogs.lifted[id] then
         dialogs.lifted[id] = nil
+        if dialogs.tiled[id] then
+            dialogs.lifted[id] = false
+        end
     else
         dialogs.lifted[id] = true
     end
@@ -241,8 +246,10 @@ function dialogs.settle(held, windows, remove, admit)
             -- A window that stopped being modal is going back into the
             -- arrangement, which decides where it goes; a drag from when it
             -- was floating would otherwise be waiting for it if it ever went
-            -- modal again.
-            dialogs.forget(window.id)
+            -- modal again. Not that a rule tiles it, which holds while it is
+            -- open: `a_rule_tiles_a_dialog`.
+            dialogs.moved[window.id] = nil
+            dialogs.asked[window.id] = nil
             admit(window.id)
         end
     end
@@ -377,6 +384,7 @@ function dialogs.forget(id)
     dialogs.moved[id] = nil
     dialogs.lifted[id] = nil
     dialogs.asked[id] = nil
+    dialogs.tiled[id] = nil
 end
 
 -- The window with this id in a snapshot list, or nil.

@@ -733,6 +733,15 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // A window on its way to another monitor by something other than a key: a
+    // window rule's `monitor` (#56). What `sol.move_direction` does for the
+    // window it moves, for every placement left in this dispatch.
+    // `real_client::reflow_on_close::rules::a_rule_sends_a_window_that_opens_fullscreen_or_maximised_to_its_monitor`.
+    sol.set(
+        "carry",
+        lua.create_function(|lua, id: u64| with_pending(lua, |pending| pending.moving = Some(id)))?,
+    )?;
+
     // The other half of a tile: let a window go from one. Without it the
     // compositor cannot know a layout has stopped — the mode is the script's —
     // and a window left in the tile it last had would go on being cut to that

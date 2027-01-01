@@ -39,6 +39,17 @@ fn on(mut desk: Desk, rules: &str, mode: &str) -> Desk {
 /// A window that says its name and its title before its first frame, as every
 /// application does.
 fn open(desk: &mut Desk, app_id: &str, title: &str) -> crate::pane::PaneId {
+    open_asking(desk, app_id, title, |_| {})
+}
+
+/// [`open`], for an application that asks something of its window before its
+/// first frame as well.
+fn open_asking(
+    desk: &mut Desk,
+    app_id: &str,
+    title: &str,
+    asks: impl FnOnce(&xdg_toplevel::XdgToplevel),
+) -> crate::pane::PaneId {
     let compositor = desk.client.compositor.clone().expect("wl_compositor bound");
     let wm_base = desk.client.wm_base.clone().expect("xdg_wm_base bound");
     let before: Vec<Window> = desk.state.space.elements().cloned().collect();
@@ -47,6 +58,7 @@ fn open(desk: &mut Desk, app_id: &str, title: &str) -> crate::pane::PaneId {
     let toplevel = xdg.get_toplevel(&desk.qh, ());
     toplevel.set_app_id(app_id.to_owned());
     toplevel.set_title(title.to_owned());
+    asks(&toplevel);
     desk.client.leave_frame(&toplevel, &desk.qh);
     surface.commit();
     desk.pump();
@@ -409,7 +421,7 @@ fn a_later_rule_wins_key_by_key() {
     );
     let editor = open(&mut desk, "editor", "notes");
     assert_eq!(workspace_of(&desk, editor), "4");
-    assert_eq!(row(&desk, editor, "above"), "true");
+    assert!(desk.state.panes.get(editor).is_some_and(Pane::above));
 }
 
 /// **A launched window has no name until its application arrives, and the
@@ -439,6 +451,285 @@ fn a_rule_reaches_a_launched_window_once_its_application_has_a_name() {
         frame(&mut desk);
         assert_eq!(focused(&desk), Some(here), "{mode}");
     }
+}
+
+/// A launched window, in the place a layout gave it, before its application
+/// has come. `by_process` lets the next window of this process arrive in it.
+fn launched(desk: &mut Desk, by_process: bool) -> crate::pane::PaneId {
+    let source = crate::pane::loading_source(None);
+    let pane = desk
+        .state
+        .open_loading("app", by_process.then(std::process::id), source, None);
+    frame(desk);
+    pane
+}
+
+/// **And with everything else a rule says**, as it reaches one that an
+/// application opened itself.
+#[test]
+fn a_rule_says_the_same_of_a_launched_window() {
+    for mode in MODES {
+        let mut desk = desk_with(
+            "{ match = { app_id = 'mixer' }, float = true, above = true, focus = false,\n\
+               size = { w = 640, h = 480 }, position = { x = 30, y = 30 } },\n\
+             { match = { title = 'Game' }, fullscreen = true },\n\
+             { match = { app_id = 'office' }, maximized = true }",
+            mode,
+        );
+        let here = open(&mut desk, "editor", "notes");
+
+        let waiting = launched(&mut desk, true);
+        let mixer = open(&mut desk, "mixer", "Volume");
+        assert_eq!(mixer, waiting, "{mode}: the premise: it arrived");
+        frame(&mut desk);
+        let area = area_in(&desk, mode);
+        assert_eq!(
+            stands(&desk, mixer),
+            Rectangle::new((area.loc.x + 30, area.loc.y + 30).into(), (640, 480).into()),
+            "{mode}"
+        );
+        assert_eq!(row(&desk, mixer, "above"), "true", "{mode}");
+        assert_eq!(focused(&desk), Some(here), "{mode}: it took the keyboard");
+
+        for (app_id, title, state) in [
+            ("office", "Sheet", "maximized"),
+            ("steam_app_1", "Game", "fullscreen"),
+        ] {
+            let waiting = launched(&mut desk, true);
+            let pane = open(&mut desk, app_id, title);
+            assert_eq!(pane, waiting, "{mode}: the premise: it arrived");
+            frame(&mut desk);
+            assert_eq!(row(&desk, pane, state), "true", "{mode}: {state}");
+        }
+    }
+}
+
+/// **A launched window known only by its token is asked about as well**: one
+/// that the session started for the application, so no process leads back to
+/// the launch, and that brings the token once it has drawn.
+#[test]
+fn a_rule_reaches_a_launched_window_its_token_claims() {
+    for mode in MODES {
+        let mut desk = desk_with("{ match = { app_id = 'chat' }, workspace = 3 }", mode);
+        let here = open(&mut desk, "editor", "notes");
+        let waiting = launched(&mut desk, false);
+        let token = desk.state.launch_token(waiting);
+        let opened = open(&mut desk, "chat", "Chat");
+        assert_ne!(opened, waiting, "{mode}: the premise: a window of its own");
+        activate(&mut desk, opened, &token);
+        assert!(
+            desk.state.panes.get(opened).is_none(),
+            "{mode}: the premise: the token put it in the launch's window"
+        );
+        assert_eq!(workspace_of(&desk, waiting), "3", "{mode}");
+        assert!(!desk.state.pane_on_stage(waiting), "{mode}");
+        assert_eq!(focused(&desk), Some(here), "{mode}");
+
+        // What it did to the window of its own, it has done to this one once.
+        for state in ["maximized", "fullscreen"] {
+            let rules = format!("{{ match = {{ app_id = 'game' }}, {state} = true }}");
+            let mut desk = desk_with(&rules, mode);
+            open(&mut desk, "editor", "notes");
+            let waiting = launched(&mut desk, false);
+            let token = desk.state.launch_token(waiting);
+            let opened = open(&mut desk, "game", "Game");
+            activate(&mut desk, opened, &token);
+            frame(&mut desk);
+            assert_eq!(row(&desk, waiting, state), "true", "{mode}: {state}");
+        }
+    }
+}
+
+/// **A window that opens fullscreen or maximised by itself goes to its rule's
+/// monitor as well**: a game, or a browser that was maximised when it closed.
+#[test]
+fn a_rule_sends_a_window_that_opens_fullscreen_or_maximised_to_its_monitor() {
+    for mode in MODES {
+        for fullscreen in [true, false] {
+            let rules = format!("{{ match = {{ app_id = 'game' }}, monitor = '{RIGHT_SCREEN}' }}");
+            let mut desk = on(Desk::side_by_side(), &rules, mode);
+            open(&mut desk, "editor", "notes");
+            let game = open_asking(&mut desk, "game", "Game", |toplevel| {
+                if fullscreen {
+                    toplevel.set_fullscreen(None);
+                } else {
+                    toplevel.set_maximized();
+                }
+            });
+            frame(&mut desk);
+            let screen = Rectangle::new((1920, 0).into(), (1920, 1080).into());
+            let at = stands(&desk, game);
+            assert!(
+                screen.contains_rect(at),
+                "{mode}, fullscreen: {fullscreen}: it opened at {at:?}"
+            );
+            if fullscreen {
+                assert_eq!(at, screen, "{mode}: it does not cover the monitor");
+            }
+        }
+    }
+}
+
+/// **And `monitor` with `fullscreen` is that, on that one.**
+#[test]
+fn a_rule_opens_a_window_fullscreen_on_its_monitor() {
+    for mode in MODES {
+        let rules = format!(
+            "{{ match = {{ app_id = 'game' }}, monitor = '{RIGHT_SCREEN}', fullscreen = true }}"
+        );
+        let mut desk = on(Desk::side_by_side(), &rules, mode);
+        open(&mut desk, "editor", "notes");
+        let game = open(&mut desk, "game", "Game");
+        frame(&mut desk);
+        assert_eq!(
+            stands(&desk, game),
+            Rectangle::new((1920, 0).into(), (1920, 1080).into()),
+            "{mode}"
+        );
+    }
+}
+
+/// **A window its application opens is asked about as it opens**, and not as it
+/// says its name, when no layout has it yet.
+#[test]
+fn a_rule_is_asked_of_a_window_once_it_opens_and_not_before() {
+    let mut desk = desk_with("{ match = '*', float = true }", "tiling");
+    says(
+        &desk,
+        "local rules = require(\"rules\")\n\
+         local tag = rules.tag\n\
+         asked = 0\n\
+         rules.tag = function(...) asked = asked + 1; return tag(...) end\n\
+         return \"\"",
+    );
+    open(&mut desk, "chat", "Chat");
+    assert_eq!(says(&desk, "return tostring(asked)"), "1");
+}
+
+/// **A rule has the last word on a window that asks for itself**, whichever
+/// states it asked for before it drew, in a layout that tiles it as well.
+#[test]
+fn a_rule_has_the_last_word_on_a_window_that_asks_for_itself() {
+    for mode in MODES {
+        for (rule, asks, ends) in [
+            ("maximized = true", "maximized", (false, true)),
+            ("maximized = false", "maximized", (false, false)),
+            ("fullscreen = false", "fullscreen", (false, false)),
+            (
+                "fullscreen = false, maximized = true",
+                "fullscreen",
+                (false, true),
+            ),
+            ("fullscreen = true, maximized = true", "", (true, true)),
+            ("maximized = true", "fullscreen", (true, false)),
+        ] {
+            let rules = format!("{{ match = {{ app_id = 'app' }}, {rule} }}");
+            let mut desk = desk_with(&rules, mode);
+            open(&mut desk, "editor", "notes");
+            let pane = open_asking(&mut desk, "app", "App", |toplevel| match asks {
+                "fullscreen" => toplevel.set_fullscreen(None),
+                "maximized" => toplevel.set_maximized(),
+                _ => {}
+            });
+            frame(&mut desk);
+            assert_eq!(
+                (
+                    row(&desk, pane, "fullscreen"),
+                    row(&desk, pane, "maximized")
+                ),
+                (ends.0.to_string(), ends.1.to_string()),
+                "{mode}: {rule}, of one that asked to be {asks:?}"
+            );
+        }
+    }
+}
+
+/// **A monitor that goes while a window is on its way to it is nowhere to
+/// go**: the window belongs where it is, or no layout would have it.
+#[test]
+fn a_window_on_its_way_to_a_monitor_that_went_belongs_where_it_is() {
+    let mut desk = on(Desk::side_by_side(), "", "tiling");
+    let asked = |desk: &Desk| {
+        says(
+            desk,
+            "return require(\"monitors\").on({ id = 7, monitor = \"reflow-test\" })",
+        )
+    };
+    says(
+        &desk,
+        &format!("require(\"monitors\").send(7, \"{RIGHT_SCREEN}\") return \"\""),
+    );
+    assert_eq!(asked(&desk), RIGHT_SCREEN, "the premise: it is on its way");
+    let right = desk
+        .state
+        .space
+        .outputs()
+        .find(|output| output.name() == RIGHT_SCREEN)
+        .cloned()
+        .expect("the second monitor");
+    desk.state.space.unmap_output(&right);
+    desk.state.settle_monitors();
+    assert_eq!(asked(&desk), "reflow-test");
+}
+
+/// **A window that waits for the hand is not given the keyboard for want of
+/// another either**: not as the only one there, not when the window that had
+/// it closes, and not by coming back to their workspace.
+#[test]
+fn a_window_told_to_wait_for_the_hand_is_not_settled_on() {
+    for mode in MODES {
+        let mut desk = desk_with("{ match = { app_id = 'player' }, focus = false }", mode);
+        let player = open(&mut desk, "player", "Song");
+        frame(&mut desk);
+        assert_eq!(focused(&desk), None, "{mode}: alone, as it opened");
+
+        let here = open(&mut desk, "editor", "notes");
+        assert_eq!(focused(&desk), Some(here), "{mode}: the premise");
+        for index in [2, 1] {
+            assert!(desk.state.trigger(&format!("super+{index}")), "{mode}");
+            frame(&mut desk);
+        }
+        assert_eq!(focused(&desk), Some(here), "{mode}: back on its workspace");
+
+        desk.state.close_pane(here);
+        for _ in 0..3 {
+            desk.state.clock.advance(Duration::from_secs(1));
+            let now = desk.state.clock.now();
+            desk.state.settle(now);
+            frame(&mut desk);
+        }
+        assert_ne!(
+            focused(&desk),
+            Some(player),
+            "{mode}: a window closing handed it the keyboard"
+        );
+    }
+}
+
+/// `pane`'s window asks to be brought forward with `token`.
+fn activate(desk: &mut Desk, pane: crate::pane::PaneId, token: &str) {
+    let surface = desk
+        .state
+        .panes
+        .get(pane)
+        .and_then(Pane::client)
+        .and_then(Window::toplevel)
+        .expect("a toplevel")
+        .wl_surface()
+        .clone();
+    let data = desk
+        .state
+        .activation_state
+        .data_for_token(&token.to_owned().into())
+        .cloned()
+        .expect("a token Solium made");
+    smithay::wayland::xdg_activation::XdgActivationHandler::request_activation(
+        &mut desk.state,
+        token.to_owned().into(),
+        data,
+        surface,
+    );
+    frame(desk);
 }
 
 /// **A window moved off its rule's workspace stays where it was put**: the
@@ -477,6 +768,26 @@ fn a_rule_tiles_a_dialog() {
             tiled,
             "{rules:?}"
         );
+        // And floated and put back by the key, as a tile is.
+        if tiled {
+            let id = desk.state.window_id(&dialog);
+            for (floats, turn) in [("false", 0), ("true", 1), ("false", 2)] {
+                if turn > 0 {
+                    says(
+                        &desk,
+                        &format!("require(\"modes\").toggle_floating({id}) return \"\""),
+                    );
+                }
+                assert_eq!(
+                    says(
+                        &desk,
+                        &format!("return tostring(require(\"dialogs\").floating({id}))")
+                    ),
+                    floats,
+                    "the key pressed {turn} times"
+                );
+            }
+        }
     }
 }
 

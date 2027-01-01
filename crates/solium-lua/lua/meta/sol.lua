@@ -1690,6 +1690,14 @@ function sol.focus_direction(dir) end
 ---@return nil
 function sol.move_direction(dir) end
 
+---Say that window `id` is being moved to another monitor: until this event is
+---over, a placement that puts it on one takes it there fullscreen or maximised
+---as it is, as `sol.move_direction` does for the window it moves. Any other
+---placement leaves such a window where it covers.
+---@param id integer
+---@return nil
+function sol.carry(id) end
+
 ---Put a window where it lives: the layout's call.
 ---
 ---The client is told the size and asked to redraw. The rect is a tile unless
@@ -1794,8 +1802,8 @@ function sol.keep_above(id, on) end
 
 ---Give a window the keyboard only by the user's hand, or, with `false`, as any
 ---other: it is not given it as it opens, and when it asks to be brought
----forward it is only urgent. A click on it, a binding and `sol.focus` still give
----it. Forgotten with the window. What a window rule's `focus = false` is.
+---forward it is only urgent, and it is not picked when the window that had the
+---keyboard goes. A click on it, a binding and `sol.focus` still give it. Forgotten with the window. What a window rule's `focus = false` is.
 ---@param id integer
 ---@param on? boolean `true` when left out.
 ---@return nil

@@ -233,8 +233,9 @@ impl Solium {
     ///
     /// Every candidate is a window [`Self::settle_focus`] could always hand
     /// the keyboard to: not on its way out, not minimized -- even while the
-    /// present taking it away is still on screen (#30) -- and headed
-    /// somewhere on screen. `"pointer"` asks `window_under_at`, which walks
+    /// present taking it away is still on screen (#30) -- headed somewhere on
+    /// screen, and not one that waits for the user's hand
+    /// (`Self::by_hand`, #56). `"pointer"` asks `window_under_at`, which walks
     /// no minimized window.
     /// `"neighbour"` and `"recent"` keep to the monitor the closed window was
     /// on -- the rectangle it stood in, by its centre, as every window is
@@ -251,13 +252,15 @@ impl Solium {
         match word {
             Successor::Pointer => at
                 .and_then(|at| self.window_under_at(at, landed))
-                .map(|(window, _)| window),
+                .map(|(window, _)| window)
+                .filter(|window| !self.waits_for_the_hand(self.panes.id_of(window))),
             Successor::Topmost => self
                 .panes
                 .iter()
                 .rev()
                 .filter(|pane| !pane.leaving() && !pane.minimized())
                 .filter(|pane| self.on_stage(pane, screens, landed))
+                .filter(|pane| !self.waits_for_the_hand(Some(pane.id())))
                 .find_map(|pane| pane.client().cloned()),
             Successor::Recent => {
                 let (gone, stood) = left?;
@@ -281,6 +284,13 @@ impl Solium {
         }
     }
 
+    /// Whether a window gets the keyboard only by the user's hand, which a
+    /// window closing is not.
+    /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_is_not_settled_on`.
+    fn waits_for_the_hand(&self, pane: Option<crate::pane::PaneId>) -> bool {
+        pane.is_some_and(|pane| self.by_hand.contains(&pane.get()))
+    }
+
     /// The windows that could take the keyboard from `gone`, on the monitor
     /// it stood on: those focused before, most recently first, and then the
     /// rest, topmost first. Where each is laid out is where it is going, so a
@@ -298,6 +308,7 @@ impl Solium {
             pane.id() != gone
                 && !pane.leaving()
                 && !pane.minimized()
+                && !self.waits_for_the_hand(Some(pane.id()))
                 && pane.client().is_some()
                 && self.on_stage(pane, screens, landed)
                 && self.output_of(self.laid_out_at(pane)) == monitor

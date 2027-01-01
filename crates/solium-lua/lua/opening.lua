@@ -9,7 +9,9 @@ local dialogs = require("dialogs")
 local modes = require("modes")
 local workspaces = require("workspaces")
 
-local function finish(window, said)
+-- `opens` for a window that has just opened, and not one that was launched and
+-- opened before it had a name.
+local function finish(window, said, opens)
     local id = window.id
     local monitor = monitors.on(window)
     local hidden = not workspaces.on_active(id, monitor)
@@ -20,10 +22,24 @@ local function finish(window, said)
     if hidden and modes.current() ~= "floating" and dialogs.floats(window) then
         dialogs.place({ window }, monitors.named, {})
     end
-    for key, toggle in pairs({ fullscreen = sol.toggle_fullscreen, maximized = sol.toggle_maximize }) do
-        if said[key] ~= nil and said[key] ~= window[key] then
-            toggle(id)
-        end
+    -- Out of fullscreen first and into it last: maximising a fullscreen window
+    -- takes it out of it. One that stays fullscreen is not maximised.
+    -- `a_rule_has_the_last_word_on_a_window_that_asks_for_itself`.
+    local fullscreen, maximized = window.fullscreen, window.maximized
+    if said.fullscreen == false and fullscreen then
+        sol.toggle_fullscreen(id)
+        fullscreen = false
+    end
+    -- A layout that has just given a window its first tile has let it out of
+    -- the maximise its application had asked for.
+    if opens and modes.current() ~= "floating" and not dialogs.floats(window) then
+        maximized = false
+    end
+    if said.maximized ~= nil and said.maximized ~= maximized and not fullscreen then
+        sol.toggle_maximize(id)
+    end
+    if said.fullscreen and not fullscreen then
+        sol.toggle_fullscreen(id)
     end
     -- `focus = true` on a workspace nobody is looking at is asking to be
     -- taken there. One waiting for its first frame is given the keyboard at
@@ -40,7 +56,7 @@ sol.on("open", function(id)
     local said = rules.said[id]
     local window = said and dialogs.by_id(id)
     if window then
-        finish(window, said)
+        finish(window, said, true)
     end
 end)
 
@@ -68,11 +84,20 @@ end
 -- and it is asked again; once it has been shown, it is yours.
 -- `a_rule_reaches_a_launched_window_once_its_application_has_a_name`.
 --
+-- Not a window its application opens itself, which says its name before its
+-- first frame too: that one has not opened yet, no layout has it, and `open`
+-- is where it is asked about.
+-- `a_rule_is_asked_of_a_window_once_it_opens_and_not_before`.
+--
 -- Listened for only when there is a rule: an application may change its title
 -- many times a second, and each is a dispatch.
 local function renamed(id)
+    if not rules.waiting[id] then
+        return
+    end
     local window = dialogs.by_id(id)
     if not window or window.shown or window.leaving then
+        rules.waiting[id] = nil
         return
     end
     local said = rules.resolve(window)
@@ -93,7 +118,7 @@ local function renamed(id)
             floating.settle(id)
         end
     end
-    finish(window, said)
+    finish(window, said, false)
 end
 if rules.any() then
     sol.on("rename", renamed)
