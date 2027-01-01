@@ -3163,6 +3163,7 @@ mod tests {
             crate::lock_scene::settle(&mut locked.state);
             assert!(locked.state.lock.is_none(), "the yes did not unlock");
             // The exit's first frame, which its bound is counted from.
+            let before = locked.state.clock.now();
             crate::render::frame_tick(&mut locked.state);
             let now = locked.state.clock.now();
             assert!(
@@ -3182,13 +3183,23 @@ mod tests {
                 "a click during the exit reached the lock's scene, not the desktop"
             );
 
-            locked.state.clock.advance(Duration::from_millis(399));
+            // To the millisecond against a time handed in. The clock itself
+            // runs on while the test does, so moved to 399 ms it left the
+            // test one real millisecond, which a loaded machine takes.
+            assert!(
+                locked
+                    .state
+                    .lock_scenes
+                    .exiting(before + Duration::from_millis(399)),
+                "the exit is bound to end before `exit_ms`"
+            );
+            locked.state.clock.advance(Duration::from_millis(200));
             crate::lock_scene::settle(&mut locked.state);
             assert!(
                 locked.state.lock_scenes.exiting(locked.state.clock.now()),
                 "the exit ended before `exit_ms`"
             );
-            locked.state.clock.advance(Duration::from_millis(1));
+            locked.state.clock.advance(Duration::from_millis(200));
             crate::lock_scene::settle(&mut locked.state);
             assert!(
                 !locked.state.lock_scenes.exiting(locked.state.clock.now()),
