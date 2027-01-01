@@ -1476,6 +1476,14 @@ reading what is beneath it, plays a video when `mpv` (with `PACING_CLIP`) or
 `ffplay` is installed, and lists what to look for as you drag windows under
 the bar. `ROTATE=<connector>` turns that monitor to 90 degrees for the run.
 
+**HDR** (#248, #249, #250) is checked only there: from a free TTY,
+`dev/hdr-tty.sh` drives the first monitor whose EDID offers it in HDR, moves
+white from 203 to 400 nits, goes back to SDR and into HDR again on its own,
+saying beforehand what to watch for, and writes down every three seconds what
+the kernel holds the connector to. `solium --probe` says the same of any
+monitor at any time, whoever drives it. Its exact steps, and the ones only a
+person can take (a VT switch, a game), are at the top of the script.
+
 **Then, on a free TTY.** `Ctrl`+`Alt`+`F3` (or any free one), log in, and:
 
 ```sh

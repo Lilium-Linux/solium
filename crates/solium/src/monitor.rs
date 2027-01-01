@@ -163,6 +163,8 @@ pub(crate) struct Placement {
     /// Whether there is no connector behind it: made because it is named here,
     /// at the size its `mode` says (`virtual_monitors.rs`).
     pub(crate) no_connector: bool,
+    /// HDR, its light, and bits a channel (`crate::hdr`).
+    pub(crate) colour: crate::hdr::Wanted,
 }
 
 /// Where the monitors went, and what could not be worked out.
@@ -177,13 +179,14 @@ pub(crate) struct Layout {
 }
 
 /// One monitor as it is to be lit: its name, whether it is on, its mode, its
-/// rotation and its variable refresh. See [`Arrangement::lit_as`].
+/// rotation, its variable refresh and its colour. See [`Arrangement::lit_as`].
 pub(crate) type Lit = (
     String,
     bool,
     Wanted,
     Option<Transform>,
     Option<crate::vrr::Vrr>,
+    crate::hdr::LitAs,
 );
 
 /// The arrangement a script asked for.
@@ -197,8 +200,8 @@ pub(crate) struct Arrangement {
 
 impl Arrangement {
     /// What each monitor this arrangement names is to be lit with -- whether
-    /// it is on, its mode, its rotation and its variable refresh -- by name,
-    /// in a form two arrangements can be compared on.
+    /// it is on, its mode, its rotation, its variable refresh and its colour
+    /// -- by name, in a form two arrangements can be compared on.
     ///
     /// The part of an arrangement that a screen already lit can only take by
     /// being lit again (#51): a backend asked to look again
@@ -219,6 +222,7 @@ impl Arrangement {
                     place.mode,
                     place.transform,
                     place.vrr,
+                    place.colour.lit_as(),
                 )
             })
             .collect();
@@ -266,6 +270,13 @@ impl Arrangement {
                     place.transform.unwrap_or(Transform::Normal),
                 )
             })
+    }
+
+    /// HDR and bits a channel, as this connector was asked for them.
+    pub(crate) fn colour(&self, name: &str) -> crate::hdr::Wanted {
+        self.find(name)
+            .map(|placement| placement.colour)
+            .unwrap_or_default()
     }
 
     /// The transform this connector was asked for, if any.
@@ -633,6 +644,7 @@ mod tests {
             primary: false,
             scale: Scaling::default(),
             no_connector: false,
+            colour: crate::hdr::Wanted::default(),
         }
     }
 
@@ -660,9 +672,10 @@ mod tests {
             with(|place| {
                 place.at = Some((1920, 0).into());
                 place.scale = Scaling::Fixed(1.5);
+                place.colour.sdr_white = 300.0;
             })
             .lit_as(),
-            "a move and a scale"
+            "a move, a scale and another white"
         );
         for (what, change) in [
             (
@@ -679,6 +692,9 @@ mod tests {
             ("vrr", |place| {
                 place.vrr = Some(crate::vrr::Vrr::new(crate::vrr::When::Always));
             }),
+            ("hdr", |place| place.colour.hdr = true),
+            ("its peak", |place| place.colour.max_nits = Some(600.0)),
+            ("ten bits", |place| place.colour.bit_depth = 10),
             ("off", |place| place.enabled = false),
         ] {
             assert_ne!(base.lit_as(), with(change).lit_as(), "{what}");

@@ -73,11 +73,7 @@ use crate::{
     state::{ClientState, Request, Solium},
 };
 
-/// What we ask the display for, in order of preference.
-const COLOR_FORMATS: [smithay::backend::allocator::Fourcc; 2] = [
-    smithay::backend::allocator::Fourcc::Argb8888,
-    smithay::backend::allocator::Fourcc::Xrgb8888,
-];
+mod hdr;
 
 /// Each frame's user data is the lock it was built under, if any
 /// ([`Solium::lock_frame`]): `frame_submitted` hands back the user data of the
@@ -165,6 +161,7 @@ pub(crate) fn probe() -> Result<()> {
                 )
             ),
         );
+        println!("    {}", State::said_by(&card, *handle));
         // Every mode it offers, in the form `mode` in the configuration takes,
         // because knowing what to write there is the whole reason to ask. One
         // line per resolution with its rates beside it: a monitor advertises
@@ -537,6 +534,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         qt,
         session,
         renderer: None,
+        hdr_refused: HashMap::new(),
         screens: Vec::new(),
         gbm: None,
         node: None,
@@ -776,6 +774,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 if let Some(input) = state.input.as_mut() {
                     input.suspend();
                 }
+                state.pause_hdr();
                 if let Some(drm) = state.drm.as_mut() {
                     drm.pause();
                 }
@@ -809,6 +808,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 {
                     tracing::error!(?err, "the GPU did not come back");
                 }
+                state.resume_hdr();
                 for screen in &mut state.screens {
                     if let Err(err) = screen.compositor.reset_state() {
                         tracing::warn!(
@@ -918,6 +918,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // configuration once, so a pill it moves to the caret is in this
             // frame: `text_input::tests::text_input_is_told_when_the_caret_moves_once_a_pass`.
             state.solium.settle_text_input();
+            crate::colour::settle(&mut state.solium);
             // And a Wayland client waiting on an X11 client's clipboard, as
             // the nested loop serves it (#362); see `settle_selection`.
             crate::xwayland::settle_selection(&mut state.solium, &state.handle);
@@ -1017,6 +1018,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     // landed, before the session goes (#473).
     crate::files::finish(&mut state.solium);
     crate::pacing::summary();
+    state.leave_hdr();
     state.solium.session.end();
     Ok(())
 }
@@ -1104,6 +1106,8 @@ struct Screen {
     exporter: GbmFramebufferExporter<DrmDeviceFd>,
     /// What the log last heard of how its frames reach it (`direct.rs`).
     told_outcome: crate::direct::Told,
+    /// HDR and bits a channel, as it was lit (`tty/hdr.rs`).
+    light: hdr::Light,
 }
 
 impl Screen {
@@ -1238,6 +1242,10 @@ pub(crate) struct State {
     device_outputs: HashMap<String, Option<String>>,
     /// Held for the session's lifetime: dropping it closes the device.
     drm: Option<DrmDevice>,
+    /// The monitors whose driver refused HDR, each with the settings it was
+    /// refused under: not tried again until those change, or the monitor is
+    /// plugged in again.
+    hdr_refused: HashMap<String, crate::hdr::LitAs>,
     /// The buffer allocator and the node it belongs to.
     ///
     /// Locals in `open_gpu` until hotplug: a monitor plugged in later needs
@@ -1372,6 +1380,33 @@ impl State {
             "driving this connector"
         );
 
+        // A rotation makes the logical size portrait -- `output_geometry`
+        // applies the transform to the mode -- so layouts and work areas
+        // follow it without knowing about it, and the display pipeline
+        // does the turning.
+        let transform = self
+            .solium
+            .arrangement
+            .transform(&name)
+            .unwrap_or(Transform::Normal);
+
+        // Told what it will be sent while it is dark, before the surface:
+        // see `crate::hdr::signal`.
+        let colour = self.solium.arrangement.colour(&name);
+        let size = transform.transform_size((i32::from(width), i32::from(height)).into());
+        let refused = self.hdr_refused.get(&name) == Some(&colour.lit_as());
+        if !refused {
+            self.hdr_refused.remove(&name);
+        }
+        let mut light = hdr::light(
+            drm,
+            self.renderer.as_mut(),
+            connector.handle(),
+            (&name, size),
+            &colour,
+            refused,
+        );
+
         // Each connector gets its own surface on its own CRTC. A failure
         // here loses *one* monitor rather than the session: on a two-screen
         // desk, a compositor that refuses to start because the second
@@ -1381,6 +1416,7 @@ impl State {
             Ok(surface) => surface,
             Err(err) => {
                 tracing::error!(?err, monitor = name, "no DRM surface for this connector");
+                hdr::put_back(drm, connector.handle(), &name, &light);
                 return false;
             }
         };
@@ -1411,15 +1447,6 @@ impl State {
         // The returned `GlobalId` is a handle, not a guard: dropping it
         // does not remove the global, which is why nothing keeps it.
         let global = output.create_global::<Solium>(&self.solium.display_handle);
-        // A rotation makes the logical size portrait -- `output_geometry`
-        // applies the transform to the mode -- so layouts and work areas
-        // follow it without knowing about it, and the display pipeline
-        // does the turning.
-        let transform = self
-            .solium
-            .arrangement
-            .transform(&name)
-            .unwrap_or(Transform::Normal);
         // The scale is applied by `place_outputs`, once, for both
         // backends -- see `Solium::scale_outputs`. It changes only the
         // logical size and needs no modeset, unlike the mode and the
@@ -1449,25 +1476,48 @@ impl State {
         // so both get the same layout from the same configuration.
         self.solium.space.map_output(&output, (0, 0));
 
-        let compositor = match DrmCompositor::new(
-            &output,
-            surface,
-            planes,
-            GbmAllocator::new(
-                gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            ),
-            // The exporter turns a rendered buffer into something the
-            // display can scan out; the GBM device alone is not that.
-            GbmFramebufferExporter::new(gbm.clone(), node.into()),
-            COLOR_FORMATS,
-            formats.clone(),
-            drm.cursor_size(),
-            Some(gbm.clone()),
-        ) {
+        let cursor_size = drm.cursor_size();
+        let pipeline = |surface, planes, colours: Vec<_>| {
+            DrmCompositor::new(
+                &output,
+                surface,
+                planes,
+                GbmAllocator::new(
+                    gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                ),
+                // The exporter turns a rendered buffer into something the
+                // display can scan out; the GBM device alone is not that.
+                GbmFramebufferExporter::new(gbm.clone(), node.into()),
+                colours,
+                formats.clone(),
+                cursor_size,
+                Some(gbm.clone()),
+            )
+        };
+        let mut built = pipeline(surface, planes, light.formats());
+        // It tests the mode and the format with HDR already on, so a driver
+        // that cannot do the three together says so here, and the monitor is
+        // lit as it would have been without.
+        if let Err(err) = &built
+            && light.hdr()
+        {
+            tracing::warn!(?err, monitor = name, "no HDR pipeline; it stays SDR");
+            self.hdr_refused.insert(name.clone(), colour.lit_as());
+            hdr::put_back(drm, connector.handle(), &name, &light);
+            light = hdr::light(drm, None, connector.handle(), (&name, size), &colour, true);
+            match drm.create_surface(crtc, mode, &[connector.handle()]) {
+                Ok(surface) => {
+                    built = pipeline(surface, drm.planes(&crtc).ok(), light.formats());
+                }
+                Err(err) => tracing::error!(?err, monitor = name, "no DRM surface a second time"),
+            }
+        }
+        let compositor = match built {
             Ok(compositor) => compositor,
             Err(err) => {
                 tracing::error!(?err, monitor = name, "no display pipeline for this monitor");
+                hdr::put_back(drm, connector.handle(), &name, &light);
                 self.solium.space.unmap_output(&output);
                 return false;
             }
@@ -1486,6 +1536,7 @@ impl State {
         );
         tracing::info!(monitor = name, tearing = tearing.able(), "page flips");
 
+        self.solium.colour.lit(&name, light.panel());
         self.screens.push(Screen {
             output,
             crtc,
@@ -1506,6 +1557,7 @@ impl State {
             tearing,
             exporter: GbmFramebufferExporter::new(gbm.clone(), node.into()),
             told_outcome: crate::direct::Told::default(),
+            light,
         });
         true
     }
@@ -1580,7 +1632,20 @@ impl State {
         tracing::info!(monitor = screen.output.name(), "monitor gone");
         self.solium
             .monitor_gone(&screen.output, screen.global.clone());
-        drop(screen);
+        let Screen {
+            output,
+            connector,
+            compositor,
+            light,
+            ..
+        } = screen;
+        // Dark first, then told SDR: nothing in PQ is ever shown as sRGB.
+        drop(compositor);
+        let monitor = output.name();
+        self.solium.colour.lit(&monitor, None);
+        if let Some(drm) = self.drm.as_ref() {
+            hdr::put_back(drm, connector, &monitor, &light);
+        }
     }
 
     /// Make the screens match what is actually plugged in.
@@ -1631,6 +1696,8 @@ impl State {
         // Descending, so removing one does not shift the next one's index out
         // from under it.
         for index in gone(&mine, &theirs) {
+            // Another monitor may be plugged in there next.
+            self.hdr_refused.remove(&self.screens[index].output.name());
             self.drop_screen(index);
             changed = true;
         }
@@ -1646,12 +1713,14 @@ impl State {
                 found.iter().any(|(connector, _, mode)| {
                     let name = screen.output.name();
                     connector.handle() == screen.connector
-                        && screen.lit_with
+                        && (screen.lit_with
                             != (
                                 *mode,
                                 arrangement.transform(&name).unwrap_or(Transform::Normal),
                                 arrangement.vrr(&name),
                             )
+                            || screen.light.wanted() != arrangement.colour(&name).lit_as()
+                            || (screen.light.hdr() && self.hdr_refused.contains_key(&name)))
                 })
             })
             .map(|(index, _)| index)
@@ -1660,7 +1729,7 @@ impl State {
         for index in relit {
             tracing::info!(
                 monitor = self.screens[index].output.name(),
-                "lit again with a new mode, rotation or vrr"
+                "lit again with a new mode, rotation, vrr or colour"
             );
             self.drop_screen(index);
             changed = true;
@@ -2056,6 +2125,7 @@ impl State {
                     if let Some(screen) = self.screens.get_mut(index) {
                         screen.compositor.reset_buffers();
                         screen.tearing.forget();
+                        screen.light.relit();
                         screen.lit = power::after(Step::Wake, true);
                         tracing::info!(monitor = screen.output.name(), "display on");
                     }
@@ -2103,7 +2173,10 @@ impl State {
             let game = owner
                 .as_ref()
                 .filter(|owner| owner.tearing && owner.scanout && !switched)
-                .filter(|_| screen.tearing.able())
+                // Nothing converts its values past the pipeline, and a display
+                // in HDR reads them as PQ: the pipeline hands it the ones that
+                // already are (`colour::draw::untouched`).
+                .filter(|_| screen.tearing.able() && !screen.light.hdr())
                 .and_then(|owner| {
                     let buffer = crate::tearing::whole(&elements, renderer, &output)?;
                     Some((owner.surface.clone(), buffer))
@@ -2160,6 +2233,7 @@ impl State {
             // tracking would otherwise leave alone.
             if built_under.is_some() {
                 screen.compositor.reset_buffers();
+                screen.light.forget();
             }
             // `render_frame` builds and finishes a `GlesFrame` inside itself,
             // so the mark brackets the call rather than a scope of ours, and is
@@ -2178,6 +2252,7 @@ impl State {
             // be pinned on damage or ruled out (#436).
             if full_redraw() || step == crate::tearing::Step::Back {
                 screen.compositor.reset_buffer_ages();
+                screen.light.forget();
             }
             // Nothing on an overlay plane under a live backdrop (#209): its
             // cut is drawn from the elements, and an element scanned out
@@ -2216,6 +2291,29 @@ impl State {
             } else {
                 [0.05, 0.05, 0.06, 1.0]
             };
+            // Encoded for a monitor in HDR, and left alone for any other:
+            // `tty/hdr.rs`.
+            let framed = if screen.light.hdr() {
+                let white = self.solium.arrangement.colour(&output.name()).sdr_white;
+                screen
+                    .light
+                    .frame(renderer, elements, &output, (white, ground), flags)
+            } else {
+                Some((elements, flags))
+            };
+            let Some((elements, flags)) = framed else {
+                drop(gles);
+                drop(frame);
+                if let (Some(timer), Some(stamp)) = (self.solium.timer.as_mut(), stamp) {
+                    timer.close(renderer, stamp);
+                }
+                pace.drew();
+                self.not_in_hdr(index);
+                self.answer_unqueued(index);
+                self.rest(index);
+                continue;
+            };
+            let mut refused = false;
             let rendered = screen
                 .compositor
                 .render_frame(renderer, &elements, ground, flags);
@@ -2240,7 +2338,13 @@ impl State {
                     } else {
                         crate::direct::judge(
                             owner.as_ref(),
-                            crate::direct::Planes::of(result, &elements),
+                            crate::direct::Planes {
+                                converted: matches!(
+                                    elements.as_slice(),
+                                    [render::Element::Encoded(_)]
+                                ),
+                                ..crate::direct::Planes::of(result, &elements)
+                            },
                             |owner| self.solium.over_owner(owner, area, now),
                         )
                     },
@@ -2266,6 +2370,7 @@ impl State {
                     match screen.compositor.queue_frame(built_under) {
                         Ok(()) => {
                             screen.vrr.took();
+                            screen.light.landed();
                             screen.pending = true;
                             screen.queued = Some(crate::pacing::Queued {
                                 at: crate::pacing::monotonic_now(),
@@ -2289,6 +2394,7 @@ impl State {
                                 monitor = output.name(),
                                 "could not queue a frame"
                             );
+                            refused = screen.light.refused();
                             if screen.unswitch() {
                                 self.solium.redraw = true;
                             }
@@ -2299,6 +2405,7 @@ impl State {
                 Ok(_) => false,
                 Err(err) => {
                     tracing::warn!(?err, monitor = output.name(), "rendering failed");
+                    refused = screen.light.refused();
                     false
                 }
             };
@@ -2322,6 +2429,9 @@ impl State {
             // `state::tests::real_client::lock_focus::frames::a_commit_that_draws_nothing_is_still_told_when_it_may_draw`,
             // `tests::a_pass_that_queued_nothing_tells_its_clients_a_refresh_after_the_last`;
             // the timer needs a GPU, and no test reaches it.
+            if refused {
+                self.not_in_hdr(index);
+            }
             if !queued {
                 self.answer_unqueued(index);
                 self.rest(index);
@@ -3105,6 +3215,7 @@ fn handle_input(
         match request {
             Request::Vt(vt) => {
                 tracing::info!(vt, "switching virtual terminal");
+                state.switch_hdr();
                 if let Err(err) = state.session.change_vt(vt) {
                     tracing::warn!(?err, vt, "could not switch to that terminal");
                 }

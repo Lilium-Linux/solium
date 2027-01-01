@@ -39,7 +39,7 @@ fn the_shipped_configuration_answers_monitors_apply_with_sol_monitors() {
     use crate::json::Json;
     let Some((directory, mut scripts)) = shipped_init_with_user(
         "solium-script-test-monitors-apply",
-        r#"return { monitors = { { name = "DP-1", primary = true } } }"#,
+        r#"return { monitors = { { name = "DP-1", primary = true, hdr = true, sdr_white = 250 } } }"#,
     ) else {
         return;
     };
@@ -107,14 +107,16 @@ fn the_shipped_configuration_answers_monitors_apply_with_sol_monitors() {
                     refresh: Some(60)
                 },
                 Some(smithay::utils::Transform::_90),
-                None
+                None,
+                (true, None, None, 8)
             ),
             (
                 "DP-2".to_owned(),
                 false,
                 crate::monitor::Wanted::Best,
                 None,
-                None
+                None,
+                crate::hdr::Wanted::default().lit_as()
             )
         ]
     );
@@ -123,6 +125,8 @@ fn the_shipped_configuration_answers_monitors_apply_with_sol_monitors() {
         crate::monitor::Scaling::Fixed(1.5)
     );
     assert_eq!(arrangement.primary(), Some("DP-1"), "primary kept");
+    let white = arrangement.colour("DP-1").sdr_white;
+    assert!((white - 250.0).abs() < f64::EPSILON, "its white kept");
     let placed = arrangement.place(&[("DP-1".to_owned(), (720, 1280).into())]);
     assert_eq!(placed.at, [(1920, 0).into()]);
 }

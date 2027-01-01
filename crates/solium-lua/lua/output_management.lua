@@ -10,8 +10,8 @@
 -- it whole: each mode is one its monitor offers, each scale one
 -- `sol.monitors` takes, and something stays on.
 --
--- The answer here takes it, keeping which monitor is `primary` from
--- `config.monitors`, which a program has no word for. The program is told it
+-- The answer here takes it, keeping from `config.monitors` what a program has
+-- no word for: which monitor is `primary`, and each one's HDR and bit depth. The program is told it
 -- succeeded only when an answer called `sol.monitors`, so an override that
 -- refuses (answers without calling it) has the program told it failed. It
 -- lasts until the configuration is read again: `config.monitors` is what a
@@ -25,13 +25,16 @@ local config = require("config")
 
 local output_management = {}
 
--- The rows to arrange the monitors by: the program's, each with `primary`
--- as the configuration has it.
+-- What a program cannot say of a monitor, and so never means to change.
+local kept = { "primary", "hdr", "sdr_white", "max_nits", "min_nits", "bit_depth" }
+
+-- The rows to arrange the monitors by: the program's, each with what is
+-- `kept` as the configuration has it.
 function output_management.rows(proposed)
-    local primary = {}
+    local configured = {}
     for _, monitor in ipairs(config.monitors or {}) do
-        if monitor.primary then
-            primary[monitor.name] = true
+        if monitor.name then
+            configured[monitor.name] = monitor
         end
     end
     local rows = {}
@@ -40,7 +43,9 @@ function output_management.rows(proposed)
         for key, value in pairs(row) do
             taken[key] = value
         end
-        taken.primary = primary[row.name]
+        for _, key in ipairs(kept) do
+            taken[key] = (configured[row.name] or {})[key]
+        end
         rows[#rows + 1] = taken
     end
     return rows

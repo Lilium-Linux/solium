@@ -861,6 +861,10 @@ does not exist here.
 | `x`, `y` | the top-left corner outright, if you would rather |
 | `mode` | `"2560x1440@165"`. The refresh is optional; so is the whole thing — see below |
 | `vrr` | variable refresh rate, where the monitor and driver offer it |
+| `hdr` | `true` drives it in HDR, where the monitor and driver offer it — see below |
+| `sdr_white` | with `hdr`, how bright ordinary white is, in nits: 203 |
+| `max_nits`, `min_nits` | with `hdr`, the panel's brightest and darkest, over what its EDID says |
+| `bit_depth` | `10` for ten bits a channel without HDR; 8 by default, and always 10 with `hdr` |
 | `transform` | `"90"`, `"180"`, `"270"`, `"normal"`, or the same with `flipped-` |
 | `enabled = false` | do not drive it |
 | `primary = true` | where a layer surface that named no output goes, and a hosted shell or `sol.surface` declared with `on = "primary"` |
@@ -950,6 +954,39 @@ return {
 `vrr_cursor` is for a game with a pointer of its own. By default (`"commit"`)
 each move of it is a frame, and the display refreshes for it; `"frame"` keeps the
 move for the window's next, so the refresh follows the game alone.
+
+**`hdr = true` drives a monitor in HDR**: ten bits a channel, PQ and BT.2020.
+
+```lua
+{ name = "DP-1", hdr = true, sdr_white = 203 },
+```
+
+`solium --probe` says what the monitor offers, and the log says what came of
+asking. Whatever refuses — the monitor, the driver, the GPU, the first frame —
+leaves it lit in SDR, and the same settings are not tried again until they
+change or the monitor is plugged in again. Taking `hdr` out and reloading, or
+ending the session, tells the display SDR again.
+
+The desktop looks as it did, with white at `sdr_white` nits. That is the one
+to change if it is dim or glaring; a reload applies it with nothing going dark,
+while `hdr`, `max_nits`, `min_nits` and `bit_depth` light the monitor again. An
+ordinary window's values are read as a display of gamma 2.2 reads them, which
+is what an SDR monitor does, so shadows are as dark as they were.
+
+A program that makes HDR pictures describes them through
+`wp_color_management_v1`, which is offered from the first monitor lit in HDR: a
+program started before that has to be started again. PQ, linear (scRGB), gamma
+and sRGB in the sRGB, Display P3 and BT.2020 primaries are converted; ICC
+profiles and HLG are not taken. A PQ picture that fills the monitor with
+nothing over it, and whose reference white is `sdr_white`, is handed to the
+display as it is.
+
+What it does not do: content brighter than the panel is cut off and not
+compressed; translucent things are mixed in encoded values, as in SDR, and not
+in linear light; and effects, screenshots, screen sharing and a closing
+window's last picture hold eight bits, so HDR light in them ends at white. On
+a monitor in HDR the pointer is drawn into the frame instead of on a plane of
+its own. A game does not tear there, and waits for the vertical blank. `dev/hdr-tty.sh` is how to try it from a free VT.
 
 Three more are worth a sentence.
 

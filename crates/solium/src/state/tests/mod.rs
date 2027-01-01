@@ -4115,6 +4115,7 @@ mod outputs {
             primary: false,
             scale: crate::monitor::Scaling::Fixed(1.0),
             no_connector: false,
+            colour: crate::hdr::Wanted::default(),
         }
     }
 

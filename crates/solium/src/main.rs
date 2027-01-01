@@ -23,6 +23,7 @@ mod check;
 mod cli;
 mod clip;
 mod clocks;
+mod colour;
 #[cfg(test)]
 mod commit;
 mod cursor;
@@ -40,6 +41,7 @@ mod folder;
 mod framing;
 mod gputime;
 mod group;
+mod hdr;
 mod icon;
 mod idle;
 mod image_copy;

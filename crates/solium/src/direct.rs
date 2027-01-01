@@ -53,6 +53,9 @@ pub(crate) enum Why {
     /// The display cannot read the buffer: shared memory, or a format it has
     /// no plane for.
     Format,
+    /// The monitor is in HDR and the buffer is not in its colours, so it was
+    /// converted (`crate::tty`, `colour::draw::untouched`).
+    Converted,
     /// The driver refused it.
     Refused,
     /// Drawn once so that the frames after it can tear, or to switch the
@@ -74,6 +77,7 @@ impl fmt::Display for Outcome {
             Self::Drawn(Why::Pointer) => "pointer",
             Self::Drawn(Why::Parts) => "parts",
             Self::Drawn(Why::Format) => "format",
+            Self::Drawn(Why::Converted) => "hdr",
             Self::Drawn(Why::Refused) => "refused",
             Self::Drawn(Why::Entering) => "entering",
         })
@@ -89,6 +93,8 @@ pub(crate) struct Planes {
     pub(crate) elements: usize,
     /// A pointer was drawn into the frame.
     pub(crate) pointer: bool,
+    /// The whole frame was converted for a monitor in HDR, and is one element.
+    pub(crate) converted: bool,
     /// An element was wanted on a plane and its buffer is of the wrong kind.
     pub(crate) format: bool,
 }
@@ -102,6 +108,7 @@ impl Planes {
     ) -> Self {
         let on_plane = usize::from(result.cursor_element.is_some());
         Self {
+            converted: false,
             direct: matches!(result.primary_element, PrimaryPlaneElement::Element(_)),
             elements: elements.len().saturating_sub(on_plane),
             pointer: on_plane == 0
@@ -146,6 +153,8 @@ pub(crate) fn judge(
         Why::Configured
     } else if let Some(name) = over(owner) {
         Why::Over(name)
+    } else if planes.converted {
+        Why::Converted
     } else if planes.pointer {
         Why::Pointer
     } else if planes.elements > 1 {

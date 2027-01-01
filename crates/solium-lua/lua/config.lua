@@ -558,6 +558,35 @@ local defaults = {
     --                                     game's next, so that the refresh
     --                                     follows the game alone.
     --
+    --   hdr = true                        drive it in HDR: ten bits a channel,
+    --                                     PQ and BT.2020, where the monitor,
+    --                                     the driver and the GPU all do it.
+    --                                     `solium --probe` says what the
+    --                                     monitor offers. Anything that cannot
+    --                                     is named in the log and the monitor
+    --                                     stays as it was. Off by default: the
+    --                                     desktop itself gains nothing, and a
+    --                                     monitor's HDR mode often locks its
+    --                                     own brightness and colour menus.
+    --
+    --   sdr_white = 203                   with `hdr`, how bright the white of
+    --                                     everything that is not HDR is, in
+    --                                     nits. The one to change if the
+    --                                     desktop looks dim or glaring beside
+    --                                     what it was; a reload applies it
+    --                                     with nothing going dark.
+    --
+    --   max_nits = 1000                   with `hdr`, the brightest the panel
+    --   min_nits = 0.05                   gets and the darkest, over what its
+    --                                     EDID says, which is often nothing
+    --                                     and sometimes wrong. Light past
+    --                                     `max_nits` is cut off there.
+    --
+    --   bit_depth = 10                    ten bits a channel without HDR, for
+    --                                     smoother gradients where the
+    --                                     monitor takes them; 8 by default,
+    --                                     and always 10 with `hdr`.
+    --
     --   transform = "90"                  rotation, anticlockwise, as degrees:
     --                                     "normal", "90", "180", "270", or the
     --                                     same with a "flipped-" prefix. A
@@ -624,7 +653,7 @@ local defaults = {
     --                                     `virtual_monitors.lua`.
     --
     -- `super+shift+r` applies a change to any of these without ending the
-    -- session. A new `mode`, `vrr` or `transform` on a monitor already lit
+    -- session. A new `mode`, `vrr`, `hdr` or `transform` on a monitor already lit
     -- lights it again, as unplugging it and plugging it back in would, so it
     -- goes dark for a moment; the placement keys, `scale` and `primary` move
     -- nothing but what they say. A program can arrange them too: see
@@ -1112,8 +1141,9 @@ local defaults = {
     -- monitor offers, each scale between 0.5 and 8, at least one monitor on --
     -- and then reaches Lua as the action `monitors.apply` from the surface
     -- "output-management", which the shipped `output_management.lua` answers
-    -- with `sol.monitors`, keeping `primary` from `monitors`. A new mode,
-    -- rotation or vrr lights that monitor again, as plugging it in does. It
+    -- with `sol.monitors`, keeping `primary`, HDR and bit depth from
+    -- `monitors`, which a program has no word for. A new mode, rotation or
+    -- vrr lights that monitor again, as plugging it in does. It
     -- lasts until the configuration is read again, which starts from
     -- `monitors`. `false` offers it to no program.
     output_management = true,

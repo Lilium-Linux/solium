@@ -126,6 +126,11 @@
 ---@field vrr? boolean|"fullscreen" Variable refresh rate, where the monitor and the driver offer it: always, never, or while a fullscreen window has the monitor to itself.
 ---@field vrr_modeset? "on"|"off" What `vrr = "fullscreen"` is on a display that goes dark at every switch: on for good (the default), or off.
 ---@field vrr_cursor? "commit"|"frame" Under variable refresh, whether the pointer's move is a frame of its own (the default) or goes with the window's next.
+---@field hdr? boolean Ten bits, PQ and BT.2020, where the monitor and the driver offer them. Off by default.
+---@field sdr_white? number With `hdr`, how bright the white of everything that is not HDR is, in nits: 203 by default.
+---@field max_nits? number With `hdr`, the brightest the panel gets, over what its EDID says.
+---@field min_nits? number With `hdr`, the darkest the panel gets, over what its EDID says.
+---@field bit_depth? 8|10 Bits a channel without `hdr`, which is always 10.
 ---@field transform? string|integer Anticlockwise: `"normal"`, `"90"`, `"180"`, `"270"`, `"flipped"`, `"flipped-90"`, `"flipped-180"` or `"flipped-270"`. A number is read as degrees.
 ---@field enabled? boolean `false` does not drive the monitor at all.
 ---@field primary? boolean The monitor things belonging to one screen go on.

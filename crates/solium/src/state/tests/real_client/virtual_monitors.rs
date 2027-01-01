@@ -18,6 +18,7 @@ fn row(name: &str) -> Placement {
         primary: false,
         scale: Scaling::Fixed(1.0),
         no_connector: false,
+        colour: crate::hdr::Wanted::default(),
     }
 }
 

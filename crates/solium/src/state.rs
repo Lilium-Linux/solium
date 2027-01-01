@@ -480,6 +480,9 @@ pub(crate) struct Solium {
     /// `ext-background-effect-v1`: what is behind a surface, blurred where
     /// its client asks (#78). See `background_effect.rs`.
     pub(crate) background_effect: crate::background_effect::BackgroundEffect,
+    /// What clients say their pixels mean, and which monitors are in HDR
+    /// (#250). See `colour.rs`.
+    pub(crate) colour: crate::colour::Colour,
     /// `ext-workspace-v1`: the declared workspaces, for a shell that is its
     /// own program (#60). See `ext_workspace.rs`.
     pub(crate) ext_workspaces: crate::ext_workspace::ExtWorkspaces,
@@ -1650,6 +1653,7 @@ impl Solium {
             seat_state,
             screencopy_state: crate::screencopy::ScreencopyState::new::<Self>(&display_handle),
             background_effect: crate::background_effect::BackgroundEffect::new(&display_handle),
+            colour: crate::colour::Colour::new(&display_handle),
             ext_workspaces: {
                 // River's window management globals, beside the other
                 // window-management protocol: a window manager written for

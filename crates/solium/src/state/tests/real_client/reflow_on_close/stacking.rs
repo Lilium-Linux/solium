@@ -1679,6 +1679,7 @@ fn what_is_over_a_window_that_owns_its_monitor_is_named() {
         direct: false,
         elements: 1,
         pointer: false,
+        converted: false,
         format: false,
     };
     assert_eq!(
@@ -1692,6 +1693,16 @@ fn what_is_over_a_window_that_owns_its_monitor_is_named() {
         "direct"
     );
     assert_eq!(said(&desk, drawn), "refused", "alone, and still drawn");
+    assert_eq!(
+        said(
+            &desk,
+            Planes {
+                converted: true,
+                ..drawn
+            }
+        ),
+        "hdr"
+    );
     assert_eq!(
         said(
             &desk,

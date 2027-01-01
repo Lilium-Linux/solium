@@ -139,6 +139,7 @@ pub(crate) fn parse(rows: &Doc) -> Result<Vec<crate::monitor::Placement>, String
             beside,
             mode,
             vrr: vrr(row, &name_for_warning),
+            colour: colour(row, &name_for_warning),
             transform,
             enabled: read::flag(row, "enabled").unwrap_or(true),
             primary: read::flag(row, "primary").unwrap_or(false),
@@ -206,6 +207,58 @@ fn vrr(row: &Doc, monitor: &str) -> Option<Vrr> {
     Some(vrr)
 }
 
+/// `hdr`, `max_nits`, `min_nits`, `sdr_white` and `bit_depth`. A number that
+/// no display could mean is named in the log and read as unset, as `scale`
+/// is, so a typo in one cannot leave a monitor dark.
+/// `tests::the_colour_of_a_monitor_is_read_and_checked`.
+fn colour(row: &Doc, monitor: &str) -> crate::hdr::Wanted {
+    let nits = |key: &str, least: f64| {
+        let value = match row.get(key) {
+            Doc::Nil => return None,
+            value => value,
+        };
+        let read = value
+            .number()
+            .filter(|nits| (least..=10_000.0).contains(nits));
+        if read.is_none() {
+            tracing::warn!(
+                monitor,
+                key,
+                ?value,
+                "not a light in nits -- a number from {least} to 10000"
+            );
+        }
+        read
+    };
+    let default = crate::hdr::Wanted::default();
+    let (mut max_nits, min_nits) = (nits("max_nits", 1.0), nits("min_nits", 0.0));
+    if let (Some(max), Some(min)) = (max_nits, min_nits)
+        && max <= min
+    {
+        tracing::warn!(
+            monitor,
+            max,
+            min,
+            "max_nits is not over min_nits -- ignoring it"
+        );
+        max_nits = None;
+    }
+    crate::hdr::Wanted {
+        hdr: read::flag(row, "hdr").unwrap_or(default.hdr),
+        max_nits,
+        min_nits,
+        sdr_white: nits("sdr_white", 1.0).unwrap_or(default.sdr_white),
+        bit_depth: match row.get("bit_depth") {
+            Doc::Nil | Doc::Int(8) => 8,
+            Doc::Int(10) => 10,
+            value => {
+                tracing::warn!(monitor, ?value, "not a bit_depth -- 8 or 10");
+                default.bit_depth
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +301,40 @@ mod tests {
                 [wanted],
                 "{row}"
             );
+        }
+    }
+
+    fn read(row: &str) -> crate::hdr::Wanted {
+        let doc = doc(&format!("{{ {{ name = 'DP-1', {row} }} }}"));
+        parse(&doc).expect("a list of rows")[0].colour
+    }
+
+    #[test]
+    fn the_colour_of_a_monitor_is_read_and_checked() {
+        assert_eq!(read(""), crate::hdr::Wanted::default());
+        assert!(!read("").hdr, "off unless asked for");
+        assert_eq!(
+            read("hdr = true, max_nits = 1000, min_nits = 0.05, sdr_white = 250, bit_depth = 10"),
+            crate::hdr::Wanted {
+                hdr: true,
+                max_nits: Some(1000.0),
+                min_nits: Some(0.05),
+                sdr_white: 250.0,
+                bit_depth: 10,
+            }
+        );
+        for wrong in [
+            "max_nits = -1",
+            "max_nits = 20000",
+            "max_nits = 'bright'",
+            "max_nits = 1, min_nits = 2",
+            "sdr_white = 0",
+            "bit_depth = 12",
+        ] {
+            let said = read(wrong);
+            assert_eq!(said.max_nits, None, "{wrong}");
+            assert!((said.sdr_white - 203.0).abs() < f64::EPSILON, "{wrong}");
+            assert_eq!(said.bit_depth, 8, "{wrong}");
         }
     }
 }
