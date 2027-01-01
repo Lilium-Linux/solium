@@ -116,6 +116,8 @@ pub(crate) enum PartSource<'a> {
     Surface(crate::scripted::SurfaceId, &'a smithay::output::Output),
     /// A client's layer surface.
     LayerShell(&'a smithay::desktop::LayerSurface),
+    /// What a drag and drop carries: its icon, or the scene in its place.
+    Drag,
 }
 
 /// Where a job's target is held: a pane's capture of a kind, a slot's
@@ -131,6 +133,8 @@ pub(crate) enum HeldIn {
     /// A scene posed in three dimensions, by its monitor's name
     /// ([`scene_job`]).
     Scene(crate::scripted::SurfaceId, String),
+    /// A leaning drag, by its monitor's name (`crate::drag::draw`).
+    Drag(String),
 }
 
 /// One part, padded by `pad` physical pixels on every side, for a slot's
@@ -185,6 +189,12 @@ pub(crate) fn part_job(
             vec![crate::render::scripted_instance(
                 state, renderer, id, output, corner, scale,
             )?]
+        }
+        PartSource::Drag => {
+            let placed = state.drag_placed()?;
+            let at = f64::from(pad) / scale;
+            let rect = Rectangle::new((at, at).into(), crate::drag::draw::own_size(&placed));
+            crate::drag::draw::body(state, renderer, rect, scale, 1.0)
         }
     };
     if elements.is_empty() {
@@ -277,6 +287,7 @@ fn part_pixels(state: &Solium, source: &PartSource<'_>, scale: f64) -> Option<Si
             crate::render::layer_shell_geometry(state, surface)?.size,
             scale,
         ),
+        PartSource::Drag => crate::drag::draw::own_pixels(&state.drag_placed()?, scale),
     })
 }
 
@@ -342,7 +353,8 @@ where
         PartSource::Layer(..)
         | PartSource::Titlebar(_)
         | PartSource::Pane(_)
-        | PartSource::Surface(..) => Vec::new(),
+        | PartSource::Surface(..)
+        | PartSource::Drag => Vec::new(),
     }
 }
 
@@ -787,11 +799,12 @@ pub(crate) fn draw<T>(
                     for (mut job, then) in jobs {
                         job.elements = state.colour.described(job.elements);
                         let target = {
-                            let (panes, store, xrays, scenes, pool) = (
+                            let (panes, store, xrays, scenes, drag, pool) = (
                                 &mut state.panes,
                                 &mut state.store,
                                 &mut state.xrays,
                                 &mut state.scene_captures,
+                                &mut state.drag.captures,
                                 &mut state.pool,
                             );
                             // A slot's self input changes size with its part on
@@ -800,7 +813,7 @@ pub(crate) fn draw<T>(
                             // read through that corner (#428). A warp's capture
                             // and a monitor's xray cut are read whole.
                             let room = matches!(job.into, HeldIn::Slot(..));
-                            capture_in((panes, store, xrays, scenes), &job.into).and_then(
+                            capture_in((panes, store, xrays, scenes, drag), &job.into).and_then(
                                 |capture| {
                                     let alloc = &mut crate::pool::Gl(renderer);
                                     if room {
@@ -906,7 +919,7 @@ pub(crate) fn release(state: &mut Solium, pane: PaneId) {
 /// `tests::a_slots_capture_is_held_in_the_store`,
 /// `tests::an_xrays_capture_is_held_in_xrays`.
 fn capture_in<'s>(
-    (panes, store, xrays, scenes): Held<'s>,
+    (panes, store, xrays, scenes, drag): Held<'s>,
     into: &HeldIn,
 ) -> Option<&'s mut crate::keyed::Capture> {
     match into {
@@ -916,6 +929,7 @@ fn capture_in<'s>(
         HeldIn::Slot(owner, slot) => store.get_mut(owner, *slot).map(|state| &mut state.input),
         HeldIn::Xray(output, cut) => Some(xrays.capture_mut(output, *cut)),
         HeldIn::Scene(id, monitor) => scenes.capture_mut(*id, monitor),
+        HeldIn::Drag(monitor) => drag.capture_mut(monitor),
     }
 }
 
@@ -925,6 +939,7 @@ type Held<'s> = (
     &'s mut crate::effect::store::Store,
     &'s mut crate::effect::xray::Xrays,
     &'s mut crate::keyed::Scenes,
+    &'s mut crate::drag::draw::Captures,
 );
 
 /// [`Held`], from the state.
@@ -934,6 +949,7 @@ fn held(state: &mut Solium) -> Held<'_> {
         &mut state.store,
         &mut state.xrays,
         &mut state.scene_captures,
+        &mut state.drag.captures,
     )
 }
 
@@ -1328,7 +1344,17 @@ mod tests {
         );
         let into = super::HeldIn::Slot(owner.clone(), Slot::Replace);
         assert!(
-            super::capture_in((&mut panes, &mut store, &mut xrays, &mut scenes), &into).is_none()
+            super::capture_in(
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
+                &into
+            )
+            .is_none()
         );
         let id = store
             .slot_mut(&owner, Slot::Replace, rule)
@@ -1336,13 +1362,32 @@ mod tests {
             .id()
             .clone();
         assert_eq!(
-            super::capture_in((&mut panes, &mut store, &mut xrays, &mut scenes), &into)
-                .map(|capture| capture.id().clone()),
+            super::capture_in(
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
+                &into
+            )
+            .map(|capture| capture.id().clone()),
             Some(id)
         );
         let pane = super::HeldIn::Pane(crate::pane::PaneId::from_raw(3), crate::keyed::Kind::Pane);
         assert!(
-            super::capture_in((&mut panes, &mut store, &mut xrays, &mut scenes), &pane).is_none()
+            super::capture_in(
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
+                &pane
+            )
+            .is_none()
         );
     }
 
@@ -1360,12 +1405,30 @@ mod tests {
             crate::keyed::Scenes::default(),
         );
         let into = super::HeldIn::Xray("DP-1".to_owned(), Cut::Background);
-        let id = super::capture_in((&mut panes, &mut store, &mut xrays, &mut scenes), &into)
-            .map(|capture| capture.id().clone());
+        let id = super::capture_in(
+            (
+                &mut panes,
+                &mut store,
+                &mut xrays,
+                &mut scenes,
+                &mut crate::drag::draw::Captures::default(),
+            ),
+            &into,
+        )
+        .map(|capture| capture.id().clone());
         assert!(id.is_some());
         assert_eq!(
-            super::capture_in((&mut panes, &mut store, &mut xrays, &mut scenes), &into)
-                .map(|capture| capture.id().clone()),
+            super::capture_in(
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
+                &into
+            )
+            .map(|capture| capture.id().clone()),
             id
         );
         assert_eq!(
@@ -1374,7 +1437,13 @@ mod tests {
         );
         assert_ne!(
             super::capture_in(
-                (&mut panes, &mut store, &mut xrays, &mut scenes),
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
                 &super::HeldIn::Xray("DP-1".to_owned(), Cut::Bottom)
             )
             .map(|capture| capture.id().clone()),
@@ -1397,7 +1466,13 @@ mod tests {
         let wall = crate::scripted::SurfaceId::from_raw(4);
         let mut id_of = |monitor: &str| {
             super::capture_in(
-                (&mut panes, &mut store, &mut xrays, &mut scenes),
+                (
+                    &mut panes,
+                    &mut store,
+                    &mut xrays,
+                    &mut scenes,
+                    &mut crate::drag::draw::Captures::default(),
+                ),
                 &super::HeldIn::Scene(wall, monitor.to_owned()),
             )
             .map(|capture| capture.id().clone())

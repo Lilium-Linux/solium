@@ -149,6 +149,13 @@ int solium_qml_scene_cursor_hotspot(const SoliumQmlScene *scene, double *x, doub
  * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`. */
 int solium_qml_pointer_publish(const char *json);
 
+/* What is dragged as `Solium.drag` reads it, as one JSON object: `state`,
+ * `action`, `mimeTypes`, `icon`, `width`, `height`, `margin`, `velocity`
+ * (`{ x, y }`) and `progress`. Returns 0 when Qt has not started, so the
+ * compositor sends it again.
+ * `qml::drag::tests::a_published_drag_reaches_solium_drag`. */
+int solium_qml_drag_publish(const char *json);
+
 /* A scene that renders into a buffer we allocated.
  *
  * `dmabuf_fd` is borrowed for the call — EGL takes its own reference on the

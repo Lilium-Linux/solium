@@ -323,15 +323,18 @@ impl Solium {
         };
         let location = pointer.current_location();
         let time = u32::try_from(self.clock.now().as_millis()).unwrap_or(u32::MAX);
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
+        let over = focus.as_ref().map(|(surface, _)| surface.clone());
+        self.carry_over(over.as_ref(), None, |state| {
+            pointer.motion(
+                state,
+                focus,
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+        });
         pointer.frame(self);
     }
 

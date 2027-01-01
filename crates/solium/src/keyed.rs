@@ -147,6 +147,14 @@ impl<T> Capture<T> {
         self.commit
     }
 
+    /// How big what was last drawn into it is: the target's top-left corner
+    /// of that size, and not the whole of one with room
+    /// ([`Self::target_with_room`]).
+    /// `tests::a_capture_with_room_says_how_big_its_picture_is`.
+    pub(crate) fn drawn_size(&self) -> Option<Size<i32, Physical>> {
+        self.drawn_from.as_ref().map(|inputs| inputs.size)
+    }
+
     pub(crate) fn target(&self) -> Option<&T> {
         self.target.as_ref()
     }
@@ -391,6 +399,24 @@ impl<T> Default for Scene<T> {
     }
 }
 
+impl<T> Scene<T> {
+    /// The commit its warp carries this pass: moved when its capture was
+    /// redrawn or its shape changed, and only then.
+    /// `tests::a_posed_scenes_warp_keeps_its_commit_at_rest`.
+    pub(crate) fn warp_commit(
+        &mut self,
+        shape: crate::render::Shape,
+        redrawn: bool,
+    ) -> CommitCounter {
+        let (held, commit) = &mut self.warp;
+        if redrawn || *held != Some(shape) {
+            commit.increment();
+            *held = Some(shape);
+        }
+        *commit
+    }
+}
+
 /// Every scene a group poses, by the scripted surface and the monitor its
 /// instance is on: drawn through a capture and a warp as a window is, since
 /// a scene on the software path is pixels in memory, with no texture to bend
@@ -449,15 +475,9 @@ impl<T: Clone> Scenes<T> {
         shape: crate::render::Shape,
         redrawn: bool,
     ) -> CommitCounter {
-        let Some(scene) = self.scene_mut(id, monitor) else {
-            return CommitCounter::default();
-        };
-        let (held, commit) = &mut scene.warp;
-        if redrawn || *held != Some(shape) {
-            commit.increment();
-            *held = Some(shape);
-        }
-        *commit
+        self.scene_mut(id, monitor)
+            .map(|scene| scene.warp_commit(shape, redrawn))
+            .unwrap_or_default()
     }
 
     /// Give back every scene's target but those posed this pass.
@@ -725,6 +745,31 @@ mod tests {
             capture.drawn(target, nothing(Kind::Pane));
         }
         assert_eq!(alloc.made, 3, "one target a step, not one a frame");
+    }
+
+    /// **What is read back out of a target with room is the picture, not the
+    /// room**: a slot crossfading with its part's own pixels read the whole
+    /// target, and drew a 193 by 64 icon small in its own corner for as long
+    /// as the fade took (`render::part_picture`).
+    #[test]
+    fn a_capture_with_room_says_how_big_its_picture_is() {
+        let (mut capture, mut pool, mut alloc) = (
+            Capture::<crate::pool::Target<Handle>>::default(),
+            Pool::new(64 << 20),
+            counting(),
+        );
+        assert_eq!(capture.drawn_size(), None, "nothing drawn yet");
+        let target = capture
+            .target_with_room(&mut pool, &mut alloc, size(193, 64))
+            .expect("a target");
+        let whole = target.size();
+        let inputs = Inputs {
+            size: size(193, 64),
+            ..nothing(Kind::Pane)
+        };
+        capture.drawn(target, inputs);
+        assert!(whole.w > 193, "the premise: a target with room, {whole:?}");
+        assert_eq!(capture.drawn_size(), Some(size(193, 64)));
     }
 
     /// A window that changes size gives its old target back and holds one.

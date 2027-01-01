@@ -5,6 +5,10 @@
 //! popup configures, validating a move's start, `goes_with` and `decorate`.
 
 use super::*;
+use smithay::{
+    reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
+    wayland::selection::data_device::default_action_chooser,
+};
 
 impl CompositorHandler for Solium {
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -37,6 +41,8 @@ impl CompositorHandler for Solium {
         // client draws, and the compositor renders nothing.
         crate::explicit_sync::before_import(self, surface);
         on_commit_buffer_handler::<Self>(surface);
+        // A drag's icon: where its client moved it, and its size now.
+        self.drag_committed(surface);
 
         // A client committing is the screen changing. Nothing else says so --
         // and on the hardware, where drawing waits to be asked, nothing else
@@ -1588,6 +1594,15 @@ impl DataDeviceHandler for Solium {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
     }
+
+    /// What smithay would choose, kept as it is chosen: what a drag would do
+    /// is one of the things its scenes and its effects read
+    /// (`crate::drag::offer`).
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        let chosen = default_action_chooser(available, preferred);
+        self.drag.chose(chosen);
+        chosen
+    }
 }
 impl PrimarySelectionHandler for Solium {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
@@ -1611,7 +1626,7 @@ impl smithay::wayland::selection::ext_data_control::DataControlHandler for Soliu
 
 impl ClientDndGrabHandler for Solium {
     /// A client has started a drag, and this is the only moment its icon is
-    /// offered. See [`Solium::dnd_icon`] for why nothing can ask for it later.
+    /// offered. See `Solium::drag` for why nothing can ask for it later.
     ///
     /// `icon` is `None` for a drag the client chose not to illustrate, which is
     /// ordinary and not a failure — a text selection dragged inside one window
@@ -1647,30 +1662,24 @@ impl ClientDndGrabHandler for Solium {
     /// than hypothetical: [`Solium::new`] calls `seat.add_touch()`, and
     /// `input::handle` routes `TouchDown` into it.
     ///
-    /// It costs nothing today because a finger moves no pointer. Both guarded
+    /// It costs nothing because a finger moves no pointer. Both guarded
     /// writes sit on the pointer motion paths, so a touch drag reaches neither
     /// unless a mouse is moved alongside the finger — and at that point the
     /// pointer honestly is not the thing dragging, so describing what is under
-    /// it is the right answer rather than a missed one. What a touch drag does
-    /// get wrong is the icon, which `render::elements` puts at the pointer
-    /// because the pointer is the only position it has; re-deriving that from
-    /// the touch grab is the work touch support will bring, and the cursor
-    /// rules here are the pointer's and stay the pointer's.
+    /// it is the right answer rather than a missed one. The icon is the
+    /// finger's for the whole drag (`crate::drag::Carrier`).
     fn started(
         &mut self,
-        _source: Option<WlDataSource>,
+        source: Option<WlDataSource>,
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
-        self.dnd_icon = icon;
-        // The icon appears at the pointer on the next frame and nothing else
-        // on screen has changed, so without this a drag started without moving
-        // the mouse would draw nothing until something unrelated redrew.
-        self.redraw = true;
+        self.drag_started(source.as_ref(), icon);
     }
 
     /// The buttons came up. Whether the drop was accepted or refused, the icon
-    /// stops being drawn now.
+    /// stops being drawn now, or once what the configuration's `drag.drop` or
+    /// `drag.refused` plays is over.
     ///
     /// **This is the reliable end of a drag, and the only one.** `DnDGrab`
     /// implements `PointerGrab::unset` (and `TouchGrab::unset`) as a call to
@@ -1678,12 +1687,8 @@ impl ClientDndGrabHandler for Solium {
     /// something else, a cancelled touch, and an ordinary button release all
     /// arrive here. Clearing anywhere else would leave the icon painted over
     /// the session after the gesture that owned it was over.
-    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
-        self.dnd_icon = None;
-        // The icon was drawn last frame and will not be this one. Nothing else
-        // damages that region, so a drop onto a still window would otherwise
-        // leave the icon on screen until the next unrelated frame.
-        self.redraw = true;
+    fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+        self.drag_ended(target.as_ref(), validated);
     }
 }
 

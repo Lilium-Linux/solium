@@ -617,6 +617,39 @@ impl Scripts {
         outcome
     }
 
+    /// What became of an application's drag and drop, picked up from `source`
+    /// and over `target`. `told` has nothing of the data in it, and so this
+    /// has not.
+    pub(crate) fn drag_and_drop(
+        &mut self,
+        told: &crate::drag::Told,
+        source: Option<u64>,
+        target: Option<u64>,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        use crate::drag::Phase;
+        let event = wire::Event::DragAndDrop(wire::DragTold {
+            phase: match told.phase {
+                Phase::Start => wire::DragPhase::Start,
+                Phase::Over => wire::DragPhase::Over,
+                Phase::Drop => wire::DragPhase::Drop,
+                Phase::Cancel => wire::DragPhase::Cancel,
+            },
+            state: told.state.name().to_owned(),
+            action: told.action.name().to_owned(),
+            mime_types: told.mime_types.clone(),
+            x: told.at.x,
+            y: told.at.y,
+            icon: told.icon.map(|size| wire::Size {
+                w: size.w,
+                h: size.h,
+            }),
+            source,
+            target,
+        });
+        self.notice(snapshot, event)
+    }
+
     /// A notice; or at the lock screen, an event whose answer is held to
     /// what a binding may do there, since it is a key's or a button's.
     fn told(&mut self, snapshot: Snapshot, event: wire::Event) -> Outcome {

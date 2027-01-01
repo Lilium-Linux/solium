@@ -106,6 +106,7 @@ Three guides go deeper than the recipes below:
 | your pane styles | `~/.config/solium/qml/panes/<name>/` |
 | your loading window | `~/.config/solium/qml/loading/*.qml` |
 | your pointer | any QML file, named by `cursor.scene` ([below](#your-own-pointer)) |
+| your drag and drop | the `drag` table, and QML files it names ([below](#your-own-drag)) |
 | your colours and fonts | `~/.config/solium/qml/Solium/Theme.qml`, once [#88](https://github.com/Lilium-Linux/solium/issues/88) is fixed |
 | the shipped files, to copy from | `crates/solium/qml` and `crates/solium-lua/lua` in a checkout; `share/solium/qml` and `share/solium/lua` under the prefix of an install: `/usr` for the Fedora package, `~/.local` for `dev/install.sh` |
 | the log | `~/.local/state/solium/session.log`, for a session started with `solium --tty` or from the login screen. A nested run logs to the terminal it was started from |
@@ -2624,6 +2625,105 @@ drawn with everything else where the plane is smaller.
 until [#199](https://github.com/Lilium-Linux/solium/issues/199):
 `Solium.materialState` reads `"off"`
 (`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+
+### Your own drag
+
+What an application drags (a file, a tab, a piece of text) is drawn with the
+icon the application gives it, where the application puts it, exactly under the
+pointer or the finger, and is gone when it is let go. The `drag` table changes
+any of that:
+
+```lua
+return {
+    drag = {
+        anchor = "client",                       -- or "pointer", "centre", { x = 0.5, y = 1 }
+        scale = 1,
+        opacity = 0.96,
+        pick_up = { duration = 180, scale = 0.82, opacity = 0 },
+        follow = false,                          -- or { stiffness = 420, damping = 41 }
+        tilt = { turn = 22, lean = 5 },          -- a real turn in depth, from its speed
+        drop = { duration = 180, scale = 0.6 },
+        refused = { duration = 340, back = true },
+        scene = {
+            behind = "~/.config/solium/drag/Glow.qml",
+            front = "~/.config/solium/drag/Label.qml",
+            margin = 48,
+        },
+        size = { w = 72, h = 72 },               -- the box of a drag with no icon
+    },
+}
+```
+
+Every motion is off until it is written, `{}` is all of its defaults, and
+`config.lua` has each key beside its default. `opacity` in `pick_up`, `drop` and
+`refused` is where it comes from or goes to, and is 0 unless you say: one that
+ends at more than nothing is cut off there. A motion that is interrupted
+carries on from where it is, with its speed
+(`drag::motion::tests::a_drop_half_way_through_the_pick_up_carries_on_from_there`).
+With none of them, and no scene, the icon is at the hand to the pixel and asks
+for no frame of its own
+(`drag::motion::tests::with_nothing_configured_the_icon_is_exactly_at_the_hand`).
+An icon is first drawn once its application has put it in place, which it can
+only do after the drag has begun and takes a frame or so, or after `wait`
+milliseconds (50) if it says nothing
+(`state::tests::real_client::dnd::an_icon_is_first_drawn_where_its_client_puts_it`).
+An icon that animates is drawn as often as the monitor under it refreshes
+(`state::tests::real_client::dnd::a_drags_icon_is_told_to_draw_again`).
+
+**Scenes.** `behind`, `front` and `replace` are QML files, found as
+`cursor.scene` is; `replace` is drawn in the icon's place, and a name alone,
+`scene = "Halo"`, is `front`. Each is as big as the icon and `margin` more on
+every side. They read `Solium.drag`, which
+[shell-boundary.md](shell-boundary.md#what-a-drags-scene-is-given) lists, and
+lean, scale and fade with the icon as one picture. They are drawn for a drag
+that has no icon too, in the box `size` gives. An edit of one is drawn in the
+drag under way.
+
+**Effects.** A rule with `part = "drag"` fills a slot of it, and matches it by
+`state`, `action` and `mime`:
+
+```lua
+effects = {
+    rules = {
+        {
+            match = { state = "refuses" }, part = "drag", slot = "replace",
+            effect = { "ashes", amount = 0.9 }, source = "self", mask = "alpha",
+            fade = { duration = 160 },
+        },
+    },
+}
+```
+
+`state` is `carrying` (over nothing, or nothing that has answered), `accepts`,
+`refuses`, `dropping` or `returning`. An effect is drawn round the icon's box,
+so a drag with no icon and no `size` has nowhere for one. While the icon leans,
+a `behind` effect that reads the backdrop shows what is behind the icon's box
+as it would be flat.
+
+**From Lua.** `sol.drag_and_drop{ ... }` sets the same table, and
+`sol.on("drag_and_drop", ...)` hears a drag's life:
+
+```lua
+sol.on("drag_and_drop", function(event)
+    -- event.phase: "start", "over", "drop" or "cancel"
+    if event.phase == "drop" then
+        sol.log(event.action .. " of " .. table.concat(event.mime_types, ", "))
+    end
+end)
+```
+
+`event` also has `state`, `x`, `y`, `icon` (its size, or nothing), and `source`
+and `target`, the windows' ids. What is dragged is never in it, nor in
+`Solium.drag`: the compositor passes the data from one application to the other
+and does not read it
+(`state::tests::real_client::dnd::a_window_manager_hears_a_drags_life_and_never_its_data`).
+
+[`examples/drag`](../examples/drag) is all of it put together, with its two
+scenes and its shader. Nothing of a drag is drawn or told over the lock screen
+(`state::tests::real_client::dnd::a_drag_is_nowhere_at_the_lock`). A drag an
+X11 application begins is not one of these: it is XWayland's own, its icon is a
+window the application draws, and none of this is applied to it
+([gaps.md](gaps.md)).
 
 ### Your own colours
 

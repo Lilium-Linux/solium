@@ -103,6 +103,8 @@ sol.layer_shell(config.layer_shell)
 -- are what the pointer follows -- which is what the rest of the machine
 -- already does. See `config.lua`.
 sol.cursor_theme(config.cursor)
+-- How what an application drags is held, moves and is drawn. See `config.lua`.
+sol.drag_and_drop(config.drag)
 
 -- Only reachable when the compositor was started with --debug-mode, but the
 -- entries are declared either way: what costs nothing to declare should not

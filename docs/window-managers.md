@@ -480,7 +480,8 @@ Each is sent at once, in a batch of its own, and its answer is waited for:
 
 Other events can come many times a frame, and nothing waits on one where it
 happens: `touch`, `dragged`, `resizing`, `operation`, `pointer-over`,
-`pointer-moved`, `key-released`, `timers`, `runs`, `files`, `renamed`, and the
+`pointer-moved`, `key-released`, `drag-and-drop`, `timers`, `runs`, `files`,
+`renamed`, and the
 services' `notifications`, `audio`, `tray` and `media`. These are
 notices:
 

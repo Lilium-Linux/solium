@@ -234,11 +234,11 @@ pub(crate) struct Solium {
     pub(crate) seat_state: SeatState<Self>,
     pub(crate) data_device_state: DataDeviceState,
 
-    /// The surface a client attached to the drag it started, while that drag
-    /// lasts.
+    /// The drag a client is running, with the icon it gave it, and how the
+    /// configuration says one is drawn (`crate::drag`).
     ///
-    /// **Issue #57: without this the drag is invisible.** Smithay offers the
-    /// icon exactly once, as an argument to [`ClientDndGrabHandler::started`],
+    /// **Issue #57: without the icon the drag is invisible.** Smithay offers
+    /// it exactly once, as an argument to [`ClientDndGrabHandler::started`],
     /// and then keeps its own copy only so that it can drop it — see
     /// `selection/data_device/dnd_grab.rs`, where `self.icon = None` is the
     /// last thing `DnDGrab::drop` does and no accessor ever exposes it. A
@@ -248,10 +248,7 @@ pub(crate) struct Solium {
     /// drop lands, so dragging between two windows *works*, silently, with
     /// nothing under the cursor for the whole gesture. Which reads as a drag
     /// that failed, and gets let go over the wrong window.
-    ///
-    /// `None` between drags. Read through [`Self::dnd_icon`] rather than
-    /// directly: a client can die mid-drag and leave a dead surface here.
-    dnd_icon: Option<WlSurface>,
+    pub(crate) drag: crate::drag::Drags,
 
     #[expect(
         dead_code,
@@ -1521,7 +1518,7 @@ impl Solium {
             shm_state: ShmState::new::<Self>(&display_handle, Vec::new()),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
-            dnd_icon: None,
+            drag: crate::drag::Drags::default(),
             loading: crate::script::Loading::default(),
             hovered_frame: None,
             pointer_buttons: 0,
@@ -2512,30 +2509,6 @@ impl Solium {
         self.settle_focus();
         self.settle_activated();
         true
-    }
-
-    /// The drag icon to draw, if there is a live one.
-    ///
-    /// **The dead-surface downgrade is the point of having a reader at all**,
-    /// and it is the same one [`crate::cursor::Pointer::showing`] does for a
-    /// client's cursor surface, for the same reason. A client that dies
-    /// mid-drag never reaches [`ClientDndGrabHandler::dropped`]: the grab is
-    /// unset when the buttons come up, and if the application is gone the
-    /// buttons may never come up — the pointer is still grabbed by a `DnDGrab`
-    /// whose origin no longer exists. So the field can outlive the client, and
-    /// a destroyed surface handed to `render_elements_from_surface_tree` is a
-    /// tree with no buffer in it: nothing drawn, and a stale icon kept forever.
-    /// Clearing it on read gets rid of both.
-    ///
-    /// Takes `&mut self` because of that write, which is why this is not a
-    /// plain getter.
-    pub(crate) fn dnd_icon(&mut self) -> Option<WlSurface> {
-        if let Some(icon) = self.dnd_icon.as_ref()
-            && !icon.alive()
-        {
-            self.dnd_icon = None;
-        }
-        self.dnd_icon.clone()
     }
 
     /// The bridge of the window manager running now, when it is one written

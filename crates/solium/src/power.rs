@@ -431,7 +431,7 @@ impl Solium {
 
     /// What only `output` draws: every layer surface in its layer map, the
     /// lock surface for it while the session is locked, and a client's cursor
-    /// surface while the pointer is on it.
+    /// surface and its drag's icon while the hand is on it.
     ///
     /// **The cursor surface is told even while a named shape is drawn in its
     /// place** (#364). XWayland attaches an X11 window's next cursor image
@@ -457,6 +457,17 @@ impl Solium {
             if self.output_at(at.to_i32_round()).as_ref() == Some(output) {
                 each(Paced::Cursor(&surface));
             }
+        }
+        // A drag's icon on the monitor the hand is on (#109): most toolkits
+        // draw an icon's next frame only once its last is called back, so
+        // one never told stands at its first picture for the whole drag.
+        // Never at the lock screen, where it is not drawn.
+        // `state::tests::real_client::dnd::a_drags_icon_is_told_to_draw_again`.
+        if self.lock.is_none()
+            && let Some(icon) = self.dnd_icon()
+            && self.drag_output().as_ref() == Some(output)
+        {
+            each(Paced::Cursor(&icon));
         }
     }
 
@@ -578,8 +589,8 @@ enum Paced<'a> {
     Window(&'a Window),
     Layer(&'a LayerSurface),
     Lock(&'a WlSurface),
-    /// A client's cursor surface, and any subsurfaces it has, told as a lock
-    /// surface is. See `Solium::drawn_only_on`.
+    /// A client's cursor surface or its drag's icon, and any subsurfaces it
+    /// has, told as a lock surface is. See `Solium::drawn_only_on`.
     Cursor(&'a WlSurface),
 }
 

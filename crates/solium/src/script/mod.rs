@@ -57,10 +57,10 @@ mod reference;
 #[cfg(test)]
 mod source;
 
-/// The one test helper other modules' tests share.
+/// The test helpers other modules' tests share.
 /// `state::tests::real_client::reflow_on_close::hosted::an_unknown_action_is_warned_of_the_first_time_only`.
 #[cfg(test)]
-pub(crate) use tests::logged_while;
+pub(crate) use tests::{loaded, logged_while};
 
 #[cfg(test)]
 mod tests;

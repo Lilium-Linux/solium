@@ -315,7 +315,7 @@ fn a_layer_shell_behind_slot_is_drawn_just_under_its_surface_and_a_surface_front
     let ready = |owner: &Owner, slot: Slot| match owner {
         Owner::LayerShell(id) => id.protocol_id() == bar_id && slot == Slot::Behind,
         Owner::Surface(id, _) => *id == script && slot == Slot::Front,
-        Owner::Pane(..) => false,
+        Owner::Pane(..) | Owner::Drag(_) => false,
     };
     let drawn = drawn_with(&desk, screen(), &ready);
     let at = |seen| drawn.iter().position(|each| *each == seen).expect("drawn");
@@ -370,7 +370,7 @@ fn every_failure_leaves_layer_and_scripted_surfaces_drawn() {
         .map(|(owner, slot, _)| match owner {
             Owner::LayerShell(surface) => (surface.protocol_id() == bar_id, slot),
             Owner::Surface(surface, _) => (*surface == script, slot),
-            Owner::Pane(..) => (false, slot),
+            Owner::Pane(..) | Owner::Drag(_) => (false, slot),
         })
         .collect();
     owners.sort_by_key(|(_, slot)| format!("{slot:?}"));

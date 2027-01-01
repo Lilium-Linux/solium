@@ -1947,6 +1947,83 @@ fn the_shipped_configuration_writes_out_the_engines_defaults() {
     }
 }
 
+/// **Every key of `drag` the compositor reads is one a `user.lua` may write,
+/// and a misspelt one is called that** (#112), inside each of its groups too,
+/// which are `false` until they are written and so have no defaults to be
+/// checked against.
+#[test]
+fn every_key_a_drag_accepts_is_one_the_compositor_reads() {
+    const WHOLE: &str = r#"{
+        anchor = { x = 0, y = 1 }, scale = 1, opacity = 1,
+        pick_up = { duration = 1, easing = "linear", scale = 1, opacity = 0 },
+        follow = { stiffness = 1, damping = 1 },
+        tilt = { turn = 1, lean = 1, speed = 1, perspective = 100, stiffness = 1, damping = 1 },
+        drop = { duration = 1, easing = "linear", scale = 1, opacity = 0 },
+        refused = { duration = 1, easing = "linear", scale = 1, opacity = 0, back = true },
+        scene = { behind = "a.qml", front = "b.qml", replace = "c.qml", margin = 4 },
+        size = { w = 8, h = 8 }, wait = 20,
+    }"#;
+    let whole = crate::script::doc::tests::doc(WHOLE);
+    let mut written: Vec<String> = WHOLE
+        .split(|each: char| !each.is_ascii_lowercase() && each != '_' && each != '=')
+        .scan(String::new(), |last, word| {
+            let key = (word == "=").then(|| last.clone());
+            if !word.is_empty() {
+                *last = word.to_owned();
+            }
+            Some(key)
+        })
+        .flatten()
+        .collect();
+    written.sort();
+    written.dedup();
+    let read = doc::tests::keys_read(|| {
+        let _ = crate::script::settings::drag::parse(&whole);
+    });
+    assert_eq!(written, read, "this test writes every key there is");
+
+    for (user, wrong) in [
+        (WHOLE.to_owned(), Vec::new()),
+        (
+            "{ anchor = \"centre\", tilt = {}, scene = \"a.qml\" }".to_owned(),
+            Vec::new(),
+        ),
+        ("{ anchr = \"centre\" }".to_owned(), vec!["drag.anchr"]),
+        ("{ tilt = { tunr = 4 } }".to_owned(), vec!["drag.tilt.tunr"]),
+        (
+            "{ refused = { bakc = true } }".to_owned(),
+            vec!["drag.refused.bakc"],
+        ),
+    ] {
+        let Some((directory, mut scripts)) =
+            shipped_init_with_user("solium-drag-keys", &format!("return {{ drag = {user} }}"))
+        else {
+            return;
+        };
+        let unknown: Vec<String> = scripts
+            .unknown_settings()
+            .iter()
+            .map(|unknown| unknown.key.clone())
+            .collect();
+        let sent = scripts
+            .startup()
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::Drag(settings) => Some(settings),
+                _ => None,
+            });
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(unknown, wrong, "{user}");
+        let sent = sent.expect("the shipped configuration says how a drag is drawn");
+        assert_eq!(
+            sent,
+            crate::script::settings::drag::parse(&crate::script::doc::tests::doc(&user)),
+            "{user}: the defaults written out are the compositor's"
+        );
+    }
+}
+
 /// **The key sets `config.lua` restates are the ones the compositor reads.**
 ///
 /// `keyboard` and `cursor` default to `{}` -- empty *means* "whatever the

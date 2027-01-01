@@ -46,7 +46,7 @@ pub(crate) enum TouchTarget {
 #[derive(Clone, Debug)]
 pub(crate) struct Contact {
     target: TouchTarget,
-    location: Point<f64, Logical>,
+    pub(crate) location: Point<f64, Logical>,
     output: String,
     hit: Hit,
     accepting: bool,
@@ -374,15 +374,18 @@ pub(crate) fn motion(
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
             if let Some(touch) = state.seat.get_touch() {
-                touch.motion(
-                    state,
-                    under,
-                    &MotionEvent {
-                        slot,
-                        location,
-                        time,
-                    },
-                );
+                let over = under.as_ref().map(|(surface, _)| surface.clone());
+                state.carry_over(over.as_ref(), Some(slot), |state| {
+                    touch.motion(
+                        state,
+                        under,
+                        &MotionEvent {
+                            slot,
+                            location,
+                            time,
+                        },
+                    );
+                });
                 state.touch_frame_pending = true;
             }
         }

@@ -610,6 +610,9 @@ pub(crate) fn snapshot(state: &mut Solium) -> Vec<Buffer> {
             buffers.extend(picture.buffers());
         }
     }
+    // A drag's icon too: it is drawn on its way out from a picture that
+    // outlives its surface.
+    buffers.extend(state.drag.picture_buffers());
     buffers
 }
 

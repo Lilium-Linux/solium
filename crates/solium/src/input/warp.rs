@@ -173,15 +173,18 @@ fn place(state: &mut Solium, pointer: &PointerHandle<Solium>, location: Point<f6
     super::release_cursor(state, under.is_none(), grabbed);
     state.assert_cursor(location, grabbed);
     let time = u32::try_from(state.clock.now().as_millis()).unwrap_or(u32::MAX);
-    pointer.motion(
-        state,
-        under,
-        &MotionEvent {
-            location,
-            serial: SERIAL_COUNTER.next_serial(),
-            time,
-        },
-    );
+    let over = under.as_ref().map(|(surface, _)| surface.clone());
+    state.carry_over(over.as_ref(), None, |state| {
+        pointer.motion(
+            state,
+            under,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+    });
     pointer.frame(state);
     state.redraw = true;
 }

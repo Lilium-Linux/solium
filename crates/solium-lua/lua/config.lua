@@ -415,6 +415,76 @@ local defaults = {
     -- answers with where the pointer is.
     cursor = {},
 
+    -- What an application drags: a file out of a file manager, a tab, a piece
+    -- of text. Solium draws the icon the application gives it, where the
+    -- application puts it, and everything here is off: a drag is exactly under
+    -- the pointer, or the finger, and is gone when it is let go.
+    --
+    --     drag = {
+    --         anchor = "pointer",
+    --         opacity = 0.9,
+    --         pick_up = { scale = 0.8 },
+    --         tilt = {},
+    --         refused = {},
+    --         scene = { behind = "~/.config/solium/drag/Halo.qml", margin = 40 },
+    --     },
+    --
+    --   anchor    what of the icon the pointer holds: "client" (the default),
+    --             where the application put it; "pointer", its top-left
+    --             corner; "centre"; or { x = 0.5, y = 1 }, a share of its
+    --             width and height.
+    --   scale     how big it is drawn, 1 its own size; and `opacity`, 0 to 1.
+    --             `pick_up`, `drop` and `refused` are measured from these.
+    --   pick_up   how it comes, as { duration = 160, easing = "outCubic",
+    --             scale = 1, opacity = 0 }: from that share of its size and
+    --             opacity to all of it, in milliseconds.
+    --   follow    a spring it follows the hand on, { stiffness = 420,
+    --             damping = 41 }. Without one it is at the hand in every
+    --             frame, which is what feels right for anything that has to
+    --             be aimed.
+    --   tilt      how it leans with its speed: { turn = 18, lean = 6,
+    --             speed = 1600, perspective = 800, stiffness = 180,
+    --             damping = 27 }. `turn` is how many degrees it turns away in
+    --             depth, and `lean` how many it swings in its own plane, at
+    --             `speed` logical pixels a second and faster; `perspective` is
+    --             how near the eye is, and the spring is how it comes upright.
+    --   drop      how it goes when it is taken, as `pick_up` in reverse:
+    --             { duration = 160, easing = "outCubic", scale = 1,
+    --             opacity = 0 }.
+    --   refused   how it goes when it is not, or is called off, the same with
+    --             `duration` 320; with `back`, true unless it says false, it
+    --             flies back to where it was picked up.
+    --   scene     QML scenes of yours drawn with it, as `cursor.scene` names
+    --             one: { behind = ..., front = ..., replace = ..., margin = 0 },
+    --             `replace` in the icon's place, each as big as the icon and
+    --             `margin` more on every side. A name alone is `front`. They
+    --             read `Solium.drag`: its `state`, `action`, `mimeTypes`,
+    --             size, speed and progress, and never what is dragged. They
+    --             are drawn for a drag that has no icon too.
+    --   size      the box of a drag that has no icon, { w = 64, h = 64 }.
+    --   wait      how long, in milliseconds, an application has to put its icon
+    --             where it belongs before the icon is drawn wherever it is. An
+    --             application can only say so once the drag has begun, and it is
+    --             a frame or so; drawn before that, an icon is seen to jump
+    --             into place. 0 draws it at once.
+    --
+    -- An empty table, `tilt = {}`, is all of its defaults, and `false` is none
+    -- of it. Effects go on a drag by a rule with `part = "drag"`
+    -- (`effects/rules.lua`), and `sol.on("drag_and_drop", ...)` hears one.
+    -- docs/ricing.md, "Your own drag", has an example of all of it.
+    drag = {
+        anchor = "client",
+        scale = 1,
+        opacity = 1,
+        pick_up = false,
+        follow = false,
+        tilt = false,
+        drop = false,
+        refused = false,
+        scene = false,
+        wait = 50,
+    },
+
     -- How QML -- the frames, the pointer, the wallpaper -- is rendered.
     --
     --   renderer        "auto" renders on the GPU when a trial render in a
@@ -2638,6 +2708,8 @@ local open_sections = {
         num = true,
     },
     cursor = { theme = true, size = true, scene = true },
+    -- Left out above, so that a drag with no icon and no scene has no box.
+    drag = { size = true },
     -- `click` and `follow` are deliberately absent from `focus` above, so
     -- that leaving either out of a `user.lua` means "nil", not "zero" --
     -- the same reason `keyboard` and `cursor` need naming here rather than
@@ -2661,6 +2733,34 @@ local open_sections = {
     ["floating.snap.drag"] = { motion = true },
     ["floating.snap.drag.preview"] = true,
     ["floating.snap.drag.divider"] = true,
+}
+
+-- Sections that are `false` until they are written, and the keys one may have
+-- then: with no defaults above to be read off, they are named here.
+-- `every_key_a_drag_accepts_is_one_the_compositor_reads` compares them with
+-- what the compositor reads, both ways.
+local moment = { duration = true, easing = true, scale = true, opacity = true }
+local optional_sections = {
+    ["drag.pick_up"] = moment,
+    ["drag.follow"] = { stiffness = true, damping = true },
+    ["drag.tilt"] = {
+        turn = true,
+        lean = true,
+        speed = true,
+        perspective = true,
+        stiffness = true,
+        damping = true,
+    },
+    ["drag.drop"] = moment,
+    ["drag.refused"] = {
+        duration = true,
+        easing = true,
+        scale = true,
+        opacity = true,
+        back = true,
+    },
+    ["drag.scene"] = { behind = true, front = true, replace = true, margin = true },
+    ["drag.size"] = { w = true, h = true },
 }
 
 -- The one key a user may write that these defaults deliberately do not define.
@@ -2717,6 +2817,9 @@ local function merge(base, over, path, accepted)
         if type(value) == "table" and type(base[key]) == "table"
             and not is_list(value) and not is_list(base[key]) then
             merge(base[key], value, where, open_sections[where])
+        elseif type(value) == "table" and optional_sections[where]
+            and not is_list(value) then
+            base[key] = merge({}, value, where, optional_sections[where])
         else
             base[key] = value
         end

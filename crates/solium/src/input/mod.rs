@@ -821,15 +821,18 @@ fn pointer_motion<B: InputBackend>(
     release_cursor(state, under.is_none(), pointer.is_grabbed());
     state.assert_cursor(location, pointer.is_grabbed());
 
-    pointer.motion(
-        state,
-        under,
-        &MotionEvent {
-            location,
-            serial: SERIAL_COUNTER.next_serial(),
-            time: event.time_msec(),
-        },
-    );
+    let over = under.as_ref().map(|(surface, _)| surface.clone());
+    state.carry_over(over.as_ref(), None, |state| {
+        pointer.motion(
+            state,
+            under,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: event.time_msec(),
+            },
+        );
+    });
     pointer.frame(state);
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else
@@ -916,15 +919,18 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
         } else {
             state.lock_scene_motion(location);
         }
-        pointer.motion(
-            state,
-            under.clone(),
-            &MotionEvent {
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: event.time_msec(),
-            },
-        );
+        let over = under.as_ref().map(|(surface, _)| surface.clone());
+        state.carry_over(over.as_ref(), None, |state| {
+            pointer.motion(
+                state,
+                under.clone(),
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                },
+            );
+        });
     }
 
     // Raw movement, delivered whatever the pointer's position did.

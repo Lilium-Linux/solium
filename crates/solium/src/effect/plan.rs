@@ -440,6 +440,8 @@ pub(crate) enum Owner {
     /// A scripted surface's instance on the output of this name.
     Surface(crate::scripted::SurfaceId, String),
     LayerShell(smithay::reexports::wayland_server::backend::ObjectId),
+    /// What a drag and drop carries, on the output of this name.
+    Drag(String),
 }
 
 /// A slot's result, ready to place: the element, and the padded box it covers

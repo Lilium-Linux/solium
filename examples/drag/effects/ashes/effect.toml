@@ -1,0 +1,13 @@
+# What is dragged, gone to ash: no colour left in it, and a fine grain eating
+# at it from the bottom up. It reads the part's own pixels and nothing of the
+# screen, so it runs again only when they change.
+#   { match = { state = "refuses" }, part = "drag", slot = "replace",
+#     source = "self", mask = "alpha", effect = { "ashes", amount = 0.9 } }
+api = 2
+inputs = ["self"]
+frag = "ashes.frag"
+
+[params]
+amount = { default = 0.9, min = 0, max = 1 }   # how much of the colour goes
+eaten = { default = 0.55, min = 0, max = 1 }   # how much of the bottom edge does
+grain = { default = 3, min = 1, max = 32 }     # the size of a flake, in pixels

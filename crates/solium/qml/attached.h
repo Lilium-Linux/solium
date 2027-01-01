@@ -28,6 +28,7 @@
 
 #include <utility>
 
+#include "drag.h"
 #include "pointer.h"
 
 class QQmlContext;
@@ -373,6 +374,9 @@ class SoliumAttached : public QObject
      * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`,
      * `qml::pointer::tests::the_hotspot_the_root_sets_is_the_scenes`. */
     Q_PROPERTY(SoliumCursor *cursor READ cursor CONSTANT)
+    /* `Solium.drag`: what an application drags, as the compositor publishes
+     * it. `qml::drag::tests::a_published_drag_reaches_solium_drag`. */
+    Q_PROPERTY(SoliumDrag *drag READ drag CONSTANT)
     /* `Solium.region` and `Solium.material`: accepted on every item and read
      * by nothing yet; `Solium.materialState` is "off" until materials exist
      * (#199), so a scene shows its plain drawing.
@@ -394,6 +398,7 @@ public:
     QVariantMap groups() const;
     SoliumDirs *dirs() const;
     SoliumCursor *cursor();
+    SoliumDrag *drag() const { return solium_drag(); }
     /* The object's `Solium.cursor` if anything has made it, else null.
      * `qml::pointer::tests::the_hotspot_the_root_sets_is_the_scenes`. */
     SoliumCursor *cursorIfMade() const { return m_cursor; }

@@ -33,6 +33,8 @@ pub(crate) enum Part {
     Region(String),
     Surface(String),
     LayerShell(Glob),
+    /// What a drag and drop carries (`crate::drag`).
+    Drag,
 }
 
 /// What a part belongs to, which decides the match keys a rule for it may
@@ -42,6 +44,7 @@ pub(crate) enum Family {
     Window,
     Surface,
     LayerShell,
+    Drag,
 }
 
 /// Where around a part an effect sits: below it, above it, or in its place.
@@ -110,6 +113,12 @@ pub(crate) struct Match {
     pub(crate) blur_region: Option<bool>,
     pub(crate) surface: Option<Glob>,
     pub(crate) layer_shell: Option<Glob>,
+    /// What a drag is doing, `crate::drag::State`'s name for it, and what
+    /// would be done with what it carries.
+    pub(crate) state: Option<Glob>,
+    pub(crate) action: Option<Glob>,
+    /// A type what is dragged is offered as: any one of them.
+    pub(crate) mime: Option<Glob>,
     /// `values = { key = value }`: what the configuration handed the window
     /// with `frame-values(id, { ... })`, each key given equal to the value
     /// given, and `false` matching a key never handed too (#454). The
@@ -266,10 +275,9 @@ pub(crate) struct RuleError {
 
 /// The parts a word names whole, and the kinds of part a name follows.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-const PARTS: [&str; 4] = ["pane", "client", "popup", "region:titlebar"];
+const PARTS: [&str; 5] = ["pane", "client", "popup", "drag", "region:titlebar"];
 const KINDS: [&str; 4] = ["layer", "region", "surface", "layer_shell"];
-const PART_LIST: &str =
-    "pane, client, popup, layer:<name>, region:titlebar, surface:<name> or layer_shell:<namespace>";
+const PART_LIST: &str = "pane, client, popup, drag, layer:<name>, region:titlebar, surface:<name> or layer_shell:<namespace>";
 const SLOTS: [&str; 3] = ["behind", "front", "replace"];
 const KEYS: [&str; 9] = [
     "match", "part", "slot", "effect", "source", "mask", "memo", "cut", "fade",
@@ -290,7 +298,7 @@ const WINDOW_KEYS: [&str; 12] = [
     "blur_region",
     "values",
 ];
-const MATCH_KEYS: [&str; 14] = [
+const MATCH_KEYS: [&str; 17] = [
     "blur_region",
     "app_id",
     "title",
@@ -305,6 +313,9 @@ const MATCH_KEYS: [&str; 14] = [
     "values",
     "surface",
     "layer_shell",
+    "state",
+    "action",
+    "mime",
 ];
 const SOURCES: [&str; 4] = ["xray", "live", "auto", "self"];
 const MASKS: [&str; 3] = ["shape", "alpha", "region"];
@@ -327,6 +338,7 @@ impl Part {
             "pane" => return Ok(Self::Pane),
             "client" => return Ok(Self::Client),
             "popup" => return Ok(Self::Popup),
+            "drag" => return Ok(Self::Drag),
             "output" => return Err("`part = \"output\"` arrives with X4.2 (FX6)".to_owned()),
             _ => {}
         }
@@ -369,7 +381,8 @@ impl Part {
         match (self, part) {
             (Self::Pane, PartRef::Pane)
             | (Self::Client, PartRef::Client)
-            | (Self::Popup, PartRef::Popup) => true,
+            | (Self::Popup, PartRef::Popup)
+            | (Self::Drag, PartRef::Drag) => true,
             (Self::Layer(name), PartRef::Layer(named))
             | (Self::Region(name), PartRef::Region(named))
             | (Self::Surface(name), PartRef::Surface(named)) => name == named,
@@ -386,6 +399,7 @@ impl Part {
             }
             Self::Surface(_) => Family::Surface,
             Self::LayerShell(_) => Family::LayerShell,
+            Self::Drag => Family::Drag,
         }
     }
 }
@@ -633,6 +647,7 @@ pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
         Family::Window => (&WINDOW_KEYS, "a window's"),
         Family::Surface => (&["surface"], "a scripted surface's"),
         Family::LayerShell => (&["layer_shell", "blur_region"], "a layer surface's"),
+        Family::Drag => (&["state", "action", "mime", "monitor"], "a drag's"),
     };
     let mut read = Match::default();
     for (key, value) in fields {
@@ -687,10 +702,35 @@ pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
             "monitor" => read.monitor = glob,
             "style" => read.style = glob,
             "surface" => read.surface = glob,
+            "state" => read.state = named(text, glob, &DRAG_STATES)?,
+            "action" => read.action = named(text, glob, &DRAG_ACTIONS)?,
+            "mime" => read.mime = glob,
             _ => read.layer_shell = glob,
         }
     }
     Ok(read)
+}
+
+/// What `state` and `action` may name: [`crate::drag::State::name`] and
+/// [`crate::drag::Action::name`], every one
+/// (`tests::a_drags_rule_matches_its_state_its_action_and_its_types`).
+const DRAG_STATES: [&str; 5] = ["carrying", "accepts", "refuses", "dropping", "returning"];
+const DRAG_ACTIONS: [&str; 4] = ["none", "copy", "move", "ask"];
+
+/// `glob`, where `text` is one of `names` or reaches one: a word that could
+/// never match is a slip, and said to be one.
+fn named(text: &str, glob: Option<Glob>, names: &[&str]) -> Result<Option<Glob>, String> {
+    let reaches = glob
+        .as_ref()
+        .is_some_and(|glob| names.iter().any(|name| glob.matches(name)));
+    if reaches {
+        return Ok(glob);
+    }
+    Err(format!(
+        "`{text}` is none of {}{}",
+        names.join(", "),
+        meant(text, names)
+    ))
 }
 
 /// `values`: a table of named keys, each a boolean, a number or a word,
@@ -891,6 +931,7 @@ pub(crate) enum PartRef<'a> {
     Region(&'a str),
     Surface(&'a str),
     LayerShell(&'a str),
+    Drag,
 }
 
 /// What a frame knows of a window, a scripted surface or a layer surface,
@@ -911,6 +952,10 @@ pub(crate) struct Facts<'a> {
     pub(crate) blur_region: bool,
     pub(crate) surface: &'a str,
     pub(crate) layer_shell: &'a str,
+    /// A drag's state and action by name, and the types it is offered as.
+    pub(crate) state: &'a str,
+    pub(crate) action: &'a str,
+    pub(crate) mime: &'a [String],
     /// The window's own values, `frame-values(id, { ... })`; none for a part
     /// that is not a window's.
     pub(crate) values: Option<&'a std::collections::BTreeMap<String, crate::json::Json>>,
@@ -976,6 +1021,12 @@ impl Match {
             && flag(self.blur_region, facts.blur_region)
             && word(self.surface.as_ref(), facts.surface)
             && word(self.layer_shell.as_ref(), facts.layer_shell)
+            && word(self.state.as_ref(), facts.state)
+            && word(self.action.as_ref(), facts.action)
+            && self
+                .mime
+                .as_ref()
+                .is_none_or(|glob| facts.mime.iter().any(|each| glob.matches(each)))
             && self.values.iter().all(|(key, wanted)| {
                 let had = facts.values.and_then(|values| values.get(key));
                 match (had, wanted) {
@@ -1197,7 +1248,7 @@ impl Tier {
 mod tests {
     use solium_effects::spec::Value;
 
-    use super::{Fill, Glob, Link, MaskKind, Part, Slot, Source, parse};
+    use super::{Facts, Fill, Glob, Link, MaskKind, Part, PartRef, Slot, Source, parse};
     use crate::script::Doc;
 
     /// Rules from Lua source, read the way `sol.effects` reads them.
@@ -1328,6 +1379,73 @@ mod tests {
             }])
         );
         assert_eq!(rule.mask, MaskKind::Shape);
+    }
+
+    /// **A drag's rule matches the state it is in, the action and any one of
+    /// its types** (#112), and no other part's rule reads those keys nor is
+    /// one to be matched on a window's. A word no state or action has is
+    /// refused, with the one meant.
+    #[test]
+    fn a_drags_rule_matches_its_state_its_action_and_its_types() {
+        for state in [
+            crate::drag::State::Carrying,
+            crate::drag::State::Accepts,
+            crate::drag::State::Refuses,
+            crate::drag::State::Dropping,
+            crate::drag::State::Returning,
+        ] {
+            assert!(super::DRAG_STATES.contains(&state.name()), "{state:?}");
+        }
+        for action in [
+            crate::drag::Action::None,
+            crate::drag::Action::Copy,
+            crate::drag::Action::Move,
+            crate::drag::Action::Ask,
+        ] {
+            assert!(super::DRAG_ACTIONS.contains(&action.name()), "{action:?}");
+        }
+        let read = |matches: &str| {
+            parse(&rules(&format!(
+                r#"{{ {{ match = {matches}, part = "drag", slot = "behind", effect = "glow" }} }}"#
+            )))
+        };
+        let types = ["text/uri-list".to_owned(), "image/png".to_owned()];
+        let facts = Facts {
+            monitor: "DP-1",
+            state: "accepts",
+            action: "move",
+            mime: &types,
+            ..Facts::default()
+        };
+        for (matches, wanted) in [
+            (r#""*""#, true),
+            (r#"{ state = "accepts" }"#, true),
+            (r#"{ state = "refuses" }"#, false),
+            (r#"{ action = "move", state = "accepts" }"#, true),
+            (r#"{ action = "copy" }"#, false),
+            (r#"{ mime = "image/*" }"#, true),
+            (r#"{ mime = "text/uri-list" }"#, true),
+            (r#"{ mime = "video/*" }"#, false),
+            (r#"{ monitor = "DP-2" }"#, false),
+        ] {
+            let read = read(matches).expect("parses");
+            assert_eq!(read[0].matches.accepts(&facts), wanted, "{matches}");
+            assert!(read[0].part.is(PartRef::Drag) && !read[0].part.is(PartRef::Client));
+        }
+        let message = |matches: &str| format!("{:?}", read(matches).expect_err("refused"));
+        assert!(
+            message(r#"{ state = "accept" }"#).contains("did you mean `accepts`"),
+            "{}",
+            message(r#"{ state = "accept" }"#)
+        );
+        assert!(message(r#"{ app_id = "foot" }"#).contains("app_id"));
+        assert!(
+            parse(&rules(
+                r#"{ { match = { state = "accepts" }, part = "client", slot = "behind", effect = "glow" } }"#
+            ))
+            .is_err(),
+            "a window has no such state"
+        );
     }
 
     /// **`reach` and `bleed` in a link override the file's** (Ruling 5), so

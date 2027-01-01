@@ -322,6 +322,8 @@ pub(crate) struct Prepared {
     /// Every scene a group poses in three dimensions this pass, captured to
     /// be drawn through its frame's matrix ([`Posed`]).
     scenes: Vec<Posed>,
+    /// A leaning drag, on each monitor it is on (`crate::drag::draw`).
+    drag: Vec<crate::drag::draw::Bent>,
 }
 
 /// A scene a group poses in three dimensions, as this pass draws it on one
@@ -1490,6 +1492,7 @@ pub(crate) fn prepare(
         overs: Vec::new(),
         hidden: Vec::new(),
         scenes: Vec::new(),
+        drag: Vec::new(),
         pass: 0,
         drawing,
         instant,
@@ -1508,6 +1511,7 @@ pub(crate) fn prepare(
         overs,
         hidden,
         scenes,
+        drag,
         ..
     } = gpu;
     // Once a pass, after the sweep, whatever the number of monitors: the
@@ -1522,6 +1526,7 @@ pub(crate) fn prepare(
         held,
         now: state.presented.at(),
         scenes,
+        drag,
     }
 }
 
@@ -1565,6 +1570,9 @@ pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
     // manager's camera groups is where the windows those groups carry are
     // drawn, since the pass is drawn at this same instant (`prepare`).
     state.publish_groups(now);
+    // The drag too, where it has got to at this instant, and `Solium.drag`
+    // told before the scenes that read it tick.
+    crate::drag::tick(state, now);
     crate::qml::tick(now);
     state.follow_growth(now);
     state.follow_handovers(now);
@@ -1671,6 +1679,7 @@ struct Gpu<'a> {
     overs: Vec<Warped>,
     hidden: Vec<crate::pane::PaneId>,
     scenes: Vec<Posed>,
+    drag: Vec<crate::drag::draw::Bent>,
     /// The store's pass, set by `resolve`.
     pass: u64,
     /// The monitors this pass draws: a cut of another is kept as it is
@@ -2367,6 +2376,13 @@ impl Phases for Gpu<'_> {
         // Every scene a group poses, captured as a window is and drawn
         // through its frame by the walk.
         self.scenes.extend(scene_jobs(state, renderer, &mut jobs));
+        // And what a drag carries, while it leans.
+        self.drag.extend(crate::drag::draw::jobs(
+            state,
+            renderer,
+            slots,
+            |job, bent| jobs.push((job, Then::Drag(Box::new(bent)))),
+        ));
 
         // Every list is built, from the slots as the chains left them: draw
         // them all, on one carrier, and place what they made
@@ -2390,6 +2406,14 @@ impl Phases for Gpu<'_> {
                     );
                     posed.drawn = Some((texture, program, id, commit));
                     self.scenes.push(*posed);
+                }
+                Then::Drag(mut bent) => {
+                    let commit = state
+                        .drag
+                        .captures
+                        .warp_commit(&bent.monitor, bent.shape, true);
+                    bent.drawn = Some((texture, id, commit));
+                    self.drag.push(*bent);
                 }
                 Then::Warp(program, pane, shape, part, grid, (holes, scale), pixels) => {
                     let commit = warp_commit(state, pane, crate::keyed::Kind::Pane, shape, true);
@@ -2608,6 +2632,8 @@ enum Then {
     /// A posed scene's, its capture still to be placed in it: boxed, as it
     /// holds a whole frame.
     Scene(crate::warp::Program, Box<Posed>, Shape),
+    /// A leaning drag's, as a posed scene's is.
+    Drag(Box<crate::drag::draw::Bent>),
 }
 
 /// The commit `pane`'s `kind` of warp carries this pass, its own or its
@@ -2654,7 +2680,7 @@ fn old_job(
 /// as they go into a capture, for whatever draws the capture
 /// (`effect::element::Watch`).
 /// `effect::element::region_tests::what_is_inside_a_capture_is_seen_only_when_the_capture_is`.
-fn take_seen(elements: &mut [Element]) -> crate::effect::element::Watch {
+pub(crate) fn take_seen(elements: &mut [Element]) -> crate::effect::element::Watch {
     let mut all = crate::effect::element::Watch::default();
     for element in elements {
         match element {
@@ -2859,7 +2885,7 @@ pub(crate) fn build_slots(state: &mut Solium) -> crate::effect::plan::Slots {
     // owner has gone does not.
     fades.sweep(|owner| match owner {
         Owner::Pane(pane, _) => state.panes.get(*pane).is_some(),
-        Owner::Surface(..) | Owner::LayerShell(_) => false,
+        Owner::Surface(..) | Owner::LayerShell(_) | Owner::Drag(_) => false,
     });
     // A fade draws no new picture and damages nothing, so its frames are
     // asked for here or it stops where it stands.
@@ -2952,6 +2978,30 @@ fn resolve_slots(
     // surfaces resolve the user's, so with none there is nothing to resolve.
     if state.rules.is_empty() {
         return slots;
+    }
+    // One owner per monitor what a drag carries is on, as a scripted surface
+    // has: nothing is gathered with no drag.
+    // `state::tests::real_client::dnd::a_drags_rule_is_wanted_while_it_matches`.
+    if let Some(drag) = state.drag.drag() {
+        for output in crate::drag::draw::monitors(state) {
+            slots.gathered();
+            let monitor = output.name();
+            let facts = Facts {
+                monitor: &monitor,
+                state: drag.state().name(),
+                action: drag.action().name(),
+                mime: drag.mime_types(),
+                ..Facts::default()
+            };
+            let resolved = state.rules.resolve(&[], 0, PartRef::Drag, &facts);
+            want_resolved(
+                &mut slots,
+                state,
+                (&mut *fades, now, None),
+                &plan::Owner::Drag(monitor.clone()),
+                (&[], resolved),
+            );
+        }
     }
     let primary = state.primary_output();
     for output in state.space.outputs() {
@@ -3184,6 +3234,7 @@ pub(crate) enum Found {
     /// effect plays it out: glass behind it is still there, and nothing of
     /// its own is left to capture.
     Left(crate::pane::PaneId, PaneSlot),
+    Drag,
 }
 
 impl Found {
@@ -3198,6 +3249,7 @@ impl Found {
             Self::LayerShell(surface) => PartSource::LayerShell(surface),
             Self::Titlebar(pane) => PartSource::Titlebar(*pane),
             Self::Left(..) => return None,
+            Self::Drag => PartSource::Drag,
         })
     }
 }
@@ -3244,6 +3296,14 @@ fn part_of(state: &Solium, owner: &crate::effect::plan::Owner) -> Option<(Found,
                 .cloned()?;
             Some((Found::LayerShell(layer), scale_of(output)))
         }),
+        Owner::Drag(name) => {
+            let output = state
+                .space
+                .outputs()
+                .find(|output| output.name() == *name)?;
+            state.drag_placed()?;
+            Some((Found::Drag, scale_of(output)))
+        }
     }
 }
 
@@ -3280,7 +3340,8 @@ pub(crate) fn part_radii(state: &Solium, source: &PartSource<'_>, scale: f64) ->
         PartSource::Popups(_)
         | PartSource::Layer(..)
         | PartSource::Surface(..)
-        | PartSource::LayerShell(_) => [0.0; 4],
+        | PartSource::LayerShell(_)
+        | PartSource::Drag => [0.0; 4],
     }
 }
 
@@ -3469,6 +3530,7 @@ fn part_name(owner: &crate::effect::plan::Owner) -> String {
         Whose::Pane(_, PaneSlot::Layer(index)) => format!("layer:{index}"),
         Whose::Surface(..) => "surface".to_owned(),
         Whose::LayerShell(_) => "layer_shell".to_owned(),
+        Whose::Drag(_) => "drag".to_owned(),
     }
 }
 
@@ -4493,6 +4555,8 @@ fn t2_cut(
                 .find(|layer| layer.wl_surface().id() == *object)
                 .map(|layer| Band::Layer(layer::ours(layer.layer()), By::Client))
         })?,
+        // Over everything of the session.
+        Whose::Drag(_) => Band::Layer(crate::scripted::Layer::Overlay, By::Client),
     };
     let cut = state.effect_settings.xray.cut_below(band)?;
     Some(match chain.cut {
@@ -4556,6 +4620,7 @@ fn part_rect(state: &Solium, found: &Found) -> Option<Rectangle<i32, Logical>> {
             let screen = state.space.output_geometry(output)?;
             Some(Rectangle::new(screen.loc + at.loc, at.size))
         }),
+        Found::Drag => state.drag_placed().map(|placed| placed.rect.to_i32_round()),
     }
 }
 
@@ -4576,7 +4641,7 @@ fn own_monitor(
             .map(|output| output.name());
     }
     match (owner, found) {
-        (Whose::Surface(_, name), _) => Some(name.clone()),
+        (Whose::Surface(_, name) | Whose::Drag(name), _) => Some(name.clone()),
         (_, Found::LayerShell(surface)) => state
             .space
             .outputs()
@@ -4625,6 +4690,10 @@ fn t2_places(
         (rect.size.w + 2.0 * grow, rect.size.h + 2.0 * grow).into(),
     );
     let only = match state.effect_settings.xray.straddle {
+        // A drag has an owner for each monitor it is on.
+        _ if matches!(owner, crate::effect::plan::Owner::Drag(_)) => {
+            Some(own_monitor(state, owner, found, None))
+        }
         crate::effect::xray::Straddle::Each => None,
         crate::effect::xray::Straddle::Own => {
             Some(own_monitor(state, owner, found, (!at_rest).then_some(rect)))
@@ -4733,6 +4802,14 @@ pub(crate) fn measured(
     found: &Found,
 ) -> Option<Measured> {
     let rest = part_rect(state, found)?;
+    // What a drag carries is where it has got to, at the size it is drawn.
+    if matches!(owner, crate::effect::plan::Owner::Drag(_)) {
+        let placed = state.drag_placed()?;
+        return Some(Measured::Drawn(
+            placed.rect,
+            placed.scale / placed.settled.max(f64::EPSILON),
+        ));
+    }
     let crate::effect::plan::Owner::Pane(pane, part) = owner else {
         return Some(Measured::Rest(rest));
     };
@@ -5623,7 +5700,7 @@ pub(crate) fn slot_draw(within: Within, beneath: bool, screened: bool) -> SlotDr
     clippy::too_many_arguments,
     reason = "one slot placed: whose, which, over what, on which monitor and in which walk, at what scale and alpha"
 )]
-fn slot_element(
+pub(crate) fn slot_element(
     state: &Solium,
     slots: &Slots,
     owner: &crate::effect::plan::Owner,
@@ -5732,7 +5809,6 @@ fn part_picture(
     scale: f64,
     alpha: f32,
 ) -> Option<crate::effect::element::EffectElement> {
-    use smithay::backend::renderer::Texture as _;
     let key = slots.key(owner, slot)?;
     let chain = state.chains.get(key)?;
     let held = state
@@ -5744,10 +5820,13 @@ fn part_picture(
     let Mask::Rect { rect, radii } = part else {
         return None;
     };
-    let size = texture.size();
+    // The picture is its target's top-left corner: a target with room is
+    // larger (`Pool::target_with_room`), and read whole it would be drawn
+    // small, in the part's own corner.
+    let size = held.input.drawn_size()?;
     let (dst, mask) = slot_placement(
         rect.to_physical(scale),
-        (size.w, size.h).into(),
+        size,
         padding(chain.reach, part_scale),
         corners_times(radii, scale),
     );
@@ -5759,6 +5838,7 @@ fn part_picture(
             texture,
             program,
         )
+        .in_corner((size.w.unsigned_abs(), size.h.unsigned_abs()))
         .at(dst, Some(mask), alpha),
     )
 }
@@ -5795,7 +5875,9 @@ fn placed_result(
             .panes
             .get(*pane)
             .map_or(&[][..], |held| style_rules(held.frame()).0),
-        crate::effect::plan::Owner::Surface(..) | crate::effect::plan::Owner::LayerShell(_) => &[],
+        crate::effect::plan::Owner::Surface(..)
+        | crate::effect::plan::Owner::LayerShell(_)
+        | crate::effect::plan::Owner::Drag(_) => &[],
     };
     let kind = state
         .rules
@@ -6767,9 +6849,9 @@ pub(crate) fn elements(
         }
     }
 
-    // The drag icon: whatever a client attached to the drag it started, at the
-    // pointer, above everything the session owns. Issue #57 is that this was
-    // never drawn at all.
+    // What a drag carries: the icon its client attached to it, at the hand,
+    // with the scenes and effects drawn round it, above everything the
+    // session owns. Issue #57 is that this was never drawn at all.
     //
     // **Here, and not beside the pointer above, because of the lock.** A drag
     // icon is a client's surface with a client's pixels in it, and
@@ -6790,8 +6872,18 @@ pub(crate) fn elements(
     // Gated on `with_cursor` for the same reason the pointer is: a screencopy
     // that asked not to have the mouse in it did not ask to have half a drag
     // in it either.
-    if with_cursor {
-        elements.extend(drag_icon(state, renderer, output_scale, scale, shift));
+    if with_cursor
+        && state.drag.drag().is_some()
+        && let Some(output) = state.output_for(screen)
+    {
+        elements.extend(crate::drag::draw::elements(
+            state,
+            renderer,
+            (&prepared.drag, &prepared.slots),
+            &output,
+            screen,
+            scale,
+        ));
     }
 
     // Everything else, in the one order there is: [`stacked`] lists it,
@@ -6822,7 +6914,9 @@ pub(crate) fn elements(
         Walked::Slot(owner, slot, rect, alpha) => {
             let rect = match owner {
                 crate::effect::plan::Owner::LayerShell(_) => rect,
-                crate::effect::plan::Owner::Surface(..) | crate::effect::plan::Owner::Pane(..) => {
+                crate::effect::plan::Owner::Surface(..)
+                | crate::effect::plan::Owner::Pane(..)
+                | crate::effect::plan::Owner::Drag(_) => {
                     Rectangle::new(rect.loc - screen.loc, rect.size)
                 }
             };
@@ -8190,10 +8284,8 @@ pub(crate) fn layer_shell_geometry(
 ///
 /// Zero for a surface no client ever passed to `wl_pointer.set_cursor`, which
 /// is the only thing that fills this in — checked against
-/// `wayland/seat/pointer.rs`, where `CursorImageAttributes` is inserted. A drag
-/// icon is therefore always zero here today, and the call is still made rather
-/// than skipped: see [`drag_icon`], which explains what would have to change
-/// for it not to be.
+/// `wayland/seat/pointer.rs`, where `CursorImageAttributes` is inserted. A
+/// drag's icon has none: where it is held is `crate::drag`'s.
 fn hotspot(surface: &WlSurface) -> smithay::utils::Point<i32, smithay::utils::Logical> {
     with_states(surface, |states| {
         states
@@ -8225,67 +8317,6 @@ fn origin_at(
     hotspot: smithay::utils::Point<i32, smithay::utils::Logical>,
 ) -> smithay::utils::Point<i32, smithay::utils::Logical> {
     pointer.to_i32_round() - hotspot
-}
-
-/// The surface a client attached to the drag it is running, at the pointer.
-///
-/// **Issue #57: nothing drew this.** The data reached the other window and the
-/// drop landed, so a drag between two windows worked — invisibly, for its whole
-/// length, which is indistinguishable from one that failed and is why people
-/// let go over the wrong window. See `Solium::dnd_icon` for why the surface has
-/// to be kept when the drag starts rather than asked for here.
-///
-/// Drawn through `Kind::Unspecified` rather than `Kind::Cursor`, and that is
-/// not cosmetic: `Kind::Cursor` is what offers an element to the DRM cursor
-/// plane, there is one such plane, and the pointer itself is already on it.
-/// Marking the icon as well would have two elements competing for one plane
-/// every frame of every drag — at best the icon is composited anyway, at worst
-/// it takes the plane and the pointer is the thing that disappears.
-///
-/// **A client that positions its icon with `wl_surface.offset` is not honoured
-/// yet, and that is a known limit.** The accumulated delta lives in
-/// `SurfaceAttributes::buffer_delta`, and nothing in smithay's renderer reads
-/// it — `grep -rn buffer_delta` over 0.7's `src` finds it only in
-/// `wayland/compositor`, never in `backend/renderer`, so
-/// `render_elements_from_surface_tree` places the root at exactly the origin it
-/// is given. Toolkits use that request to line the icon's grab point up with
-/// the cursor, so a dragged tab will sit down and right of where it was picked
-/// up by however far into it the press landed. Closing it means accumulating
-/// the delta per commit onto the stored icon, which is a change to
-/// `CompositorHandler::commit` and its own piece of work; an icon in roughly
-/// the right place is not what #57 is about.
-fn drag_icon(
-    state: &mut Solium,
-    renderer: &mut GlesRenderer,
-    output_scale: Scale<f64>,
-    scale: f64,
-    shift: smithay::utils::Point<f64, smithay::utils::Logical>,
-) -> Vec<Element> {
-    let (Some(icon), Some(pointer)) = (state.dnd_icon(), state.seat.get_pointer()) else {
-        return Vec::new();
-    };
-    // Every output draws it at its own offset and lets the renderer discard the
-    // ones it misses, for the same reason `cursor` does: an icon crossing a
-    // bezel has to be on both screens, and choosing one would cut it in half at
-    // exactly the moment it is being carried across.
-    let location = pointer.current_location() + shift;
-    // Always zero today — `hotspot` says why — so this is the pointer's own
-    // position, which is where the protocol puts an icon's top-left corner. It
-    // is read rather than assumed because the day a drag icon does carry a
-    // hotspot, the arithmetic that places it should already be the arithmetic
-    // that places every other picture the pointer carries.
-    let origin = origin_at(location, hotspot(&icon)).to_physical_precise_round(scale);
-    render_elements_from_surface_tree::<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>(
-        renderer,
-        &icon,
-        origin,
-        output_scale,
-        1.0,
-        Kind::Unspecified,
-    )
-    .into_iter()
-    .map(Element::Window2)
-    .collect()
 }
 
 /// The pointer, however it is currently set.
@@ -12214,12 +12245,10 @@ pub(crate) mod tests {
 
     /// **The hotspot comes off the pointer's position, it is not added to it.**
     ///
-    /// Both pictures the pointer carries are placed by [`origin_at`] — the
-    /// cursor surface a client set, and now the icon a client attached to a
-    /// drag (#57). A sign error here does not look like an offset: a 24-pixel
-    /// I-beam whose hotspot is its middle would be drawn a whole image below
-    /// and right of the text it is between, and a drag icon would trail the
-    /// cursor instead of sitting under it.
+    /// The cursor surface a client set is placed by [`origin_at`]. A sign
+    /// error here does not look like an offset: a 24-pixel I-beam whose
+    /// hotspot is its middle would be drawn a whole image below and right of
+    /// the text it is between.
     #[test]
     fn a_hotspot_moves_the_picture_up_and_left_of_the_pointer() {
         let pointer = smithay::utils::Point::<f64, smithay::utils::Logical>::from((100.0, 200.0));
@@ -12228,8 +12257,7 @@ pub(crate) mod tests {
             origin_at(pointer, (0, 0).into()),
             smithay::utils::Point::from((100, 200)),
             "a picture whose hot point is its own corner sits exactly at the \
-             pointer -- which is where the protocol puts a drag icon, since \
-             nothing ever gives one a hotspot"
+             pointer"
         );
         // Rules out the addition: that would answer (112, 212).
         assert_eq!(
@@ -12249,7 +12277,7 @@ pub(crate) mod tests {
         // The rounding is the pointer's, and it is `round` rather than a
         // truncation: a pointer halfway between two pixels belongs to the
         // nearer one, and truncating would bias every sub-pixel position of
-        // every cursor and every drag icon towards the origin.
+        // every cursor towards the origin.
         assert_eq!(
             origin_at((99.6, 199.4).into(), (0, 0).into()),
             smithay::utils::Point::from((100, 199))
@@ -12314,7 +12342,7 @@ pub(crate) mod tests {
             .map(|at| lock + at)
             .expect("the lock guard still returns the frame it has built");
         let icon = source
-            .find("elements.extend(drag_icon(")
+            .find("elements.extend(crate::drag::draw::elements(")
             .expect("`elements` still draws the drag icon");
 
         assert!(
@@ -12341,7 +12369,7 @@ pub(crate) mod tests {
         let pointer = at("elements.extend(cursor(");
         let exit = at("&& state.lock_scene_over_desktop(&output, now)");
         let lock = at("if let Some(lock) = state.lock.as_ref() {");
-        let icon = at("elements.extend(drag_icon(");
+        let icon = at("elements.extend(crate::drag::draw::elements(");
         assert!(
             pointer < exit && exit < lock && lock < icon,
             "the exit is drawn at byte {exit}, not between the pointer ({pointer}) \

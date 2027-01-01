@@ -639,6 +639,7 @@
 ---| "request" # An application asked something of its own window, before the compositor does it: `(id, what, detail)`, `what` being `"fullscreen"` (`detail` the monitor it named, if any), `"exit_fullscreen"`, `"maximize"`, `"unmaximize"`, `"minimize"`, `"move"` or `"resize"` (`detail` the edge or corner: `"left"`, `"bottom_right"`). With a listener it is the configuration's to answer, with `sol.toggle_fullscreen` and the like, or to leave undone: the compositor does nothing of it.
 ---| "pointer_over" # The pointer is over another window, or over none: `(id)`, or `(nil)`.
 ---| "pointer" # The pointer moved: `(x, y)`. Once a frame at most, and never while the session is locked.
+---| "drag_and_drop" # Something an application drags was picked up, came over something else or was answered there, was dropped, or was called off: `(event)`, a `sol.DragEvent`. Never what is dragged. What happens while the session is locked is told once it is unlocked.
 ---| "click" # A pointer or finger press while a script holds input: `(x, y)`.
 ---| "touch" # A raw finger event: `(event)`, a `sol.TouchEvent`. Down precedes delivery so Lua can claim it with `sol.touch`; without a claim it observes normal delivery. Never delivered while locked, nor replayed on unlock.
 ---| "surface" # A hosted scene sent an action: `(surface, action, data)`, `data` a table, a value or `nil`. Every action is heard, in the order sent, in a dispatch after the one that sent it; a scene that sets an `action` string property is heard the same way, with `data` `nil`.
@@ -748,8 +749,8 @@ function sol.problems() end
 ---which part, for which windows or surfaces. A later rule for the same part
 ---and slot wins over an earlier one, and yours over a pane style's.
 ---@class sol.Rule
----@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen`, `maximized`, `floating` (no layout holds it in a tile) and `tiled` (one does, and it is neither maximised nor fullscreen) as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's. No Lua patterns.
----@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `surface:<name>` or `layer_shell:<namespace>`. Other regions wait for `Solium.region`, and `output` for X4.2.
+---@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen`, `maximized`, `floating` (no layout holds it in a tile) and `tiled` (one does, and it is neither maximised nor fullscreen) as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's; `state`, `action`, `mime` and `monitor` for a drag's. No Lua patterns.
+---@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `surface:<name>`, `layer_shell:<namespace>` or `drag`, what an application drags. Other regions wait for `Solium.region`, and `output` for X4.2.
 ---@field slot "behind"|"front"|"replace" Below the part, above it, or in its place. The part itself is always drawn: a `replace` whose effect fails draws the part.
 ---@field effect string|table|false An effect's name; a link, `{ "blur", passes = 3 }`, its params beside the name, with `reach` and `bleed` overriding the effect's own; a chain of links in order, `{ { "blur" }, { "tint" } }`; or `false`, which empties the slot.
 ---@field source? "self"|"xray"|"live"|"auto" What the chain's first input reads in place of its own: `"self"`, the part's own pixels, or `"xray"`, the backdrop from xray, which is what a chain reading the backdrop reads anyway. On the rule or in its first link. The live backdrop (`"live"`, `"auto"`) waits for X4.1 and is refused when the rules are applied.
@@ -1535,6 +1536,68 @@ function sol.fullscreen(options) end
 ---@return nil
 function sol.cursor_theme(options) end
 
+---How a drag comes or goes: `scale` and `opacity` are the shares of its own it
+---comes from, or goes to.
+---@class sol.DragMoment
+---@field duration? number In milliseconds, 0 to 5000.
+---@field easing? sol.Easing
+---@field scale? number
+---@field opacity? number
+
+---@class sol.DragRefused: sol.DragMoment
+---@field back? boolean Whether it flies back to where it was picked up; yes unless it says no.
+
+---@class sol.DragFollow
+---@field stiffness? number
+---@field damping? number
+
+---@class sol.DragTilt
+---@field turn? number Degrees it turns away in depth at `speed`, -80 to 80.
+---@field lean? number Degrees it swings in its own plane at `speed`, -180 to 180.
+---@field speed? number The speed, in logical pixels a second, it leans the most at.
+---@field perspective? number How far the eye is from it, in logical pixels.
+---@field stiffness? number
+---@field damping? number
+
+---The scenes drawn with a drag, each a path or a name as `cursor.scene` takes.
+---@class sol.DragScenes
+---@field behind? string
+---@field front? string
+---@field replace? string Drawn in the icon's place.
+---@field margin? number How far each reaches past the icon, in logical pixels.
+
+---@class sol.DragOptions
+---@field anchor? "client"|"pointer"|"centre"|{ x: number, y: number } What of the icon the pointer holds.
+---@field scale? number
+---@field opacity? number
+---@field pick_up? sol.DragMoment|false
+---@field follow? sol.DragFollow|false
+---@field tilt? sol.DragTilt|false
+---@field drop? sol.DragMoment|false
+---@field refused? sol.DragRefused|false
+---@field scene? sol.DragScenes|string|false A name alone is `front`.
+---@field size? { w: integer, h: integer } The box of a drag that has no icon.
+---@field wait? number Milliseconds an application has to put its icon in place before it is drawn anyway, 0 to 1000; 50 unless it says.
+
+---How what an application drags is held, moves and is drawn. A key left out is
+---what it is with nothing configured. A drag under way keeps the motions it
+---began with. Not `sol.on("drag")`, which is a window being moved.
+---@param options? sol.DragOptions
+---@return nil
+function sol.drag_and_drop(options) end
+
+---A moment of a drag and drop, and what it is about; never its data.
+---@class sol.DragEvent
+---@field phase "start"|"over"|"drop"|"cancel"
+---@field state "carrying"|"accepts"|"refuses"|"dropping"|"returning"
+---@field action "none"|"copy"|"move"|"ask" What would be done with it, or was.
+---@field mime_types string[] The types it is offered as; empty for a drag within its own application.
+---@field x number
+---@field y number
+---@field icon? { w: integer, h: integer } How big its icon is, when it has one.
+---@field source? integer The window it was picked up from.
+---@field target? integer The window it is over.
+
 ---Choose how QML renders, and how long the GPU trial may take.
 ---
 ---Read once, when the compositor starts, before any scene does; a reload does
@@ -2246,6 +2309,7 @@ function sol.unknown(key, meant) end
 ---@overload fun(event: "request", handler: fun(id: integer, what: "fullscreen"|"exit_fullscreen"|"maximize"|"unmaximize"|"minimize"|"move"|"resize", detail: string|nil))
 ---@overload fun(event: "pointer_over", handler: fun(id: integer|nil))
 ---@overload fun(event: "pointer", handler: fun(x: number, y: number))
+---@overload fun(event: "drag_and_drop", handler: fun(event: sol.DragEvent))
 ---@overload fun(event: "click", handler: fun(x: number, y: number))
 ---@overload fun(event: "touch", handler: fun(event: sol.TouchEvent))
 ---@overload fun(event: "surface", handler: fun(surface: string, action: string, data: any))

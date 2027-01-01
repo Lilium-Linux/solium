@@ -34,6 +34,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ),
     ("settings/resize.rs", include_str!("settings/resize.rs")),
     ("settings/cursor.rs", include_str!("settings/cursor.rs")),
+    ("settings/drag.rs", include_str!("settings/drag.rs")),
     ("settings/qml.rs", include_str!("settings/qml.rs")),
     ("settings/pane.rs", include_str!("settings/pane.rs")),
     (

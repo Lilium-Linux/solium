@@ -291,6 +291,10 @@ pub(crate) fn beneath(
 ) -> Vec<Stacked> {
     use crate::effect::plan::Owner as Whose;
     use smithay::reexports::wayland_server::Resource as _;
+    // A drag is over everything there is.
+    if matches!(owner, Whose::Drag(_)) {
+        return entries;
+    }
     let mut below = Vec::new();
     let mut found = false;
     for each in entries {

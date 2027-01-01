@@ -31,6 +31,7 @@ mod cursor;
 mod decoration;
 mod dev;
 mod direct;
+mod drag;
 mod drawing;
 mod edge;
 mod effect;

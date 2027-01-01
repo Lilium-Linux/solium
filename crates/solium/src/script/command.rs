@@ -552,6 +552,8 @@ pub(crate) enum Command {
     /// resolved in `cursor::theme::Settings::resolve`, not here, so that it is
     /// in one place and testable without Lua.
     Cursor(crate::cursor::theme::Configured),
+    /// How what a drag and drop carries is drawn and moves.
+    Drag(crate::drag::Settings),
     /// `effects{ rules = … }`: the user's rules, parsed, or every error
     /// in them, applied whole or not at all
     /// (`state::tests::a_broken_rule_keeps_the_rules_that_ran`); and the
