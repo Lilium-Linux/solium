@@ -141,17 +141,33 @@ fn grown(rect: Rectangle<f64, Logical>, by: f64) -> Rectangle<f64, Logical> {
 }
 
 /// Whether a drag placed so reaches `screen`, its scenes reaching `margin`
-/// past it: a leaning one by half its size more, which the widest lens a
-/// configuration may ask for does not pass at any angle it may lean to, or
-/// the swing of a corner does.
+/// past it: for a leaning one, where its warp puts that box, a corner far
+/// from the point it turns about swinging far past the flat one.
 /// `tests::a_drag_is_drawn_only_on_the_monitors_it_reaches`.
 fn reaches(placed: &Placed, margin: f64, screen: Rectangle<i32, Logical>) -> bool {
-    let lean = if placed.matrix == crate::mat4::Mat4::IDENTITY {
-        0.0
-    } else {
-        placed.rect.size.w.max(placed.rect.size.h)
+    if placed.matrix == crate::mat4::Mat4::IDENTITY {
+        return grown(placed.rect, margin * placed.scale).overlaps(screen.to_f64());
+    }
+    let (across, down) = (
+        margin / f64::from(placed.size.w.max(1)),
+        margin / f64::from(placed.size.h.max(1)),
+    );
+    let part = UnitRect {
+        u0: -across,
+        v0: -down,
+        u1: 1.0 + across,
+        v1: 1.0 + down,
     };
-    grown(placed.rect, margin * placed.scale + lean).overlaps(screen.to_f64())
+    crate::warp::mesh_part(placed.rect, part, placed.matrix, placed.pivot, 1.0)
+        .filter(|mesh| !mesh.is_empty())
+        .is_some_and(|mesh| {
+            let bounds = mesh.bounds();
+            Rectangle::<i32, Logical>::new(
+                (bounds.loc.x, bounds.loc.y).into(),
+                (bounds.size.w, bounds.size.h).into(),
+            )
+            .overlaps(screen)
+        })
 }
 
 /// The monitors the drag is drawn on, for its slots; none with no drag, or
@@ -542,8 +558,16 @@ mod tests {
         );
         assert_eq!(
             on(&placed(950.0, Mat4::rotate_z(0.5), 1.0), 0.0),
+            (true, false),
+            "a little of a lean does not reach over"
+        );
+        let swung = placed(790.0, Mat4::rotate_z(std::f32::consts::FRAC_PI_4), 1.0);
+        assert_eq!(on(&swung, 0.0), (true, false));
+        assert_eq!(on(&placed(790.0, flat, 1.0), 120.0), (true, false));
+        assert_eq!(
+            on(&swung, 120.0),
             (true, true),
-            "and a corner swung round may"
+            "the corner of its scene swings past where either of its sides reach"
         );
     }
 

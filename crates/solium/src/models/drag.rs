@@ -21,7 +21,8 @@ pub(crate) type Published = BTreeMap<String, Json>;
 /// Send the drag if it changed since Qt last took it.
 pub(crate) fn publish(state: &mut Solium, now: Duration, apply: fn(&str) -> bool) {
     let values = match state.drag.drag() {
-        Some(_) if state.lock.is_none() => values(state, now),
+        // Not before it is drawn: its size would be told as nothing first.
+        Some(drag) if state.lock.is_none() && !drag.placing() => values(state, now),
         // None, and none was told of.
         _ if state.drag.published.is_empty() => return,
         _ => Published::new(),

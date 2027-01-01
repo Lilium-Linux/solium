@@ -323,6 +323,11 @@ impl Desk {
                 .get_pointer()
                 .and_then(|pointer| pointer.current_focus()),
         );
+        // As every toolkit does once it is an icon, and so it is drawn.
+        if let Some(icon) = icon {
+            icon.commit();
+            self.pump();
+        }
         source
     }
 
@@ -608,6 +613,162 @@ fn a_drag_says_what_is_under_it_and_what_that_answered() {
     assert_eq!((read.as_str(), desk.client.finished), (SECRET, 1));
 }
 
+/// **An icon is first drawn where its client puts it.** Qt draws its icon
+/// before the drag and can only then say where it is held, so the first frame
+/// had it with its corner at the hand, and the next a whole hotspot away. It
+/// is not drawn, nor told to a scene, until its client has committed to it, or
+/// for no longer than `drag.wait`; its pick-up plays from there.
+#[test]
+fn an_icon_is_first_drawn_where_its_client_puts_it() {
+    let mut desk = Desk::new();
+    let begin = |desk: &mut Desk, icon: &wl_surface::WlSurface| {
+        desk.mouse_to(LEFT);
+        desk.button(true);
+        let (manager, qh) = (desk.client.manager.clone(), desk.qh.clone());
+        let source = manager.expect("bound").create_data_source(&qh, ());
+        desk.device
+            .start_drag(Some(&source), &desk.left, Some(icon), desk.client.serial);
+        desk.pump();
+        assert!(desk.state.drag.drag().is_some(), "the drag began");
+    };
+    desk.state.apply_drag_settings(Settings {
+        motions: motion::Motions {
+            pick_up: Some(motion::Moment {
+                scale: 1.0,
+                opacity: 0.0,
+                duration: Duration::from_millis(100),
+                curve: solium_animation::Curve::Linear,
+            }),
+            ..motion::Motions::default()
+        },
+        ..Settings::default()
+    });
+    let icon = desk.icon(32);
+    begin(&mut desk, &icon);
+    desk.state.redraw = false;
+    desk.pass(20);
+    assert_eq!(desk.state.drag_placed(), None, "not before it is in place");
+    assert!(
+        desk.state.redraw,
+        "and looked at again for as long as it waits"
+    );
+    icon.offset(-10, -8);
+    icon.commit();
+    desk.pump();
+    assert_eq!(desk.at(), (LEFT.0 - 10.0, LEFT.1 - 8.0));
+    desk.pass(50);
+    let opacity = desk.state.drag_placed().expect("drawn").opacity;
+    assert!((opacity - 0.5).abs() < 0.01, "half picked up: {opacity}");
+    desk.button(false);
+
+    // One that says nothing is drawn all the same, a moment later.
+    let silent = desk.icon(32);
+    begin(&mut desk, &silent);
+    desk.pass(49);
+    assert_eq!(desk.state.drag_placed(), None);
+    desk.pass(1);
+    assert_eq!(desk.at(), LEFT);
+    desk.button(false);
+
+    // With nothing to wait for, none does.
+    desk.state.apply_drag_settings(Settings {
+        wait: Duration::ZERO,
+        ..Settings::default()
+    });
+    begin(&mut desk, &silent);
+    assert_eq!(desk.at(), LEFT);
+}
+
+/// **What a surface answers in two requests is told as one answer.** GTK and
+/// Qt refuse until they know better, and then set the action and take a type,
+/// in that order: between the two it refuses still, and a script was told so.
+#[test]
+fn an_answer_half_given_is_not_told() {
+    let mut desk = Desk::new();
+    desk.drag(None);
+    desk.mouse_to(RIGHT);
+    let offer = desk.client.offer.clone().expect("an offer");
+    offer.accept(desk.client.entered, None);
+    desk.pump();
+    let settled = |desk: &mut Desk| -> Vec<(State, Action)> {
+        desk.state
+            .drag
+            .take_settled()
+            .into_iter()
+            .map(|told| (told.state, told.action))
+            .collect()
+    };
+    assert_eq!(
+        settled(&mut desk).last(),
+        Some(&(State::Refuses, Action::None))
+    );
+    offer.set_actions(DndAction::Copy, DndAction::Copy);
+    offer.accept(desk.client.entered, Some(TEXT.to_owned()));
+    desk.pump();
+    assert_eq!(settled(&mut desk), [(State::Accepts, Action::Copy)]);
+}
+
+/// **A drag with no source is its own application's**, and is dropped only
+/// over that application: no other is told of it at all.
+#[test]
+fn a_drag_of_its_own_application_is_dropped_only_on_it() {
+    let mut desk = Desk::new();
+    let begin = |desk: &mut Desk| {
+        desk.mouse_to(LEFT);
+        desk.button(true);
+        desk.device
+            .start_drag(None, &desk.left, None, desk.client.serial);
+        desk.pump();
+        desk.mouse_to(RIGHT);
+        desk.told();
+    };
+    begin(&mut desk);
+    desk.button(false);
+    assert_eq!(
+        desk.told(),
+        [(Phase::Drop, State::Dropping, Action::None)],
+        "its own other window"
+    );
+    // The same, over a window of another client.
+    let _others = {
+        let (server, client) = UnixStream::pair().expect("a socketpair");
+        desk.display
+            .handle()
+            .insert_client(server, std::sync::Arc::new(ClientState::default()))
+            .expect("inserting another client");
+        let conn = Connection::from_socket(client).expect("wrapping the socket");
+        let mut queue = conn.new_event_queue::<Ends>();
+        let qh = queue.handle();
+        let mut ends = Ends::default();
+        conn.display().get_registry(&qh, ());
+        round_trip(
+            &mut desk.display,
+            &mut desk.state,
+            &conn,
+            &mut queue,
+            &mut ends,
+        );
+        let window = window_at(
+            &mut desk.display,
+            &mut desk.state,
+            &conn,
+            &ends,
+            &qh,
+            (900, 500),
+        );
+        ((conn, queue, ends), window)
+    };
+    begin(&mut desk);
+    desk.mouse_to((1100.0, 700.0));
+    let over = desk.state.drag.take_told().pop().and_then(|told| told.over);
+    assert!(over.is_some(), "the premise: the other client's window");
+    desk.button(false);
+    assert_eq!(
+        desk.told(),
+        [(Phase::Cancel, State::Returning, Action::None)]
+    );
+}
+
 /// A window the drag has left says nothing any more.
 #[test]
 fn an_offer_left_behind_does_not_speak_for_the_drag() {
@@ -807,6 +968,11 @@ fn an_icon_let_go_between_its_frames_is_still_seen_to_go() {
             .and_then(crate::drag::Drag::picture_sizes),
         Some(vec![(32, 32)]),
         "as the last frame drew it"
+    );
+    assert_eq!(
+        desk.state.drag.picture_buffers().count(),
+        1,
+        "its buffer with it, for a frame that reads it to hold"
     );
 }
 

@@ -2453,7 +2453,7 @@ impl Solium {
         if self.lock.is_some() {
             return;
         }
-        let told = self.drag.take_told();
+        let told = self.drag.take_settled();
         if told.is_empty() || !self.hears("drag-and-drop") {
             return;
         }

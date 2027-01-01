@@ -462,6 +462,11 @@ local defaults = {
     --             size, speed and progress, and never what is dragged. They
     --             are drawn for a drag that has no icon too.
     --   size      the box of a drag that has no icon, { w = 64, h = 64 }.
+    --   wait      how long, in milliseconds, an application has to put its icon
+    --             where it belongs before the icon is drawn wherever it is. An
+    --             application can only say so once the drag has begun, and it is
+    --             a frame or so; drawn before that, an icon is seen to jump
+    --             into place. 0 draws it at once.
     --
     -- An empty table, `tilt = {}`, is all of its defaults, and `false` is none
     -- of it. Effects go on a drag by a rule with `part = "drag"`
@@ -477,6 +482,7 @@ local defaults = {
         drop = false,
         refused = false,
         scene = false,
+        wait = 50,
     },
 
     -- How QML -- the frames, the pointer, the wallpaper -- is rendered.

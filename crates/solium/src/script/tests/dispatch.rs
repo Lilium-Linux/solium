@@ -1961,7 +1961,7 @@ fn every_key_a_drag_accepts_is_one_the_compositor_reads() {
         drop = { duration = 1, easing = "linear", scale = 1, opacity = 0 },
         refused = { duration = 1, easing = "linear", scale = 1, opacity = 0, back = true },
         scene = { behind = "a.qml", front = "b.qml", replace = "c.qml", margin = 4 },
-        size = { w = 8, h = 8 },
+        size = { w = 8, h = 8 }, wait = 20,
     }"#;
     let whole = crate::script::doc::tests::doc(WHOLE);
     let mut written: Vec<String> = WHOLE

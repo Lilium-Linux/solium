@@ -1527,6 +1527,7 @@ function sol.cursor_theme(options) end
 ---@field refused? sol.DragRefused|false
 ---@field scene? sol.DragScenes|string|false A name alone is `front`.
 ---@field size? { w: integer, h: integer } The box of a drag that has no icon.
+---@field wait? number Milliseconds an application has to put its icon in place before it is drawn anyway, 0 to 1000; 50 unless it says.
 
 ---How what an application drags is held, moves and is drawn. A key left out is
 ---what it is with nothing configured. A drag under way keeps the motions it

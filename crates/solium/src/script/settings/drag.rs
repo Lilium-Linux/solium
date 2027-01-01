@@ -12,6 +12,9 @@ use crate::script::doc::{Doc, describe};
 /// The longest a pick-up, a drop or a refusal plays, in milliseconds.
 const MOMENT_MAX_MS: f64 = 5000.0;
 
+/// The longest an icon waits for its application to put it in place.
+const WAIT_MAX_MS: f64 = 1000.0;
+
 /// Read the section. A key left out keeps its default, which for every motion
 /// is none, and one of the wrong kind is named in the log and keeps its
 /// default too: a drag that cannot be read as written is drawn plainly, never
@@ -50,8 +53,10 @@ pub(crate) fn parse(options: &Doc) -> Settings {
             },
         }),
     };
+    let wait = within(options, "drag", "wait", (0.0, WAIT_MAX_MS), 50.0);
     Settings {
         motions,
+        wait: Duration::from_secs_f64(wait / 1000.0),
         size: size(options.get("size")),
         scenes: scenes(options.get("scene")),
     }

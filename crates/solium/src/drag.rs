@@ -28,6 +28,7 @@ use smithay::{
     desktop::utils::bbox_from_surface_tree,
     output::Output,
     reexports::wayland_server::{
+        Resource as _,
         backend::ObjectId,
         protocol::{
             wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_surface::WlSurface,
@@ -48,13 +49,27 @@ pub(crate) mod offer;
 pub(crate) mod scene;
 
 /// The configuration's `drag` table, its motions, and the scenes it names.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) motions: motion::Motions,
     /// The box of a drag with no icon, which its scenes and effects are drawn
     /// round. With none said, one with a scene is [`BARE`].
     pub(crate) size: Option<(i32, i32)>,
     pub(crate) scenes: Scenes,
+    /// How long an icon's application is given to put it where it belongs
+    /// before it is drawn wherever it is ([`Drag::placing`]).
+    pub(crate) wait: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            motions: motion::Motions::default(),
+            size: None,
+            scenes: Scenes::default(),
+            wait: Duration::from_millis(50),
+        }
+    }
 }
 
 /// The box of a drag that has no icon but has a scene, in logical pixels.
@@ -182,6 +197,17 @@ pub(crate) struct Drag {
     target: Target,
     motion: motion::Motion,
     ended: Option<motion::End>,
+    /// Until when its application may still be putting the icon in place.
+    ///
+    /// An application can move an icon only once it is one, and some have
+    /// drawn it by then: Qt does, and its first frame was the icon with its
+    /// corner at the hand, which jumped by the whole hotspot in the next. So
+    /// an icon is drawn from its application's first commit to it since the
+    /// drag began, which is the offset for one and the first buffer for
+    /// another; some never commit one, and those are drawn once the wait the
+    /// configuration gives is over. `None` once it is drawn.
+    /// `state::tests::real_client::dnd::an_icon_is_first_drawn_where_its_client_puts_it`.
+    placing: Option<Duration>,
     /// The icon as it was last drawn, kept while an ending is configured to
     /// play, since it outlives the icon's surface: applications destroy that
     /// there and then ([`Solium::drag_drawn`]).
@@ -230,6 +256,20 @@ impl Drag {
         self.picture
             .as_ref()
             .map(crate::remains::Picture::dummy_sizes)
+    }
+
+    /// Whether its application may still be putting the icon in place, and
+    /// nothing of the drag is drawn or told to a scene yet.
+    pub(crate) fn placing(&self) -> bool {
+        self.placing.is_some()
+    }
+
+    /// The icon is in its place: it is picked up now, and not as long ago as
+    /// that took.
+    fn place(&mut self, now: Duration) {
+        if self.placing.take().is_some() {
+            self.motion.show(self.hand, now);
+        }
     }
 
     /// Measure the icon again, its application having committed to it. One
@@ -349,6 +389,41 @@ impl Drags {
         std::mem::take(&mut self.told)
     }
 
+    /// What is to be told at the end of a pass: each moment once, and of the
+    /// answers one surface gave within it only the last. A toolkit answers
+    /// with two requests, an action and a type, and one that had refused was
+    /// heard to refuse once more, with the new action, in the same instant it
+    /// accepted.
+    /// `state::tests::real_client::dnd::an_answer_half_given_is_not_told`.
+    pub(crate) fn take_settled(&mut self) -> Vec<Told> {
+        let mut settled: Vec<Told> = Vec::new();
+        for told in self.take_told() {
+            if told.phase == Phase::Over
+                && let Some(last) = settled.last_mut()
+                && last.phase == Phase::Over
+                && last.over == told.over
+                && last.state != State::Carrying
+            {
+                *last = told;
+            } else {
+                settled.push(told);
+            }
+        }
+        settled
+    }
+
+    /// The client storage the icon's last picture is drawn from, for a frame
+    /// that reads it ([`crate::explicit_sync::snapshot`]).
+    pub(crate) fn picture_buffers(
+        &self,
+    ) -> impl Iterator<Item = smithay::backend::renderer::utils::Buffer> + '_ {
+        self.drag
+            .as_ref()
+            .and_then(|drag| drag.picture.as_ref())
+            .into_iter()
+            .flat_map(crate::remains::Picture::buffers)
+    }
+
     /// What smithay chose for the offer whose request is being answered.
     pub(crate) fn chose(&mut self, chosen: DndAction) {
         self.chosen = Some(Action::of(chosen));
@@ -400,7 +475,7 @@ impl Drags {
     /// Where and how the drag is drawn, the hand at `hand`; `None` with no
     /// drag, or one with nothing to draw.
     fn placed(&self, hand: Point<f64, Logical>) -> Option<Placed> {
-        let drag = self.drag.as_ref()?;
+        let drag = self.drag.as_ref().filter(|drag| !drag.placing())?;
         let bounds = self.bounds(drag)?;
         let motions = drag.motion.motions();
         // A drag nothing moves is at the whole logical pixel the pointer is
@@ -509,7 +584,8 @@ impl Solium {
                 with_source_metadata(source, |metadata| metadata.mime_types.clone()).ok()
             })
             .unwrap_or_default();
-        let motion = motion::Motion::new(self.drag.settings.motions, hand, self.clock.now());
+        let now = self.clock.now();
+        let motion = motion::Motion::new(self.drag.settings.motions, hand, now);
         let mut drag = Drag {
             icon,
             offset: Point::default(),
@@ -521,10 +597,20 @@ impl Solium {
             target: Target::default(),
             motion,
             ended: None,
+            placing: None,
             picture: None,
             bounds: Rectangle::default(),
         };
         drag.measure();
+        // Nothing to wait for with no icon, or with one that is drawn already
+        // and held where the configuration says, whatever its application does.
+        let placed_by_client = self.drag.settings.motions.anchor == motion::Anchor::Client;
+        if drag.icon.is_some()
+            && !self.drag.settings.wait.is_zero()
+            && (placed_by_client || drag.icon_size().is_none())
+        {
+            drag.placing = Some(now + self.drag.settings.wait);
+        }
         self.drag.drag = Some(drag);
         self.drag.tell(Phase::Start);
         // The icon appears at the pointer on the next frame and nothing else
@@ -549,13 +635,22 @@ impl Solium {
         };
         // A drag with no source is its application's own: it says nothing of
         // what became of it, and one let go over that application is a drop.
-        let end = if validated || (!drag.offered && target.is_some()) {
+        // No other application is told of it, so over one it is let go over
+        // nothing.
+        // `state::tests::real_client::dnd::a_drag_of_its_own_application_is_dropped_only_on_it`.
+        let own = |target: &WlSurface| {
+            drag.from
+                .as_ref()
+                .is_some_and(|from| from.id().same_client_as(&target.id()))
+        };
+        let end = if validated || (!drag.offered && target.is_some_and(own)) {
             motion::End::Dropped
         } else {
             motion::End::Refused
         };
         drag.ended = Some(end);
-        let plays = !locked && drag.motion.end(end, drag.hand, now);
+        // One let go before it was ever drawn has nothing to go.
+        let plays = !locked && !drag.placing() && drag.motion.end(end, drag.hand, now);
         if plays {
             drag.measure();
             let textures = self.textures.as_ref();
@@ -617,6 +712,7 @@ impl Solium {
     /// application moved it and how big it is now.
     /// `state::tests::real_client::dnd::an_icon_is_where_its_client_moved_it`.
     pub(crate) fn drag_committed(&mut self, surface: &WlSurface) {
+        let now = self.clock.now();
         let Some(drag) = self.drag.drag.as_mut() else {
             return;
         };
@@ -639,6 +735,9 @@ impl Solium {
             }
         }
         drag.measure();
+        if *surface == icon && drag.icon_size().is_some() {
+            drag.place(now);
+        }
     }
 
     /// Where the hand that carries the drag is.
@@ -754,6 +853,13 @@ pub(crate) fn tick(state: &mut Solium, now: Duration) {
     let watched = state.drag.hosted.any();
     if let (Some(drag), Some(hand)) = (state.drag.drag.as_mut(), hand) {
         drag.hand = hand;
+        if let Some(until) = drag.placing {
+            if now >= until {
+                drag.place(now);
+            } else {
+                state.redraw = true;
+            }
+        }
         drag.motion.watch(watched);
         if !drag.motion.still() || watched {
             drag.motion.step(hand, now);

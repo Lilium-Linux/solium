@@ -2587,6 +2587,10 @@ carries on from where it is, with its speed
 With none of them, and no scene, the icon is at the hand to the pixel and asks
 for no frame of its own
 (`drag::motion::tests::with_nothing_configured_the_icon_is_exactly_at_the_hand`).
+An icon is first drawn once its application has put it in place, which it can
+only do after the drag has begun and takes a frame or so, or after `wait`
+milliseconds (50) if it says nothing
+(`state::tests::real_client::dnd::an_icon_is_first_drawn_where_its_client_puts_it`).
 An icon that animates is drawn as often as the monitor under it refreshes
 (`state::tests::real_client::dnd::a_drags_icon_is_told_to_draw_again`).
 

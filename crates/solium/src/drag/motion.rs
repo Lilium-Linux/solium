@@ -373,6 +373,17 @@ impl Motion {
         }
     }
 
+    /// It is first drawn now, `hand` having carried it a while unseen: it
+    /// comes from here and in full, and goes back to where it was picked up.
+    /// `tests::a_drag_first_drawn_late_still_comes_in_whole`.
+    pub(crate) fn show(&mut self, hand: Point<f64, Logical>, now: Duration) {
+        *self = Self {
+            picked_at: self.picked_at,
+            watched: self.watched,
+            ..Self::new(self.motions, hand, now)
+        };
+    }
+
     pub(crate) fn motions(&self) -> &Motions {
         &self.motions
     }
@@ -557,6 +568,34 @@ mod tests {
 
     fn at(x: f64, y: f64) -> Point<f64, Logical> {
         (x, y).into()
+    }
+
+    #[test]
+    fn a_drag_first_drawn_late_still_comes_in_whole() {
+        let motions = Motions {
+            pick_up: Some(moment(0.5, 0.0, 100)),
+            follow: Some(Follow {
+                stiffness: 400.0,
+                damping: 40.0,
+            }),
+            refused: Some(Refused {
+                moment: moment(1.0, 0.0, 100),
+                back: true,
+            }),
+            ..Motions::default()
+        };
+        let mut motion = Motion::new(motions, at(10.0, 10.0), Duration::ZERO);
+        motion.step(at(40.0, 10.0), 30 * MS);
+        motion.show(at(40.0, 10.0), 30 * MS);
+        motion.step(at(40.0, 10.0), 30 * MS);
+        let pose = motion.pose(at(40.0, 10.0));
+        assert_eq!((pose.at.x, pose.scale, pose.opacity), (40.0, 0.5, 0.0));
+        assert!(motion.end(End::Refused, at(40.0, 10.0), 200 * MS));
+        motion.step(at(40.0, 10.0), 299 * MS);
+        assert!(
+            motion.pose(at(40.0, 10.0)).at.x < 11.0,
+            "home is where it was picked up"
+        );
     }
 
     fn moment(scale: f64, opacity: f64, ms: u64) -> Moment {
