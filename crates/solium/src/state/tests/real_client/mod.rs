@@ -276,6 +276,8 @@ struct Client {
     /// Screen captures this client was offered a buffer for, and ones
     /// it was told failed.
     captures_offered: usize,
+    /// The sizes of the GPU buffers a capture could be made into.
+    captures_offered_on_gpu: Vec<(u32, u32)>,
     captures_failed: usize,
     /// `ext-image-copy-capture-v1`, the protocol a screen share through
     /// the portal asks for first (#387): its two managers, and what its
@@ -1454,6 +1456,9 @@ impl Dispatch<zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, ()> for Client {
     ) {
         match event {
             zwlr_screencopy_frame_v1::Event::Buffer { .. } => state.captures_offered += 1,
+            zwlr_screencopy_frame_v1::Event::LinuxDmabuf { width, height, .. } => {
+                state.captures_offered_on_gpu.push((width, height));
+            }
             zwlr_screencopy_frame_v1::Event::Failed => state.captures_failed += 1,
             _ => {}
         }
@@ -1950,6 +1955,7 @@ fn changed_output_resends_fractional_scale_and_unchanged_output_does_not() {
             enabled: true,
             primary: false,
             scale: crate::monitor::Scaling::Fixed(2.0),
+            no_connector: false,
         },
         crate::monitor::Placement {
             name: "scale-resend-test-b".to_string(),
@@ -1961,6 +1967,7 @@ fn changed_output_resends_fractional_scale_and_unchanged_output_does_not() {
             enabled: true,
             primary: false,
             scale: crate::monitor::Scaling::Fixed(1.0),
+            no_connector: false,
         },
     ]);
     state.scale_outputs();
@@ -15750,6 +15757,8 @@ mod client_sizes;
 mod trees;
 
 mod launch_splash;
+
+mod virtual_monitors;
 
 mod reflow_on_close;
 

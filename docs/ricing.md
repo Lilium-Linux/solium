@@ -865,6 +865,7 @@ does not exist here.
 | `enabled = false` | do not drive it |
 | `primary = true` | where a layer surface that named no output goes, and a hosted shell or `sol.surface` declared with `on = "primary"` |
 | `scale` | device pixels per logical one. Left out, worked out from the panel |
+| `virtual = true` | no connector at all: see [a monitor that is not there](#a-monitor-that-is-not-there) |
 
 `super+shift+r` applies the placement keys (`right_of`, `left_of`, `above`,
 `below`, `align`, `x`, `y`), `scale`, `primary` and `enabled` without ending
@@ -954,6 +955,40 @@ One that goes takes no windows with it: a window left on no screen is moved
 onto one that remains, and the layouts run again.
 [dev/README.md](../dev/README.md#hotplug-and-how-to-test-it-without-a-cable)
 has how to try it without reaching behind the desk.
+
+### A monitor that is not there
+
+A monitor with no connector, for a tablet you stream to, a recording at a size
+no screen here has, or a second desk on a television:
+
+```lua
+monitors = {
+    { name = "TABLET", virtual = true, mode = "2388x1668@120", scale = 2, right_of = "DP-1" },
+}
+```
+
+`name` is any you like, and `mode` is its size and refresh outright, up to
+16384 pixels a side and 1000 Hz; without one it is 1920x1080 at 60 Hz. It is a
+monitor like the others to your layouts, workspaces, bars and windows, and
+every key above but `vrr` means what it does for them. What it shows is seen by
+capturing it: a screenshot, a screen share, a stream. It is drawn only when
+something captures it, at its own refresh and not your other monitors'. Take it
+out, or say `enabled = false`, and its windows come home.
+
+For one that is only there for a while, a script asks the running session:
+
+```sh
+solium msg virtual-monitor.add TABLET 2388x1668@120 scale=2 right_of=DP-1
+solium msg virtual-monitor.remove TABLET
+```
+
+After the mode come any of the placement keys, `scale`, `transform` and
+`primary`, as `key=value`. `alone` turns every other monitor off while it is
+there. The monitor is there when the command returns, and adding it again with
+another mode resizes it with its windows on it. It is kept over `super+shift+r`
+and gone with the session. Adding or removing one puts your other monitors
+where `config.lua` has them, whatever a program had arranged.
+[`examples/sunshine`](../examples/sunshine/README.md) uses this for a stream.
 
 ### Turning screens off
 

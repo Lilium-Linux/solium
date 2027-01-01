@@ -125,6 +125,10 @@ impl Solium {
                     .find(|output| output.name() == name)
                     .cloned()
             })
+            // One with a display behind it before one without: a virtual
+            // monitor that outlives the real ones' going and coming back is
+            // the first there is, and no less in the way for it.
+            .or_else(|| self.displays().next().cloned())
             .or_else(|| self.space.outputs().next().cloned())
     }
 
@@ -274,9 +278,13 @@ impl Solium {
         // `super+shift+r` can change a scale without ending the session.
         self.scale_outputs();
 
-        let monitors: Vec<_> = self
-            .space
-            .outputs()
+        // Those with no display behind them last, so one the configuration
+        // does not place goes to the right of the real ones, whichever came
+        // first (`tests::virtual_monitors::one_comes_up_beside_the_real_ones`).
+        let mut outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        outputs.sort_by_key(|output| self.is_virtual(output));
+        let monitors: Vec<_> = outputs
+            .iter()
             .map(|output| {
                 let size = output
                     .current_mode()
@@ -310,7 +318,6 @@ impl Solium {
                 "could not be placed beside what it names -- put it at the right-hand end"
             );
         }
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         for (output, at) in outputs.iter().zip(layout.at) {
             // Clients are told where it is, as well as the space. Mapping an
             // output into the space moves it there and nowhere else:
@@ -514,6 +521,7 @@ impl Solium {
     /// `startup` and a `changed` means a script cannot handle one and forget
     /// the other.
     pub(crate) fn monitors_ready(&mut self) {
+        self.virtual_monitors_ready();
         self.settle_monitors();
     }
 

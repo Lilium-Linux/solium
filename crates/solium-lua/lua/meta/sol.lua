@@ -113,7 +113,8 @@
 ---Every key but `name` is optional. `config.lua`'s `monitors` section explains
 ---each one at length.
 ---@class sol.MonitorPlacement
----@field name string The connector name. `solium --probe` lists the ones the machine has.
+---@field name string The connector name. `solium --probe` lists the ones the machine has. For a `virtual` one, a name of your own.
+---@field virtual? boolean No connector at all: a monitor made because it is named here, at the size and refresh `mode` says (1920x1080@60 without one; any size up to 16384 a side and 1000 Hz, and none of the words), which only what captures it shows. Gone when it is left out of the list or `enabled = false`, and its windows come to the others.
 ---@field x? integer The top-left corner, in the global space.
 ---@field y? integer The top-left corner, in the global space.
 ---@field right_of? string Beside the monitor with this name.

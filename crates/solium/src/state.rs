@@ -488,6 +488,10 @@ pub(crate) struct Solium {
     /// Drained by whichever backend is running, because reading pixels needs a
     /// renderer and that is the one place there is one.
     pub(crate) pending_captures: Vec<crate::screencopy::Capture>,
+    /// What a client may allocate on the GPU for a capture, when it may.
+    pub(crate) capture_gpu: Option<crate::capture_target::Offered>,
+    /// The monitors with no connector (#246).
+    pub(crate) virtual_monitors: crate::virtual_monitors::VirtualMonitors,
 
     /// Where the monitors are, relative to each other. See `monitor.rs`.
     ///
@@ -1623,6 +1627,8 @@ impl Solium {
             toplevels: crate::toplevels::Toplevels::new(&display_handle),
             output_management: crate::output_management::OutputManagement::new(&display_handle),
             image_copy_state: crate::image_copy::ImageCopyState::new::<Self>(&display_handle),
+            capture_gpu: None,
+            virtual_monitors: crate::virtual_monitors::VirtualMonitors::default(),
             pending_captures: Vec::new(),
             space: Space::default(),
             arrangement: monitor::Arrangement::default(),

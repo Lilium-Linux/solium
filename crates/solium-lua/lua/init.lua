@@ -39,7 +39,9 @@ sol.fullscreen(config.fullscreen)
 -- Where the monitors go. Applied on reload too, so moving a screen in the
 -- configuration is `super+shift+r` rather than logging out.
 sol.keyboard(config.keyboard)
-sol.monitors(config.monitors)
+-- And the virtual monitors a script added with `solium msg`. See
+-- `virtual_monitors.lua`.
+require("virtual_monitors").apply()
 -- When the screens go dark on their own. An absent table keeps the default,
 -- for the reason `sol.resize` gives.
 sol.idle(config.idle)

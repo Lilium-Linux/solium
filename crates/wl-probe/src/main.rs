@@ -23,6 +23,7 @@ use std::time::Duration;
 
 mod crop;
 mod dmabuf;
+mod gpu;
 mod outputs;
 mod pixels;
 mod toplevels;
@@ -396,6 +397,15 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+
+    // A monitor captured on the GPU, as Sunshine captures one. See `gpu.rs`.
+    if let Ok(name) = std::env::var("WL_PROBE_GPU") {
+        if let Err(reason) = gpu::check(&connection, &name) {
+            eprintln!("wl-probe: {reason}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     // Pixel-for-pixel region checks against a static hosted-scene fixture.

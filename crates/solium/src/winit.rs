@@ -337,14 +337,16 @@ pub(crate) fn run() -> Result<()> {
             let node = node
                 .node_with_type(smithay::backend::drm::NodeType::Render)
                 .context("the EGL device has no render node")??;
-            DmabufFeedbackBuilder::new(node.dev_id(), formats)
+            let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats)
                 .build()
-                .context("building nested DMA-BUF feedback")
+                .context("building nested DMA-BUF feedback")?;
+            Ok((feedback, node.dev_id()))
         })();
         match feedback {
-            Ok(feedback) => {
+            Ok((feedback, node)) => {
                 // Recording and portal clients need the actual allocation
                 // device, not a version-3 format list with no device feedback.
+                state.capture_gpu = crate::capture_target::Offered::by(backend.renderer(), node);
                 state.dmabuf_global = Some(
                     state
                         .dmabuf_state
@@ -642,7 +644,8 @@ pub(crate) fn run() -> Result<()> {
                 // within the *window*, and the window is every monitor at
                 // once. Measuring against `outputs[0]` would squeeze the whole
                 // window into the left-hand screen.
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 crate::input::handle(&mut state, region, event);
             }
@@ -700,10 +703,15 @@ pub(crate) fn run() -> Result<()> {
         screens.clear();
         screens.extend(
             state
-                .space
-                .outputs()
+                .displays()
                 .filter_map(|output| state.space.output_geometry(output)),
         );
+
+        // A nested monitor is here whatever the arrangement turns off, so one
+        // with no connector that it left out can go at once.
+        if std::mem::take(&mut state.rescan_outputs) {
+            state.displays_rescanned();
+        }
 
         // Read once for the whole iteration, so everything animating in this
         // frame agrees about when "now" is.
@@ -767,7 +775,8 @@ pub(crate) fn run() -> Result<()> {
 
         while touches.last().is_some_and(|sample| now >= sample.at) {
             if let Some(sample) = touches.pop() {
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 let time = u64::try_from(sample.at.as_micros()).unwrap_or(u64::MAX);
                 match sample.phase {
@@ -786,7 +795,8 @@ pub(crate) fn run() -> Result<()> {
         while drags.last().is_some_and(|drag| now >= drag.at) {
             if let Some(drag) = drags.pop() {
                 tracing::info!(?drag, "scripted drag");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 if drag.over.is_zero() {
                     synth::drag_holding(&mut state, region, &drag, 12);
@@ -798,20 +808,23 @@ pub(crate) fn run() -> Result<()> {
         while moves.last().is_some_and(|step| now >= step.at) {
             if let Some(step) = moves.pop() {
                 tracing::info!(?step, "scripted pointer move");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 journeys.push(synth::Journey::begin(&mut state, region, now, &step, false));
             }
         }
         if !journeys.is_empty() {
-            let region = crate::monitor::union(&state.space)
+            let region = state
+                .displays_region()
                 .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
             journeys.retain(|journey| !journey.step(&mut state, region, now));
         }
         while keys.last().is_some_and(|(at, _)| now >= *at) {
             if let Some((at, combo)) = keys.pop() {
                 tracing::info!(combo, "scripted key");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 let time = u64::try_from(at.as_millis()).unwrap_or(u64::MAX);
                 synth::key(&mut state, region, &combo, time);
@@ -921,7 +934,7 @@ pub(crate) fn run() -> Result<()> {
         let wanted = (state.redraw || state.animating || changing) && !resting;
         // Cleared before drawing, not after: a client that commits while we are
         // rendering has damaged the *next* frame, not this one.
-        state.redraw = false;
+        state.take_redraw();
 
         // `SOLIUM_PACING`, and only over the part of the loop that draws. An
         // iteration that decided not to draw is not a frame that was slow --
@@ -961,11 +974,7 @@ pub(crate) fn run() -> Result<()> {
             crate::pacing::idle();
             crate::pacing::Frame::off()
         };
-        if let Some(output) = state
-            .space
-            .outputs()
-            .min_by_key(|output| frame_interval(output))
-        {
+        if let Some(output) = state.displays().min_by_key(|output| frame_interval(output)) {
             pace.deadline(frame_interval(output), || output.name());
         }
 
@@ -977,8 +986,7 @@ pub(crate) fn run() -> Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             let lit: Vec<Output> = state
-                .space
-                .outputs()
+                .displays()
                 .filter(|each| !state.power.is_off(each))
                 .cloned()
                 .collect();
@@ -998,12 +1006,15 @@ pub(crate) fn run() -> Result<()> {
         } else {
             Vec::new()
         };
+        // Those with no display have passes of their own, below.
+        let displays: Vec<Output> = state.displays().cloned().collect();
         let prepared = if wanted && pictures {
-            render::prepare(
-                &mut state,
-                backend.renderer(),
-                crate::drawing::Drawing::every(),
-            )
+            let drawing = if state.virtual_monitors.is_empty() {
+                crate::drawing::Drawing::every()
+            } else {
+                crate::drawing::Drawing::only(displays.iter().map(Output::name).collect())
+            };
+            render::prepare(&mut state, backend.renderer(), drawing)
         } else {
             render::Prepared::default()
         };
@@ -1013,7 +1024,9 @@ pub(crate) fn run() -> Result<()> {
         // that underneath a bound output redirects the whole frame into it.
         {
             let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
-            crate::screencopy::settle(&mut state, backend.renderer(), &prepared);
+            crate::screencopy::settle(&mut state, backend.renderer(), &prepared, |output| {
+                displays.contains(output)
+            });
         }
 
         // The lock this frame is built under, and the monitors drawn into it:
@@ -1230,8 +1243,7 @@ pub(crate) fn run() -> Result<()> {
         // wait for an answer that never comes.
         if rendered
             && let Some(mut feedback) = state
-                .space
-                .outputs()
+                .displays()
                 .next()
                 .cloned()
                 .map(|output| state.presentation_feedback(&output))
@@ -1337,11 +1349,7 @@ pub(crate) fn run() -> Result<()> {
         // layer or lock surface is told only by its own monitor's refresh
         // (`a_layer_surface_is_not_told_to_draw_by_a_monitor_it_is_not_on`),
         // so with `SOLIUM_OUTPUTS=2` a bar on the second would never be told.
-        for lit in state
-            .space
-            .outputs()
-            .filter(|each| !state.power.is_off(each))
-        {
+        for lit in state.displays().filter(|each| !state.power.is_off(each)) {
             state.send_frames_on(lit, wall, frame_interval(lit));
         }
         state.send_dark_frames(wall);
@@ -1368,6 +1376,11 @@ pub(crate) fn run() -> Result<()> {
             frames = 0;
             window_started = now;
         }
+
+        // The monitors with no connector that are due a pass. It leaves the
+        // window's surface uncurrent, so the window's next frame is drawn in
+        // full: a cost only this backend has.
+        let _ = crate::virtual_monitors::pass(&mut state, backend.renderer(), false);
 
         state.space.refresh();
         // A window that appeared or went away is a different screen, whatever
@@ -1424,6 +1437,9 @@ pub(crate) fn run() -> Result<()> {
         } else {
             Duration::from_millis(16)
         };
+        // Or until a monitor with no connector is due its next pass.
+        let owed = state.virtual_wait(false);
+        let timeout = owed.map_or(timeout, |owed| timeout.min(owed));
         // Whether the next frame will advance QML's clock, asked with this one
         // done. `qml::wake::tests::a_frame_is_coming_only_if_a_monitor_will_draw_it`.
         let next: Vec<Step> = screens
@@ -1435,10 +1451,9 @@ pub(crate) fn run() -> Result<()> {
             || next
                 .iter()
                 .any(|step| matches!(step, Step::Blank | Step::Wake));
-        qt.arm(crate::qml::wake::frame_coming(
-            wanted,
-            next.into_iter().map(Some),
-        ));
+        qt.arm(
+            owed.is_some() || crate::qml::wake::frame_coming(wanted, next.into_iter().map(Some)),
+        );
         if event_loop.dispatch(Some(timeout), &mut state).is_err() {
             break;
         }

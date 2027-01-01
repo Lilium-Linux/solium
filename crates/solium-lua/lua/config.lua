@@ -586,6 +586,24 @@ local defaults = {
     --                                     outside it, such as 0 or 10, is
     --                                     worked out instead with no warning.
     --
+    --   virtual = true                    a monitor with no connector, made
+    --                                     because it is here: `name` is any
+    --                                     you like, and `mode` its size and
+    --                                     refresh outright, 1920x1080@60
+    --                                     without one. It is laid out, holds
+    --                                     windows and workspaces and takes
+    --                                     every other key here as any monitor
+    --                                     does, and is seen by capturing it:
+    --                                     a screen share, a recording, a
+    --                                     stream to a tablet. Nothing is
+    --                                     drawn for it while nothing does.
+    --                                     Left out, or `enabled = false`, it
+    --                                     is gone and its windows come home.
+    --                                     To have one only for a while, from
+    --                                     a script: `solium msg
+    --                                     virtual-monitor.add`, in
+    --                                     `virtual_monitors.lua`.
+    --
     -- `super+shift+r` applies a change to any of these without ending the
     -- session. A new `mode`, `vrr` or `transform` on a monitor already lit
     -- lights it again, as unplugging it and plugging it back in would, so it

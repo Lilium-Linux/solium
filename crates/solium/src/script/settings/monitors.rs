@@ -139,6 +139,7 @@ pub(crate) fn parse(rows: &Doc) -> Result<Vec<crate::monitor::Placement>, String
             transform,
             enabled: read::flag(row, "enabled").unwrap_or(true),
             primary: read::flag(row, "primary").unwrap_or(false),
+            no_connector: read::flag(row, "virtual").unwrap_or(false),
             scale: match row.get("scale") {
                 Doc::Num(value) => match crate::monitor::scaling(value) {
                     Some(scale) => scale,

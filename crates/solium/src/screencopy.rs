@@ -326,6 +326,18 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Solium {
         // Version 3 clients wait for this before allocating; older ones do not
         // get it and allocate on `buffer` alone, which is why it is sent last.
         if frame.version() >= 3 {
+            // Or a buffer on the GPU, which costs no copy (`capture_target.rs`).
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "a buffer size is positive by construction"
+            )]
+            if region == whole && state.capture_gpu.is_some() {
+                frame.linux_dmabuf(
+                    crate::capture_target::FORMAT as u32,
+                    size.w as u32,
+                    size.h as u32,
+                );
+            }
             frame.buffer_done();
         }
     }
@@ -386,6 +398,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Solium {
         // Queued, not copied. Reading pixels needs a renderer, and the
         // renderer belongs to the backend's loop -- which is also the only
         // place where the frame being copied actually exists.
+        state.owe_picture(&pending.output);
         state.pending_captures.push(Capture {
             window: None,
             frame: Answer::Wlr(frame.clone()),
@@ -397,7 +410,6 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Solium {
             buffer: Some(buffer),
             damage,
         });
-        state.redraw = true;
     }
 
     fn destroyed(
@@ -418,10 +430,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Solium {
 /// exists. One capture is one extra render pass over one whole monitor, a region
 /// included (only the region is read back), so a recorder asking every frame
 /// costs about one extra frame — which is what recording is.
+///
+/// Only the captures of a monitor `here` says this pass is over: one with no
+/// connector has passes of its own (`virtual_monitors.rs`), and answering it in
+/// a display's would pace the one by the other.
 pub(crate) fn settle(
     state: &mut Solium,
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     prepared: &crate::render::Prepared,
+    here: impl Fn(&Output) -> bool,
 ) {
     if state.pending_captures.is_empty() {
         return;
@@ -431,7 +448,7 @@ pub(crate) fn settle(
     let captures = std::mem::take(&mut state.pending_captures);
     let mut waiting = Vec::new();
     for capture in captures {
-        if waits(state, &capture) {
+        if !here(&capture.output) || waits(state, &capture) {
             waiting.push(capture);
             continue;
         }
@@ -442,10 +459,10 @@ pub(crate) fn settle(
             continue;
         }
         match fill(state, renderer, prepared, &capture) {
-            Ok(()) => match &capture.frame {
-                Answer::Wlr(frame) => ready(frame, &capture),
-                Answer::Ext { frame, .. } => crate::image_copy::ready(frame, &capture),
-            },
+            Ok(crate::capture_target::Drawn::Copied) => answer(&capture),
+            Ok(crate::capture_target::Drawn::Coming(drawn)) => {
+                state.explicit_sync.answer_when(drawn, capture);
+            }
             Err(err) => {
                 tracing::warn!(?err, "a screen capture failed");
                 refuse(state, &capture);
@@ -455,6 +472,14 @@ pub(crate) fn settle(
     // Behind any queued while these were filled, which are none: nothing
     // above dispatches a client.
     state.pending_captures.extend(waiting);
+}
+
+/// `capture` is in the client's buffer: say so.
+pub(crate) fn answer(capture: &Capture) {
+    match &capture.frame {
+        Answer::Wlr(frame) => ready(frame, capture),
+        Answer::Ext { frame, .. } => crate::image_copy::ready(frame, capture),
+    }
 }
 
 /// Whether `capture` is left queued this pass rather than filled or refused.
@@ -491,9 +516,9 @@ fn ready(frame: &ZwlrScreencopyFrameV1, capture: &Capture) {
         )]
         frame.damage(0, 0, capture.size.w as u32, capture.size.h as u32);
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    // The clock presentation times are on, and the one a recorder that paces
+    // itself by this compares it with.
+    let now = crate::pacing::monotonic_now();
     // The protocol splits the seconds into two halves, so both
     // of these truncate on purpose.
     #[expect(
@@ -513,7 +538,7 @@ fn fill(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     prepared: &crate::render::Prepared,
     capture: &Capture,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<crate::capture_target::Drawn> {
     use anyhow::Context as _;
     use smithay::backend::renderer::Color32F;
     use smithay::utils::{Physical, Size};
@@ -557,17 +582,20 @@ fn fill(
         },
     );
 
-    let pixels = render_pixels(
+    crate::capture_target::deliver(
         renderer,
-        (size, transform),
-        // The picture the monitor scans out, element for element, onto the
-        // colour the backends clear to (#398).
-        Color32F::new(0.05, 0.05, 0.06, 1.0),
-        &elements,
-        scale,
+        buffer,
+        &crate::capture_target::Picture {
+            size,
+            transform,
+            // The picture the monitor scans out, element for element, onto the
+            // colour the backends clear to (#398).
+            background: Color32F::new(0.05, 0.05, 0.06, 1.0),
+            elements: &elements,
+            scale,
+        },
         readback,
-    )?;
-    write_rows(buffer, &pixels, capture.size)
+    )
 }
 
 /// One window drawn alone at its monitor's scale, its corner at the
@@ -585,7 +613,7 @@ fn fill_window(
     capture: &Capture,
     id: u64,
     look: crate::toplevels::WindowCapture,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<crate::capture_target::Drawn> {
     use anyhow::Context as _;
     use smithay::backend::renderer::Color32F;
     use smithay::utils::{Physical, Size, Transform};
@@ -615,16 +643,19 @@ fn fill_window(
         &prepared.slots,
     );
     let size: Size<i32, Physical> = (capture.size.w, capture.size.h).into();
-    let pixels = render_pixels(
+    let drawn = crate::capture_target::deliver(
         renderer,
-        (size, Transform::Normal),
-        // Nothing behind a window: what its corners and shadow leave.
-        Color32F::new(0.0, 0.0, 0.0, 1.0),
-        &elements,
-        scale,
+        buffer,
+        &crate::capture_target::Picture {
+            size,
+            transform: Transform::Normal,
+            // Nothing behind a window: what its corners and shadow leave.
+            background: Color32F::new(0.0, 0.0, 0.0, 1.0),
+            elements: &elements,
+            scale,
+        },
         Rectangle::from_size((size.w, size.h).into()),
     )?;
-    write_rows(buffer, &pixels, capture.size)?;
     let primary = Some(&capture.output);
     window.send_frame(
         &capture.output,
@@ -632,72 +663,12 @@ fn fill_window(
         None,
         move |_, _| primary.cloned(),
     );
-    Ok(())
-}
-
-/// `elements` drawn into a texture of `size`, turned by `transform`, onto
-/// `background`, and `readback` of it read back in [`FORMAT`].
-fn render_pixels(
-    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
-    (size, transform): (
-        smithay::utils::Size<i32, smithay::utils::Physical>,
-        smithay::utils::Transform,
-    ),
-    background: smithay::backend::renderer::Color32F,
-    elements: &[crate::render::Element],
-    scale: f64,
-    readback: Rectangle<i32, BufferCoords>,
-) -> anyhow::Result<Vec<u8>> {
-    use anyhow::Context as _;
-    use smithay::backend::{
-        allocator::Fourcc,
-        renderer::{Bind, ExportMem, Frame as _, Offscreen, Renderer},
-    };
-
-    let buffer_size: smithay::utils::Size<i32, BufferCoords> = (size.w, size.h).into();
-    let upright = transform.transform_size(size);
-    // Its own texture, for the same reason the deform path uses one: this
-    // binds a framebuffer, and doing that underneath the output's own bind
-    // sends the whole frame into the texture instead of onto the screen.
-    let mut texture: smithay::backend::renderer::gles::GlesTexture = renderer
-        .create_buffer(Fourcc::Abgr8888, buffer_size)
-        .context("no buffer to capture into")?;
-
-    let pixels = {
-        let mut framebuffer = renderer
-            .bind(&mut texture)
-            .context("binding the capture buffer")?;
-        {
-            let _frame = crate::qml::frame_in_flight();
-            let mut frame = renderer
-                .render(&mut framebuffer, size, transform.invert())
-                .context("rendering the capture")?;
-            if let Err(err) =
-                crate::pool::paint_over(&mut frame, upright, background, elements, scale)
-            {
-                tracing::warn!(?err, "an element did not render into a capture");
-            }
-            frame
-                .finish()
-                .map_err(|_| anyhow::anyhow!("the capture did not finish"))?
-                .wait()
-                .map_err(|_| anyhow::anyhow!("waiting for the capture failed"))?;
-        }
-        let mapping = renderer
-            .copy_framebuffer(&framebuffer, readback, Fourcc::Xrgb8888)
-            .map_err(|err| anyhow::anyhow!("copying the capture back: {err}"))?;
-        renderer
-            .map_texture(&mapping)
-            .map_err(|err| anyhow::anyhow!("mapping the capture: {err}"))?
-            .to_vec()
-    };
-    crate::warp::release_framebuffer(renderer);
-    Ok(pixels)
+    Ok(drawn)
 }
 
 /// Rows of `pixels`, `size` in [`FORMAT`], copied into the client's shm
 /// `buffer` as they are.
-fn write_rows(
+pub(crate) fn write_rows(
     buffer: &WlBuffer,
     pixels: &[u8],
     size: smithay::utils::Size<i32, BufferCoords>,

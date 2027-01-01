@@ -4,6 +4,7 @@
 -- What such a program proposes reaches Lua as the action `monitors.apply`
 -- from the surface "output-management", every monitor connected as one row of
 -- `data.monitors`, in the form `sol.monitors` takes: `name`, `enabled`, and
+-- `virtual = true` on one with no connector, and
 -- for one that is on `x`, `y`, `mode = { w, h, refresh }`, `scale`,
 -- `transform` and, when it is known, `vrr`. The compositor has already read
 -- it whole: each mode is one its monitor offers, each scale one

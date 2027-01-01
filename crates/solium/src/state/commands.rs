@@ -1090,10 +1090,19 @@ impl Solium {
                     // out. Anything already placed is now measured against a
                     // different work area, which is why the layout is asked to
                     // run again.
-                    self.place_outputs();
+                    //
+                    // A monitor with no connector is made here and now, and
+                    // one left out goes once the backend has lit whatever
+                    // this turned on (`virtual_monitors.rs`): either is a
+                    // monitor come or gone, and settled as one.
                     self.monitors_rearranged = true;
-                    self.trigger_relayout();
-                    self.redraw = true;
+                    if self.sync_virtual_monitors(!self.rescan_outputs) {
+                        self.settle_monitors();
+                    } else {
+                        self.place_outputs();
+                        self.trigger_relayout();
+                        self.redraw = true;
+                    }
                 }
                 Command::Quit => {
                     tracing::info!("a script asked to stop");

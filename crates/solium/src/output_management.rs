@@ -100,6 +100,8 @@ struct Head {
     transform: Transform,
     scale: f64,
     vrr: bool,
+    /// Whether it is a virtual monitor (`virtual_monitors.rs`).
+    no_connector: bool,
 }
 
 /// Whether the global is offered: read by its `can_view`.
@@ -254,6 +256,7 @@ fn heads_now(state: &Solium) -> Vec<Head> {
                 transform: output.current_transform(),
                 scale: output.current_scale().fractional_scale(),
                 vrr: state.arrangement.vrr(&name).unwrap_or(false),
+                no_connector: state.is_virtual(output),
                 name,
             }
         })
@@ -275,6 +278,7 @@ fn heads_now(state: &Solium) -> Vec<Head> {
             transform: Transform::Normal,
             scale: 1.0,
             vrr: false,
+            no_connector: false,
         });
     }
     heads
@@ -456,6 +460,10 @@ fn rows_of(
     for head in heads {
         let mut row = BTreeMap::new();
         row.insert("name".to_owned(), Json::Text(head.name.clone()));
+        // Said again in every row, or the arrangement would take it away.
+        if head.no_connector {
+            row.insert("virtual".to_owned(), Json::Bool(true));
+        }
         let Some(Some(asked)) = proposed.get(&head.name) else {
             row.insert("enabled".to_owned(), Json::Bool(false));
             rows.push(Json::Object(row));
@@ -464,6 +472,22 @@ fn rows_of(
         lit += 1;
         let mode = match (asked.mode, asked.custom) {
             (Some(mode), _) => mode,
+            // Any size there is, where no display has a list of them: what a
+            // program resizes it with.
+            (None, Some((width, height, refresh))) if head.no_connector => {
+                let asked = crate::virtual_monitors::mode_of(crate::monitor::Wanted::Exact {
+                    width,
+                    height,
+                    refresh: (refresh > 0).then_some((refresh + 500) / 1000),
+                })
+                .map_err(|why| format!("{}: {why}", head.name))?;
+                ModeInfo {
+                    width,
+                    height,
+                    refresh: asked.refresh,
+                    preferred: true,
+                }
+            }
             (None, Some((width, height, refresh))) => *head
                 .modes
                 .iter()
@@ -918,6 +942,7 @@ mod tests {
             transform: Transform::Normal,
             scale: 1.0,
             vrr: false,
+            no_connector: false,
         }
     }
 
@@ -926,6 +951,34 @@ mod tests {
             Json::Object(row) => row.get(key),
             _ => None,
         }
+    }
+
+    /// **A virtual monitor takes any size there is, and stays one**: a program
+    /// resizes it with a custom mode, and its row says `virtual`, without
+    /// which the arrangement it asks for would take the monitor away.
+    #[test]
+    fn a_virtual_monitors_row_says_so_and_takes_any_size() {
+        let heads = [Head {
+            no_connector: true,
+            ..head("TABLET")
+        }];
+        let asked = |custom| {
+            BTreeMap::from([(
+                "TABLET".to_owned(),
+                Some(Asked {
+                    custom: Some(custom),
+                    ..Asked::default()
+                }),
+            )])
+        };
+        let rows = rows_of(&heads, &asked((1234, 568, 90_000)), |_| None).expect("any size");
+        assert_eq!(field(&rows[0], "virtual"), Some(&Json::Bool(true)));
+        let mode = field(&rows[0], "mode").expect("a mode");
+        assert_eq!(
+            (field(mode, "w"), field(mode, "refresh")),
+            (Some(&Json::Number(1234.0)), Some(&Json::Number(90.0)))
+        );
+        assert!(rows_of(&heads, &asked((0, 568, 0)), |_| None).is_err());
     }
 
     /// **A proposal is read whole into rows**: what one head did not set is

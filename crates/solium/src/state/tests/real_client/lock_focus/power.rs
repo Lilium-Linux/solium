@@ -1546,3 +1546,35 @@ fn a_display_that_will_not_switch_off_is_failed_and_stays_on() {
          past it"
     );
 }
+
+/// **A whole monitor can be captured into a GPU buffer, and part of one
+/// cannot** (#246): Sunshine's Wayland capture takes nothing else, and a region
+/// is copied through memory as it always was.
+#[test]
+fn a_whole_monitor_is_offered_on_the_gpu_and_a_region_is_not() {
+    let mut session = Session::new();
+    session.app.open(&mut session.display, &mut session.state);
+    let manager = session
+        .app
+        .client
+        .screencopy
+        .clone()
+        .expect("zwlr_screencopy_manager_v1 bound");
+    let output = session.app.client.output.clone().expect("wl_output bound");
+    let _without = manager.capture_output(0, &output, &session.app.qh, ());
+    session.app.pump(&mut session.display, &mut session.state);
+    assert!(session.app.client.captures_offered_on_gpu.is_empty());
+
+    session.state.capture_gpu = Some(crate::capture_target::Offered {
+        device: 0,
+        modifiers: vec![0],
+    });
+    let _whole = manager.capture_output(0, &output, &session.app.qh, ());
+    let _part = manager.capture_output_region(0, &output, 0, 0, 64, 64, &session.app.qh, ());
+    session.app.pump(&mut session.display, &mut session.state);
+    assert_eq!(
+        session.app.client.captures_offered_on_gpu,
+        vec![(1920, 1080)]
+    );
+    assert_eq!(session.app.client.captures_offered, 3, "and all in memory");
+}

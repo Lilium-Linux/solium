@@ -4096,6 +4096,7 @@ mod outputs {
             enabled: true,
             primary: false,
             scale: crate::monitor::Scaling::Fixed(1.0),
+            no_connector: false,
         }
     }
 

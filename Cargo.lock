@@ -3238,6 +3238,7 @@ dependencies = [
 name = "wl-probe"
 version = "0.0.0"
 dependencies = [
+ "gbm",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

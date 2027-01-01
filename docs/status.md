@@ -35,6 +35,9 @@ for current daily-use priorities.
   windows, seeing and switching workspaces, arranging monitors, capturing one
   window for a screen share and blurring what is behind a surface (#50, #60,
   #51, #47, #78).
+- Virtual monitors, by configuration or from a script, for a stream or a
+  recording (#246), and `solium msg`, which calls what the configuration offers
+  from outside the session (#476).
 - Lua that reads, writes and watches files without blocking, keeps settings
   across restarts in `sol.store` (#473), reads a program's output back and
   sets timers (#472).
