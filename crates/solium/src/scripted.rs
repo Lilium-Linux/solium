@@ -323,6 +323,18 @@ impl Declaration {
     }
 }
 
+/// What a popout's surface was opened by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Opened {
+    /// The popout's own number (`qml::popout`).
+    pub(crate) id: u32,
+    /// The surface whose scene it is written in, and the name that speaks
+    /// under.
+    pub(crate) of: SurfaceId,
+    of_name: String,
+    pub(crate) monitor: String,
+}
+
 /// A declaration, plus what has been rasterised for it.
 #[derive(Debug)]
 pub(crate) struct Surface {
@@ -343,6 +355,8 @@ pub(crate) struct Surface {
     /// (`tests::a_scene_that_will_not_load_waits_for_another_scene_file`) or
     /// the configuration is reloaded ([`Self::forget_failures`]).
     failed: HashSet<String>,
+    /// What it is, when it is a `Popout` of another surface's scene.
+    popout: Option<Opened>,
     /// Whether the scene file not being there has been reported.
     missing_logged: bool,
     /// What answers for its scene in a state test, which cannot build one
@@ -361,6 +375,7 @@ impl Surface {
             id,
             instances: HashMap::new(),
             failed: HashSet::new(),
+            popout: None,
             missing_logged: false,
             #[cfg(test)]
             stand: None,
@@ -375,6 +390,58 @@ impl Surface {
 
     pub(crate) fn name(&self) -> &str {
         &self.declared.name
+    }
+
+    /// The name Lua hears its scene's actions under: the surface's whose
+    /// scene it is written in, for a popout.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_speaks_as_the_surface_it_is_written_in`.
+    pub(crate) fn speaks_as(&self) -> &str {
+        self.popout
+            .as_ref()
+            .map_or(&self.declared.name, |popout| &popout.of_name)
+    }
+
+    /// What it is, when it is a popout.
+    pub(crate) const fn popout(&self) -> Option<&Opened> {
+        self.popout.as_ref()
+    }
+
+    /// Each instance's monitor and its scene's open popouts.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_opens_beside_its_anchor_and_goes_when_it_closes`.
+    pub(crate) fn popouts(&mut self) -> Vec<(String, crate::qml::popout::Popout)> {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_ref() {
+            return stand.popouts.clone();
+        }
+        let mut open = Vec::new();
+        for (monitor, instance) in &mut self.instances {
+            let popouts = instance.popouts().into_iter();
+            open.extend(popouts.map(|popout| (monitor.clone(), popout)));
+        }
+        open
+    }
+
+    /// How large what is in a popout is.
+    pub(crate) fn popout_size(&self) -> Option<Size<i32, Logical>> {
+        let popout = self.popout.as_ref()?;
+        let instance = self.instances.get(&popout.monitor);
+        instance.map(ShellSurface::root_size)
+    }
+
+    /// Put a popout at `rect`, in compositor coordinates, on its monitor at
+    /// `geometry`. Returns whether that is somewhere else.
+    pub(crate) fn put(
+        &mut self,
+        rect: Rectangle<i32, Logical>,
+        output: &Output,
+        geometry: Rectangle<i32, Logical>,
+    ) -> bool {
+        if self.declared.on == On::Rect(rect) {
+            return false;
+        }
+        self.declared.on = On::Rect(rect);
+        self.take_their_stance(&[(output.clone(), geometry)], None);
+        true
     }
 
     pub(crate) fn layer(&self) -> Layer {
@@ -797,6 +864,11 @@ impl Surface {
             .filter(|(output, geometry)| self.area_on(output, *geometry, primary).is_some())
             .map(|(output, _)| output.name())
             .collect();
+        // A popout's scene is made when it is opened and goes with what
+        // opened it (`state::popouts`).
+        if self.popout.is_some() {
+            return;
+        }
         self.instances.retain(|monitor, _| wanted.contains(monitor));
         self.failed.retain(|monitor| wanted.contains(monitor));
         // Asked before Qt is: a file that is not there is not a scene that
@@ -956,6 +1028,8 @@ pub(crate) struct Stand {
         crate::qml::exchange::DragKind,
         crate::qml::exchange::Dragged,
     )>,
+    /// Its open popouts, and the monitor of each.
+    pub(crate) popouts: Vec<(String, crate::qml::popout::Popout)>,
     /// What two fingers on a touchpad did over it.
     pub(crate) pinches: Vec<crate::qml::exchange::Pinch>,
 }
@@ -978,6 +1052,7 @@ impl Stand {
             shown: Vec::new(),
             takes_drop: false,
             drags: Vec::new(),
+            popouts: Vec::new(),
             pinches: Vec::new(),
             hosts: true,
             keyboard: None,
@@ -1058,6 +1133,86 @@ impl Surfaces {
                 Declared::Added
             }
         }
+    }
+
+    /// Open a popout of `of`'s scene on `monitor`, over every surface there
+    /// is. Its scene is built here; `None`, said once for the popout, when it
+    /// would not load.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_opens_beside_its_anchor_and_goes_when_it_closes`.
+    pub(crate) fn open_popout(
+        &mut self,
+        id: u32,
+        of: SurfaceId,
+        monitor: &str,
+    ) -> Option<SurfaceId> {
+        let from = self.get(of)?;
+        // A name no configuration can declare, and one of as many as were
+        // ever open at once.
+        let free = (0..).map(|slot| format!("\u{1}popout:{slot}"));
+        let name = free
+            .into_iter()
+            .find(|name| !self.live.iter().any(|each| each.name() == name))?;
+        let declared = Declaration {
+            name: name.clone(),
+            scene: PathBuf::from("popout"),
+            layer: Layer::Overlay,
+            on: On::Rect(Rectangle::default()),
+            properties: Properties::default(),
+            interactive: from.declared.interactive,
+            reserve: Edges::default(),
+            outside_click: from.declared.outside_click.clone(),
+            keyboard: from.declared.keyboard,
+        };
+        let popout = Opened {
+            id,
+            of,
+            of_name: from.speaks_as().to_owned(),
+            monitor: monitor.to_owned(),
+        };
+        #[cfg(test)]
+        let stood = from.stand.is_some();
+        let surface_id = self.intern(&name);
+        let mut surface = Surface::new(declared, surface_id);
+        surface.popout = Some(popout);
+        #[cfg(test)]
+        if stood {
+            surface.stand_in(Stand::solid());
+        }
+        if builds_here() {
+            match ShellSurface::for_popout(id, monitor) {
+                Ok(instance) => {
+                    surface.instances.insert(monitor.to_owned(), instance);
+                }
+                Err(err) => {
+                    tracing::error!(?err, monitor, "what is in a Popout would not load");
+                    surface.failed.insert(monitor.to_owned());
+                }
+            }
+        }
+        // The first is drawn over the rest of its layer.
+        self.live.insert(0, surface);
+        Some(surface_id)
+    }
+
+    /// Take away the popouts `keep` says no to. Returns whether any went.
+    pub(crate) fn close_popouts(&mut self, mut keep: impl FnMut(&Opened) -> bool) -> bool {
+        let before = self.live.len();
+        self.live
+            .retain(|surface| surface.popout.as_ref().is_none_or(&mut keep));
+        before != self.live.len()
+    }
+
+    /// Whether `id` is a popout opened from `from`, or from one that was.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`.
+    pub(crate) fn opened_from(&self, id: SurfaceId, from: SurfaceId) -> bool {
+        let mut at = id;
+        while let Some(popout) = self.get(at).and_then(Surface::popout) {
+            if popout.of == from {
+                return true;
+            }
+            at = popout.of;
+        }
+        false
     }
 
     /// Take one away, by name. Returns whether there was one.

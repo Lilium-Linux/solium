@@ -409,7 +409,7 @@ the same names, a `Tray` with no items and a `Media` with no players
 `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`); the types `Grab` ("Popups that hold the
 pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
-`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), and the keyboard
+`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), `Popout` ([below](#popouts)), and the keyboard
 pill's `KeyboardPill` and `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
 `Solium` object, which any item can read, with exactly sixteen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
@@ -648,6 +648,66 @@ What it goes by, and what it does not do:
 
 [`examples/shell`](../examples/shell/README.md) is a bar and a window switcher
 made so, with materials and live thumbnails.
+
+<a id="popouts"></a>
+### A menu that leaves its scene
+
+A bar is a strip, and its menu is not: what is in a `Popout` is a scene of its
+own, as large as it is, which the compositor puts beside an item and over every
+window and every other surface, whatever the bounds of the scene it is written
+in.
+
+```qml
+Rectangle {
+    id: button
+    property bool menu: false
+    TapHandler { onTapped: button.menu = true }
+
+    Popout {
+        open: button.menu || (item?.opacity ?? 0) > 0
+        edge: "bottom"; align: "end"; gap: 8
+        onDismissed: button.menu = false
+
+        Rectangle { width: 240; height: 320; radius: 16
+            color: "#50101218"; Solium.material: "glass"
+            opacity: button.menu ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+        }
+    }
+}
+```
+
+| | |
+|---|---|
+| `open` | whether it is there. Its scene is made when it opens and goes when it closes, so one that fades away stays open until it has, as above |
+| `anchor` | the item it is beside; the one it is written in when not given. It follows it, in the same frame |
+| `edge` | the side of the anchor it is on: `"bottom"` (the default), `"top"`, `"left"` or `"right"` |
+| `align` | where along that side: `"start"` (the default), `"center"` or `"end"` |
+| `gap` | how far from the anchor, in pixels |
+| `side` | the side it came to be on, to point an arrow or to grow from |
+| `grab` | whether it holds the pointer while it is open; `true` when not given |
+| `dismissed` | a press fell outside it, and the scene closes it or does not |
+| `item` | what is in it, while it is open |
+
+It is on its monitor whole. With no room on the side it asks for it goes to the
+other, when there is more there, and along the monitor's edges it slides until
+it fits
+(`state::popouts::tests::a_popout_flips_and_slides_to_stay_on_its_monitor`).
+
+What is in it is written in the scene round it and reads everything of it, its
+ids and its properties, and is otherwise a scene like any: materials,
+thumbnails, `Solium.send`, which Lua hears from the surface it is written in,
+and the keyboard
+(`qml::popout::tests::what_is_in_a_popout_is_a_scene_of_its_own`,
+`state::tests::real_client::reflow_on_close::hosted::a_popout_speaks_as_the_surface_it_is_written_in`).
+The surface's own `outside_click` says what becomes of a press that dismisses
+it. A popout in a popout is a submenu: it has no grab of its own, since a press
+in it is inside the first one's
+(`state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`).
+
+What is drawn outside its root item's bounds, a shadow, is cut off, and so is a
+morph on its way into it: give the root room for either. A window's frame and
+the lock's scenes open none.
 
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is

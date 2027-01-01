@@ -113,6 +113,7 @@ mod monitors;
 mod open;
 mod placement;
 mod pointer_hold;
+mod popouts;
 mod press;
 pub(crate) mod regions;
 mod resize_bridge;

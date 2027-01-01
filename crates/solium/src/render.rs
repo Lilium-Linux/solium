@@ -1412,6 +1412,7 @@ pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
     // Where the hosted scenes' items are, the tick having moved them: what is
     // drawn for one this frame is where its scene draws it this frame.
     // `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
+    state.settle_popouts();
     state.read_regions();
     now
 }

@@ -31,6 +31,7 @@
 
 #include "morph.h"
 #include "pointer.h"
+#include "popout.h"
 
 class QQmlContext;
 
@@ -313,6 +314,10 @@ struct SoliumHosting
      * (morph.h). */
     int height = 0;
     QPointF origin;
+    /* Its Popouts, open or not (popout.h). */
+    QList<SoliumPopout *> popouts;
+    /* What the scene is in, when it is a popout's. */
+    QPointer<SoliumPopout> inside;
 };
 
 /* What `sol.status` last set, for `Solium.status`: one per process, made on

@@ -850,3 +850,17 @@ fn a_window_rule_that_cannot_be_read_is_named_and_the_rest_still_apply() {
         ]
     );
 }
+
+/// **A rule keeps a window out of every scene's pictures** from the moment it
+/// opens, and only the windows it names.
+#[test]
+fn a_rule_makes_a_window_private() {
+    let mut desk = desk_with(
+        r#"{ match = { app_id = "keepass" }, private = true }"#,
+        "floating",
+    );
+    let secret = open(&mut desk, "keepass", "Passwords");
+    let plain = open(&mut desk, "foot", "Terminal");
+    assert!(desk.state.private.contains(&secret.get()));
+    assert!(!desk.state.private.contains(&plain.get()));
+}

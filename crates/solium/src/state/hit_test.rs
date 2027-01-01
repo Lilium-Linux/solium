@@ -1263,8 +1263,8 @@ impl Solium {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(crate::scripted::SurfaceId, Output)> {
-        if let Some(grab) = &self.hosted_grab {
-            return Some((grab.surface, grab.output.clone()));
+        if let Some((grab, _)) = self.grab_at(location) {
+            return Some((grab.surface, grab.output));
         }
         match self.topmost_above(location, Some(Asking::Press)) {
             Some(Above::Script(output, id, _)) => Some((id, output)),
