@@ -60,7 +60,7 @@ fn step(held: Option<f64>, needed: f64, most: f64) -> f64 {
         STEPS
             .iter()
             .copied()
-            .find(|step| *step >= needed.min(most))
+            .find(|step| *step >= needed.min(most) - 1e-3)
             .unwrap_or(1.0)
             .min(most)
     };
@@ -95,7 +95,7 @@ impl Solium {
             step: taken,
             asked: was.map_or(1.0, |was| was.asked),
             since: was
-                .filter(|was| was.seen && (was.step - taken).abs() < f64::EPSILON)
+                .filter(|was| (was.step - taken).abs() < f64::EPSILON)
                 .map_or(now, |was| was.since),
             seen: true,
         }));
@@ -123,6 +123,10 @@ impl Solium {
                 told.extend(pane.client().cloned());
             }
             let over = !detail.seen && !detail.pending();
+            if !detail.seen {
+                // Flat: it comes near anew when it is next seen so.
+                detail.step = 1.0;
+            }
             detail.seen = false;
             pane.set_detail((!over).then_some(detail));
         }

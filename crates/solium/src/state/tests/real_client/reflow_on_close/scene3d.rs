@@ -587,15 +587,18 @@ fn a_far_window_is_captured_small_and_a_near_one_asked_for_more() {
         "a far one is asked for nothing"
     );
 
-    assert_eq!(capture(&mut desk, 450.0), 2.0);
-    later(&mut desk, 8);
-    assert_eq!(desk.state.fractional_scale_for(&client), 1.0, "flown past");
+    // A pass at a time, as frames are drawn: asked once it has stayed near.
+    let mut passes = 0;
+    while desk.state.fractional_scale_for(&client) < 2.0 {
+        assert_eq!(capture(&mut desk, 450.0), 2.0);
+        assert!(desk.state.detail_pending(), "another pass is wanted");
+        later(&mut desk, 8);
+        passes += 1;
+        assert!(passes < 100, "never asked");
+    }
+    assert!(passes > 20, "not while it is flown past: {passes}");
     capture(&mut desk, 450.0);
-    assert!(desk.state.detail_pending(), "another pass is wanted");
-    later(&mut desk, 250);
-    assert_eq!(desk.state.fractional_scale_for(&client), 2.0);
-    capture(&mut desk, 450.0);
-    assert!(!desk.state.detail_pending());
+    assert!(!desk.state.detail_pending(), "and then the desktop sleeps");
 
     later(&mut desk, 8);
     later(&mut desk, 8);
