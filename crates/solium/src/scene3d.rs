@@ -21,8 +21,8 @@
 //! vertex attributes that are nothing anywhere else
 //! (`solium_effects::glsl::SCENE_ATTRIBUTES`).
 //!
-//! Nothing is made while no monitor has such a run, and what was made goes a
-//! pass after the last one does ([`Scenes::begin`]).
+//! Nothing is made while no monitor has such a run, and what was made goes at
+//! the pass after the last one does ([`Scenes::begin`]).
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -180,17 +180,19 @@ pub(crate) struct Scenes {
 }
 
 impl Scenes {
-    /// A pass begins. What no monitor used in the last is let go of, so a
-    /// desktop with nothing in three dimensions holds no buffer.
-    pub(crate) fn begin(&mut self, renderer: &mut GlesRenderer) {
-        if self.kept.is_empty() {
+    /// A pass begins, with `effects.depth` `on` or not. Once no monitor's
+    /// last frame had a scene in it ([`Self::gather`]), or it is turned off,
+    /// the buffers go, so a desktop with nothing in three dimensions holds
+    /// none.
+    pub(crate) fn begin(&mut self, renderer: &mut GlesRenderer, on: bool) {
+        if self.kept.is_empty() && self.canvas.borrow().size == (0, 0) {
             return;
         }
         let last = self.pass;
         self.pass += 1;
-        // A monitor that had nothing new to draw made no scene, and keeps
-        // what it has for a second.
-        self.kept.retain(|_, kept| kept.pass + 240 > last);
+        // A monitor with nothing new to draw is not asked for its frame, and
+        // keeps the scene in it; one not asked for so long is gone.
+        self.kept.retain(|_, kept| on && kept.pass + 240 > last);
         if self.kept.is_empty() {
             let canvas = self.canvas.clone();
             let freed = renderer.with_context(|gl| {
@@ -207,7 +209,8 @@ impl Scenes {
     /// `elements`, front to back, with each run of what is in three
     /// dimensions made one scene: on `monitor`, with `samples` of a pixel.
     /// A run where nothing can cross anything stays as it is, and costs
-    /// nothing more.
+    /// nothing more. What the monitor's last frame had past this one's is
+    /// let go of: `tests::a_monitor_without_a_scene_keeps_none`.
     pub(crate) fn gather(
         &mut self,
         elements: Vec<Element>,
@@ -215,6 +218,7 @@ impl Scenes {
         samples: u8,
     ) -> Vec<Element> {
         if !elements.iter().any(|each| share_of(each).is_some()) {
+            self.kept.retain(|(of, _), _| of != monitor);
             return elements;
         }
         let mut gathered = Vec::with_capacity(elements.len());
@@ -249,6 +253,8 @@ impl Scenes {
         if !run.is_empty() {
             close(&mut run, &mut gathered);
         }
+        self.kept
+            .retain(|(of, index), _| of != monitor || *index < at);
         gathered
     }
 
@@ -828,7 +834,7 @@ mod tests {
         utils::{Physical, Rectangle},
     };
 
-    use super::{STEP, Seen, Share, changed, depths, meet};
+    use super::{Kept, STEP, Scenes, Seen, Share, changed, depths, meet};
     use crate::warp::Mesh;
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
@@ -864,6 +870,26 @@ mod tests {
         assert!(got[2 * count] < got[0], "and the lifted one over both");
         assert!(got.iter().all(|depth| (-1.0..=1.0).contains(depth)));
         const { assert!(STEP * 100.0 < 5.0, "a hundred of them are nowhere far") };
+    }
+
+    /// **A monitor whose frame has no scene keeps none**, so the buffers go at
+    /// the next pass, and another monitor's are its own.
+    #[test]
+    fn a_monitor_without_a_scene_keeps_none() {
+        let mut scenes = Scenes::default();
+        for monitor in ["DP-1", "DP-2"] {
+            let kept = Kept {
+                id: Id::new(),
+                bag: smithay::backend::renderer::utils::DamageBag::default(),
+                members: Vec::new(),
+                bounds: rect(0, 0, 10, 10),
+                pass: 0,
+            };
+            scenes.kept.insert((monitor.to_owned(), 0), kept);
+        }
+        assert!(scenes.gather(Vec::new(), "DP-1", 4).is_empty());
+        let left: Vec<_> = scenes.kept.keys().map(|(of, _)| of.as_str()).collect();
+        assert_eq!(left, ["DP-2"]);
     }
 
     #[test]

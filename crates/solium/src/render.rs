@@ -1689,7 +1689,9 @@ pub(crate) fn prepare(
     let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
     state.memory_report();
     crate::colour::prepare(state, renderer);
-    state.scene3d.begin(renderer);
+    state
+        .scene3d
+        .begin(renderer, state.effect_settings.depth.is_some());
     // What the pointer is standing on can change without the pointer moving --
     // a window slides under it, a mode opens -- and there is no input event for
     // that. Asked here rather than in `Solium::settle`, which runs *after* the
