@@ -54,7 +54,19 @@ impl Json {
     /// `tests::a_lua_table_becomes_an_object_or_a_list`.
     pub fn from_lua(value: &mlua::Value) -> mlua::Result<Option<Self>> {
         let mut left = MOST_VALUES;
-        Self::from_lua_inside(value, 0, &mut left)
+        Self::from_lua_inside(value, 0, &mut left, None)
+    }
+
+    #[cfg(feature = "lua")]
+    /// [`Self::from_lua`] by the same rules, except that what JSON has no
+    /// word for is an error naming where it is, from `name` down, as
+    /// `wifi.networks.1.ssid`, rather than left out. `sol.publish` reads its
+    /// value this way (#474): a value a scene would silently miss part of is
+    /// a mistake to say at the call.
+    /// `tests::a_value_read_strictly_names_what_json_cannot_hold`.
+    pub fn from_lua_naming(value: &mlua::Value, name: &str) -> mlua::Result<Self> {
+        let mut left = MOST_VALUES;
+        Ok(Self::from_lua_inside(value, 0, &mut left, Some(name))?.unwrap_or(Self::Null))
     }
 
     #[cfg(feature = "lua")]
@@ -68,10 +80,13 @@ impl Json {
     /// `tests::a_table_that_contains_itself_is_an_error_not_a_crash`,
     /// `tests::a_table_64_deep_is_read_and_65_deep_is_an_error`,
     /// `tests::a_table_of_more_than_65536_values_is_an_error_not_a_stall`.
+    /// `named` is where `value` is, when what JSON has no word for is an
+    /// error rather than left out ([`Self::from_lua_naming`]).
     fn from_lua_inside(
         value: &mlua::Value,
         depth: usize,
         left: &mut usize,
+        named: Option<&str>,
     ) -> mlua::Result<Option<Self>> {
         *left = left
             .checked_sub(1)
@@ -93,19 +108,43 @@ impl Json {
                     ));
                 }
                 let mut items = Vec::new();
-                for item in table.clone().sequence_values::<mlua::Value>() {
+                for (index, item) in table.clone().sequence_values::<mlua::Value>().enumerate() {
                     let Ok(item) = item else { continue };
-                    if let Some(item) = Self::from_lua_inside(&item, depth, left)? {
+                    let at = named.map(|named| format!("{named}.{}", index + 1));
+                    if let Some(item) = Self::from_lua_inside(&item, depth, left, at.as_deref())? {
                         items.push(item);
                     }
                 }
-                if items.is_empty() {
-                    Some(Self::Object(Self::fields_from_lua(table, depth, left)?))
+                // An empty table is an object, which is what most are, unless
+                // it says it is a list (`sol.list`).
+                // `tests::an_empty_table_that_says_it_is_a_list_is_one`.
+                let listed = || {
+                    table
+                        .metatable()
+                        .and_then(|meta| meta.raw_get::<Option<bool>>(LISTED).ok().flatten())
+                        .unwrap_or(false)
+                };
+                if items.is_empty() && !listed() {
+                    Some(Self::Object(Self::fields_from_lua(
+                        table, depth, left, named,
+                    )?))
                 } else {
                     Some(Self::List(items))
                 }
             }
-            _ => None,
+            mlua::Value::Nil => None,
+            other => match named {
+                Some(named) => {
+                    let what = match other {
+                        mlua::Value::Number(_) => "a number that is not finite",
+                        other => other.type_name(),
+                    };
+                    return Err(mlua::Error::runtime(format!(
+                        "{named} is {what}, which a scene cannot be given"
+                    )));
+                }
+                None => None,
+            },
         })
     }
 
@@ -203,7 +242,7 @@ impl Json {
     /// `crate::script::tests::data_that_contains_itself_is_an_error_in_the_handler`.
     pub fn object_from_lua(table: &mlua::Table) -> mlua::Result<BTreeMap<String, Self>> {
         let mut left = MOST_VALUES;
-        Self::fields_from_lua(table, 1, &mut left)
+        Self::fields_from_lua(table, 1, &mut left, None)
     }
 
     #[cfg(feature = "lua")]
@@ -213,17 +252,23 @@ impl Json {
         table: &mlua::Table,
         depth: usize,
         left: &mut usize,
+        named: Option<&str>,
     ) -> mlua::Result<BTreeMap<String, Self>> {
         let mut fields = BTreeMap::new();
         for pair in table.pairs::<String, mlua::Value>() {
             let (key, value) = pair?;
-            if let Some(value) = Self::from_lua_inside(&value, depth, left)? {
+            let at = named.map(|named| format!("{named}.{key}"));
+            if let Some(value) = Self::from_lua_inside(&value, depth, left, at.as_deref())? {
                 fields.insert(key, value);
             }
         }
         Ok(fields)
     }
 }
+
+#[cfg(feature = "lua")]
+/// The field of a metatable that says its table is a list, empty or not.
+pub const LISTED: &str = "__solium_list";
 
 #[cfg(feature = "lua")]
 /// The most values one Lua value may hold, a table counted once for each
@@ -521,6 +566,53 @@ mod tests {
     #[cfg(feature = "lua")]
     /// What a table of too many values is refused with.
     const TOO_MANY: &str = "more than 65536 values";
+
+    /// **A value read strictly names what JSON cannot hold**, where it is
+    /// from the value's name down; read as anything else is, it is left out.
+    #[cfg(feature = "lua")]
+    #[test]
+    fn a_value_read_strictly_names_what_json_cannot_hold() {
+        let lua = mlua::Lua::new();
+        let read = |text: &str| {
+            let value: mlua::Value = lua.load(text).eval().expect("Lua");
+            Json::from_lua_naming(&value, "wifi").map_err(|err| err.to_string())
+        };
+        let wrong = read("{ networks = { { ssid = print } } }").expect_err("a function");
+        assert!(
+            wrong.contains("wifi.networks.1.ssid is function"),
+            "{wrong}"
+        );
+        let wrong = read("{ level = 0/0 }").expect_err("no number");
+        assert!(
+            wrong.contains("wifi.level is a number that is not finite"),
+            "{wrong}"
+        );
+        assert_eq!(
+            read("{ on = true, list = { 1, 2 } }").map(|json| json.render()),
+            Ok(r#"{"list":[1,2],"on":true}"#.to_owned())
+        );
+        assert_eq!(read("nil"), Ok(Json::Null));
+    }
+
+    /// **An empty table that says it is a list is one**, and is an object
+    /// otherwise.
+    #[cfg(feature = "lua")]
+    #[test]
+    fn an_empty_table_that_says_it_is_a_list_is_one() {
+        let lua = mlua::Lua::new();
+        let read = |text: &str| {
+            let value: mlua::Value = lua.load(text).eval().expect("Lua");
+            Json::from_lua(&value)
+                .ok()
+                .flatten()
+                .map(|json| json.render())
+        };
+        assert_eq!(read("{}").as_deref(), Some("{}"));
+        assert_eq!(
+            read("setmetatable({}, { __solium_list = true })").as_deref(),
+            Some("[]")
+        );
+    }
 
     /// **A table of more than 65 536 values is an error, not a stall**: a
     /// table is counted once for each place it is in, so tables that share

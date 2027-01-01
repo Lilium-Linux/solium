@@ -1532,7 +1532,7 @@ impl DmabufHandler for Solium {
 delegate_dmabuf!(Solium);
 
 impl SelectionHandler for Solium {
-    type SelectionUserData = ();
+    type SelectionUserData = crate::exchange::Held;
 
     /// A Wayland client has copied something. Tell the X11 side it exists.
     ///
@@ -1546,10 +1546,40 @@ impl SelectionHandler for Solium {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        let mimes = source.map(|source| source.mime_types());
+        if matches!(ty, SelectionTarget::Clipboard) {
+            self.clipboard_changed(mimes.clone(), false);
+        }
+        self.offer_to_x11(ty, mimes);
+    }
+
+    /// Something asks for a selection the compositor offers: an X11 client's,
+    /// recorded here and carried out by the backend (see
+    /// `pending_selection`), or what a scene copied.
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        held: &crate::exchange::Held,
+    ) {
+        match held {
+            crate::exchange::Held::X11 => self.pending_selection.push_back((ty, mime_type, fd)),
+            crate::exchange::Held::Scene(text) => {
+                self.exchange
+                    .write(fd, std::sync::Arc::from(text.as_bytes()));
+            }
+        }
+    }
+}
+
+impl Solium {
+    /// Tell the X11 side who has a selection now, and in which formats.
+    pub(crate) fn offer_to_x11(&mut self, ty: SelectionTarget, mimes: Option<Vec<String>>) {
         let Some(xwm) = self.xwm.as_mut().map(|xwm| &mut xwm.wm) else {
             return;
         };
-        let mimes = source.map(|source| source.mime_types());
         if let Err(err) = xwm.new_selection(ty, mimes) {
             tracing::warn!(?err, ?ty, "could not offer a selection to X11");
             return;
@@ -1571,20 +1601,6 @@ impl SelectionHandler for Solium {
         // before it can wait for the reply. The answer is discarded; the flush
         // is the point.
         let _ = xwm.get_randr_primary_output();
-    }
-
-    /// A Wayland client wants to read a selection an X11 client owns.
-    ///
-    /// Recorded here and carried out by the backend: see `pending_selection`.
-    fn send_selection(
-        &mut self,
-        ty: SelectionTarget,
-        mime_type: String,
-        fd: std::os::fd::OwnedFd,
-        _seat: Seat<Self>,
-        (): &(),
-    ) {
-        self.pending_selection.push_back((ty, mime_type, fd));
     }
 }
 
@@ -1674,6 +1690,7 @@ impl ClientDndGrabHandler for Solium {
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
+        self.application_drags(source.as_ref());
         self.drag_started(source.as_ref(), icon);
     }
 
@@ -1688,11 +1705,40 @@ impl ClientDndGrabHandler for Solium {
     /// arrive here. Clearing anywhere else would leave the icon painted over
     /// the session after the gesture that owned it was over.
     fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
-        self.drag_ended(target.as_ref(), validated);
+        // One let go over a scene that takes drops is dropped there: no
+        // application took it, and it has not been refused.
+        let taken = validated || self.drag_over_scene();
+        self.drag_let_go();
+        self.drag_ended(target.as_ref(), taken);
     }
 }
 
-impl ServerDndGrabHandler for Solium {}
+/// A drag a scene began (`crate::exchange`).
+impl ServerDndGrabHandler for Solium {
+    fn action(
+        &mut self,
+        action: smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
+        _seat: Seat<Self>,
+    ) {
+        self.drag_chose(action);
+    }
+
+    fn dropped(&mut self, _seat: Seat<Self>) {
+        self.drag_let_go();
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>) {
+        self.application_drag_ended(false);
+    }
+
+    fn send(&mut self, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>) {
+        self.serve_drag(&mime_type, fd);
+    }
+
+    fn finished(&mut self, _seat: Seat<Self>) {
+        self.application_drag_ended(true);
+    }
+}
 
 /// `xdg_dialog_v1` -- a client saying a toplevel is a modal dialog.
 ///

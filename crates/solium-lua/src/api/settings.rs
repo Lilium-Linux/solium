@@ -122,6 +122,15 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // What scenes take from the clipboard (#369): `config.clipboard`, handed
+    // over by `init.lua`.
+    sol.set(
+        "clipboard",
+        lua.create_function(|lua, options: Option<mlua::Table>| {
+            configure(lua, "clipboard", convert::wire_section(options)?)
+        })?,
+    )?;
+
     // Which of a client's layer surfaces below the windows take the pointer
     // and touch (#461): `config.layer_shell`, handed over by `init.lua`.
     // `input_below` is `true` (every one), `false` (none), or a list of

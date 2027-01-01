@@ -74,10 +74,11 @@ impl Solium {
         let display = self.display_handle.clone();
         match ty {
             SelectionTarget::Clipboard => {
-                set_data_device_selection(&display, &self.seat, mimes, ());
+                self.clipboard_changed(Some(mimes.clone()), true);
+                set_data_device_selection(&display, &self.seat, mimes, crate::exchange::Held::X11);
             }
             SelectionTarget::Primary => {
-                set_primary_selection(&display, &self.seat, mimes, ());
+                set_primary_selection(&display, &self.seat, mimes, crate::exchange::Held::X11);
             }
         }
     }
@@ -86,7 +87,10 @@ impl Solium {
     pub(crate) fn drop_x11_selection(&mut self, ty: SelectionTarget) {
         let display = self.display_handle.clone();
         match ty {
-            SelectionTarget::Clipboard => clear_data_device_selection(&display, &self.seat),
+            SelectionTarget::Clipboard => {
+                self.clipboard_changed(None, true);
+                clear_data_device_selection(&display, &self.seat);
+            }
             SelectionTarget::Primary => clear_primary_selection(&display, &self.seat),
         }
     }
@@ -106,6 +110,10 @@ impl Solium {
         // flattening them would mean stringifying one to match the other.
         match ty {
             SelectionTarget::Clipboard => {
+                let fd = match self.serve_scenes_clipboard(fd) {
+                    Ok(()) => return,
+                    Err(fd) => fd,
+                };
                 if let Err(err) = request_data_device_client_selection(&self.seat, mime_type, fd) {
                     tracing::warn!(?err, "no Wayland client would serve the clipboard to X11");
                 }

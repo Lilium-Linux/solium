@@ -335,7 +335,7 @@ impl Wake {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -361,7 +361,7 @@ mod tests {
 
     /// The compositor's clock, for every test here: one origin for the whole
     /// process, so the animation clock only ever moves forward.
-    fn now() -> Duration {
+    pub(in crate::qml) fn now() -> Duration {
         static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         ORIGIN.get_or_init(Instant::now).elapsed()
     }

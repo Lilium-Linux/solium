@@ -335,6 +335,139 @@ impl BeneathProgram {
     }
 }
 
+/// An item's picture through its mesh, cut to its rounded rectangle and read
+/// with `samples` along each side, so one drawn small is the mean of all of
+/// it (`thumbnail::samples`).
+const PICTURE_FRAGMENT: &str = r"
+precision highp float;
+uniform sampler2D tex;
+uniform float alpha;
+uniform vec4 mask_radii;
+uniform vec2 mask_size;
+uniform vec2 samples;
+uniform vec4 under;
+varying highp vec3 v_uvq;
+varying highp vec2 v_screen;
+void main() {
+    vec2 uv = v_uvq.xy / v_uvq.z;
+    vec2 middle = mask_size * 0.5;
+    vec2 at = uv * mask_size - middle;
+    float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
+    float r = min(picked, min(middle.x, middle.y));
+    vec2 p = abs(at) - (middle - vec2(r));
+    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float coverage = clamp(0.5 - away, 0.0, 1.0);
+    vec2 apart = 1.0 / (mask_size * samples);
+    vec2 first = uv - 0.5 / mask_size + 0.5 * apart;
+    vec4 sum = vec4(0.0);
+    for (int y = 0; y < 8; y++) {
+        if (float(y) >= samples.y) break;
+        for (int x = 0; x < 8; x++) {
+            if (float(x) >= samples.x) break;
+            sum += texture2D(tex, first + vec2(float(x), float(y)) * apart);
+        }
+    }
+    vec4 picture = sum / (samples.x * samples.y);
+    gl_FragColor = (picture + under * (1.0 - picture.a)) * (alpha * coverage);
+}
+";
+
+/// The compiled program a thumbnail is drawn with: GL names only, so `Copy`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PictureProgram {
+    id: ffi::types::GLuint,
+    projection: ffi::types::GLint,
+    tex: ffi::types::GLint,
+    alpha: ffi::types::GLint,
+    mask_radii: ffi::types::GLint,
+    mask_size: ffi::types::GLint,
+    samples: ffi::types::GLint,
+    under: ffi::types::GLint,
+    position: ffi::types::GLuint,
+    uvq: ffi::types::GLuint,
+    buffer: ffi::types::GLuint,
+}
+
+impl PictureProgram {
+    /// Compile and link, or say which stage failed.
+    ///
+    /// # Safety
+    /// A GL context is current: inside `with_context`.
+    pub(crate) unsafe fn compile(gl: &ffi::Gles2) -> Result<Self, &'static str> {
+        // SAFETY: the caller's contract.
+        unsafe {
+            let id = link(
+                gl,
+                (BENEATH_VERTEX, PICTURE_FRAGMENT),
+                (
+                    "the thumbnails' vertex shader did not compile",
+                    "the thumbnails' fragment shader did not compile",
+                    "the thumbnails' program did not link",
+                ),
+            )?;
+            let (position, uvq, buffer) = attributes(gl, id);
+            let at = |name: &std::ffi::CStr| gl.GetUniformLocation(id, name.as_ptr().cast());
+            Ok(Self {
+                id,
+                projection: at(c"projection"),
+                tex: at(c"tex"),
+                alpha: at(c"alpha"),
+                mask_radii: at(c"mask_radii"),
+                mask_size: at(c"mask_size"),
+                samples: at(c"samples"),
+                under: at(c"under"),
+                position,
+                uvq,
+                buffer,
+            })
+        }
+    }
+
+    /// Draw `texture` over `vertices` (as [`BeneathProgram::draw`]'s), cut to
+    /// the rounded rectangle of `size` and `radii`, at `alpha`, under each of
+    /// `scissors`.
+    ///
+    /// # Safety
+    /// A GL context is current, and every name is this context's.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the warp's draw, its shape and how it is read"
+    )]
+    pub(crate) unsafe fn draw(
+        &self,
+        gl: &ffi::Gles2,
+        projection: &[f32; 9],
+        texture: ffi::types::GLuint,
+        vertices: &[f32],
+        (size, radii): ([f32; 2], [f32; 4]),
+        (alpha, under, samples): (f32, [f32; 4], [f32; 2]),
+        scissors: &[[i32; 4]],
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            gl.UseProgram(self.id);
+            gl.UniformMatrix3fv(self.projection, 1, ffi::FALSE, projection.as_ptr());
+            gl.Uniform4f(self.mask_radii, radii[0], radii[1], radii[2], radii[3]);
+            gl.Uniform2f(self.mask_size, size[0], size[1]);
+            gl.Uniform2f(self.samples, samples[0], samples[1]);
+            gl.Uniform1f(self.alpha, alpha);
+            gl.Uniform4f(self.under, under[0], under[1], under[2], under[3]);
+            bind_texture(gl, 0, texture);
+            gl.Uniform1i(self.tex, 0);
+            gl.Enable(ffi::BLEND);
+            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+            triangles(
+                gl,
+                (self.buffer, self.position, Some(self.uvq)),
+                vertices,
+                scissors,
+            );
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            gl.UseProgram(0);
+        }
+    }
+}
+
 /// Bind `texture` on `unit`, clamped and linear, as every warp program
 /// samples it, leaving `unit` active.
 ///

@@ -220,6 +220,12 @@ pub(crate) enum Command {
         id: u64,
         on: bool,
     },
+    /// Keep a window out of every thumbnail, or let it in: `private`. See
+    /// `Solium::private`.
+    Private {
+        id: u64,
+        on: bool,
+    },
     /// One press and release delivered to a window, as a device would
     /// deliver it: `press`. A key gives the window the keyboard first,
     /// and the focus is told with `source`, what the handler that asked was
@@ -245,6 +251,9 @@ pub(crate) enum Command {
     /// How one window's frame gives way to another style's:
     /// `config.pane_change` (#234); `None` at once.
     PaneChange(Option<crate::effect::rules::Fade>),
+    /// How many bytes of text a scene takes from an application:
+    /// `clipboard.max_text` (#369).
+    ClipboardMax(usize),
     /// Hand every pane's layers these values, merged into what they have.
     /// `decoration::tests::pane_values_merge_by_key_and_count_only_changes`.
     PaneValues(std::collections::BTreeMap<String, crate::json::Json>),
@@ -297,6 +306,18 @@ pub(crate) enum Command {
     /// `answer-call`: what a program's `solium msg` came to, as JSON text, or
     /// why it came to nothing. See `crate::calls`.
     AnswerCall {
+        id: u64,
+        outcome: Result<Option<String>, String>,
+    },
+    /// `publish`: a value every scene reads as `Solium.data.<name>`. See
+    /// `crate::models::data`.
+    Publish {
+        name: String,
+        value: Option<crate::json::Json>,
+    },
+    /// `answer-scene`: what a scene's `Solium.request` came to, as JSON text,
+    /// or why it came to nothing.
+    AnswerScene {
         id: u64,
         outcome: Result<Option<String>, String>,
     },

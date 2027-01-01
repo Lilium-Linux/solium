@@ -349,6 +349,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     tracing::info!(seat = seat_name, "session acquired");
 
     let mut solium = Solium::new(display_handle.clone());
+    solium.compose.read();
     solium.socket_name = start_socket(&mut event_loop, display)?;
     crate::wm::link::set_wayland_socket(std::ffi::OsStr::new(&solium.socket_name));
 
@@ -920,6 +921,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // frame: `text_input::tests::text_input_is_told_when_the_caret_moves_once_a_pass`.
             state.solium.settle_text_input();
             crate::colour::settle(&mut state.solium);
+            // The clipboard and the drags scenes and applications share.
+            crate::exchange::settle(&mut state.solium, &state.handle);
             // And a Wayland client waiting on an X11 client's clipboard, as
             // the nested loop serves it (#362); see `settle_selection`.
             crate::xwayland::settle_selection(&mut state.solium, &state.handle);

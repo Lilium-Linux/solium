@@ -2236,6 +2236,30 @@ Reloading the configuration kills every command a `sol.run{}` started and
 cancels every timer, so nothing the old configuration set going calls into
 the new one.
 
+### Feeding a scene
+
+`sol.publish` hands a value to every scene, your bar, your popups and your
+window frames alike, and only what reads it runs again:
+
+```lua
+sol.every(2000, function()
+    sol.run({ "nmcli", "-t", "-f", "NAME", "connection", "show", "--active" }, {
+        done = function(result)
+            sol.publish("network", { name = result.stdout:match("[^\n]+") })
+        end,
+    })
+end)
+```
+
+```qml
+Text { text: Solium.data.network?.name ?? "offline" }
+```
+
+A value that is the same as before changes nothing and draws nothing, so a
+timer may publish as often as it likes. What a scene asks for itself, a list
+when a popup opens, say, is `Solium.request` there and `sol.answer` here:
+[shell-boundary.md](shell-boundary.md#data) has both, and the rules.
+
 ### Answering a script
 
 `solium msg` calls into the running session from a script, a terminal or
@@ -2279,6 +2303,19 @@ screen as well**: do not give it one that should need your password. A program
 can use the socket itself: one line of JSON, `{"call":"focused","args":[]}` or
 `{"list":true}`, answered by one line, `{"ok":true,"value":...}` or
 `{"ok":false,"error":"why"}`.
+
+### The clipboard and drags in a scene
+
+A scene pastes what an application copied and the other way round, takes files
+and text dropped on a `DropArea`, and starts a drag of its own with
+`Solium.startDrag`; docs/shell-boundary.md, "Fingers, files and the
+clipboard", has the QML. The longest text an application's clipboard or drag
+may give a scene is a setting, in bytes (4 MiB); a longer one is not taken, and
+the log says so:
+
+```lua
+return { clipboard = { max_text = 65536 } }
+```
 
 ### Files, and settings that survive a restart
 
@@ -2621,8 +2658,9 @@ and goes there when its size in device pixels fits the plane, commonly 64 or
 128 pixels a side; there moving the mouse redraws nothing else. A larger one,
 such as this one at `size = 32` on a 2x monitor (104 pixels a side), is
 drawn with everything else where the plane is smaller.
-`Solium.region` and `Solium.material` are accepted, and materials are off
-until [#199](https://github.com/Lilium-Linux/solium/issues/199):
+`Solium.region` and `Solium.material` are accepted, and nothing is drawn
+behind the pointer: a material is a hosted scene's
+([shell-boundary.md](shell-boundary.md#materials)), and here
 `Solium.materialState` reads `"off"`
 (`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
 
@@ -3166,6 +3204,7 @@ return {
 | `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
 | `pane` | framed in that [style](#one-windows-own-frame), `"none"` for no frame |
 | `values` | its style's [parameters](#a-styles-parameters), a table; every matching rule's are merged |
+| `private` | `true`: in no thumbnail a scene shows, of it, its monitor or its workspace |
 | `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
 | `client_size` | `false`: its own least and largest size are not believed |
 
@@ -3186,8 +3225,8 @@ How see-through a window is belongs to an effect rule, with the same `match`
 ```
 
 All of it is `lua/rules.lua` and `lua/opening.lua`, over calls your own
-handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.keep_above`,
-`sol.place`. Something a rule cannot say is an `open` handler of yours.
+handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.private`,
+`sol.keep_above`, `sol.place`. Something a rule cannot say is an `open` handler of yours.
 
 ### Your own mode
 

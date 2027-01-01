@@ -21,10 +21,10 @@ pub(crate) mod warp;
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice, InputBackend,
-        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent, TouchDownEvent, TouchMotionEvent as TouchMotionEventTrait,
-        TouchUpEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice,
+        GestureBeginEvent as _, GesturePinchUpdateEvent as _, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchDownEvent,
+        TouchMotionEvent as TouchMotionEventTrait, TouchUpEvent,
     },
     input::pointer::CursorImageStatus,
     input::{
@@ -40,7 +40,10 @@ use smithay::{
 
 use crate::{
     pane::Pane,
-    qml::hosted::{PointerKind, ScenePointer},
+    qml::{
+        exchange::Pinch,
+        hosted::{PointerKind, ScenePointer},
+    },
     script,
     scripted::KeyPolicy,
     state::{Chrome, GrabRoute, Request, Solium},
@@ -119,6 +122,17 @@ pub(crate) fn handle<B: InputBackend>(
         InputEvent::TouchUp { event } => touch_up(state, event),
         InputEvent::TouchFrame { .. } => touch::frame(state),
         InputEvent::TouchCancel { .. } => touch::cancel(state),
+        InputEvent::GesturePinchBegin { event } => {
+            state.scene_pinch(Pinch::Begin, event.fingers());
+        }
+        InputEvent::GesturePinchUpdate { event } => state.scene_pinch(
+            Pinch::Update {
+                scale: event.scale(),
+                degrees: event.rotation(),
+            },
+            0,
+        ),
+        InputEvent::GesturePinchEnd { .. } => state.scene_pinch(Pinch::End, 0),
         _ => {}
     }
     // What the event made the scenes say, read in the dispatch that
@@ -379,6 +393,18 @@ fn press(
             return FilterResult::Intercept(None);
         }
         if native {
+            // `lock_auth::tests::a_dead_key_types_its_letter_into_the_password_once`.
+            let edit = match state.compose.press(handle.modified_sym()) {
+                crate::compose::Composed::Itself => edit,
+                crate::compose::Composed::Part => None,
+                crate::compose::Composed::Text(text) => {
+                    let mut typed = text.chars();
+                    typed
+                        .next()
+                        .filter(|_| typed.next().is_none())
+                        .map(crate::lock_auth::Edit::Type)
+                }
+            };
             return FilterResult::Intercept(edit.map(Action::Secret));
         }
         return FilterResult::Forward;
@@ -425,13 +451,13 @@ fn press(
             KeyPolicy::ExceptClaimed | KeyPolicy::All => bound(),
             KeyPolicy::NoBindings => None,
         };
-        return FilterResult::Intercept(Some(match binding {
-            Some(combo) => Action::Bound {
+        return FilterResult::Intercept(match binding {
+            Some(combo) => Some(Action::Bound {
                 combo,
                 repeats: key_repeats(&handle),
-            },
-            None => Action::Scene(scene_key(&handle, modifiers, true)),
-        }));
+            }),
+            None => composed_key(state, &handle, modifiers),
+        });
     }
 
     // A window frame holding a grab (#417): its quick settings, dropped down
@@ -451,13 +477,13 @@ fn press(
                 .find(|combo| scripts.has_binding(combo))
                 .cloned()
         });
-        return FilterResult::Intercept(Some(match bound {
-            Some(combo) => Action::Bound {
+        return FilterResult::Intercept(match bound {
+            Some(combo) => Some(Action::Bound {
                 combo,
                 repeats: key_repeats(&handle),
-            },
-            None => Action::Scene(scene_key(&handle, modifiers, true)),
-        }));
+            }),
+            None => composed_key(state, &handle, modifiers),
+        });
     }
 
     // A window holding the compositor's shortcuts (#58), which is asked
@@ -592,6 +618,32 @@ fn scene_key(
         autorepeat: false,
         repeats,
         code: code.raw(),
+    }
+}
+
+/// A press for a scene, composed: nothing for a dead key or any other part of
+/// a sequence, and for its last key the character the sequence is, as a key
+/// of its own that does not repeat.
+/// `tests::a_dead_key_types_its_letter_into_the_scene_once`.
+fn composed_key(
+    state: &mut Solium,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+    modifiers: &ModifiersState,
+) -> Option<Action> {
+    let key = scene_key(handle, modifiers, true);
+    match state.compose.press(handle.modified_sym()) {
+        crate::compose::Composed::Itself => Some(Action::Scene(key)),
+        crate::compose::Composed::Part => {
+            // Its release follows it: no window saw the press.
+            state.keys_to_scene.insert(handle.raw_code().raw());
+            None
+        }
+        crate::compose::Composed::Text(text) => Some(Action::Scene(crate::qml::hosted::SceneKey {
+            qt_key: crate::qml::keys::qt_key(Keysym::NoSymbol, &text),
+            text,
+            repeats: false,
+            ..key
+        })),
     }
 }
 
@@ -815,6 +867,7 @@ fn pointer_motion<B: InputBackend>(
     }
 
     let under = state.surface_under(location);
+    let under = state.drag_over(location, under);
 
     // The two halves of the pointer, both of them held by the same grab: see
     // `release_cursor` for `status` and `Solium::assert_cursor` for `chrome`.
@@ -876,6 +929,7 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
         was,
     );
     let under = state.surface_under(location);
+    let under = state.drag_over(location, under);
     // A locked pointer does not move, and the protocol is explicit that it is
     // not merely held in place: the compositor sends no motion at all. Sending
     // it with the same coordinates over and over is not the same thing, and a
@@ -2889,6 +2943,25 @@ mod tests {
             claims: claims.iter().map(|claim| (*claim).to_owned()).collect(),
             policy,
             returns_to: None,
+        });
+    }
+
+    /// **A dead key types its letter into a scene once**: nothing when it is
+    /// pressed, one character with the letter after it, and its release
+    /// reaches the scene as any key's; a letter alone is still itself.
+    #[test]
+    fn a_dead_key_types_its_letter_into_the_scene_once() {
+        with_keymap("dead-key", "us(intl)", None, 0, "", |state| {
+            state.compose = crate::compose::Compose::of(crate::compose::tests::TABLE);
+            holding(state, &[], KeyPolicy::ExceptClaimed);
+            const APOSTROPHE: u32 = 48;
+            const E: u32 = 26;
+            for code in [E, APOSTROPHE, E, E] {
+                for press in [KeyState::Pressed, KeyState::Released] {
+                    super::keyboard(state, Key { code, state: press });
+                }
+            }
+            assert_eq!(typed(state), ["e", "é", "e"]);
         });
     }
 

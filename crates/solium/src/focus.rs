@@ -523,27 +523,34 @@ impl Solium {
         // still pressed.
         // `state::tests::real_client::lock_focus::the_lock_lets_go_of_a_hosted_scenes_press_and_its_hover`,
         // `qml::hosted::tests::a_press_let_go_of_unseen_is_cancelled_not_clicked`.
-        if let Some(held) = self.scene_press.take() {
-            let location = self
-                .seat
-                .get_pointer()
-                .map(|pointer| pointer.current_location())
-                .unwrap_or_default();
-            let let_go = crate::qml::hosted::ScenePointer {
-                buttons: 0,
-                ..crate::input::scene_event(self, crate::qml::hosted::PointerKind::Release(0))
-            };
-            if let Some(surface) = self.surfaces.get_mut(held.surface) {
-                surface.deliver(&held.output, held.area, location, let_go);
-            }
-            self.redraw = true;
-        }
+        self.let_go_of_scene_press();
         self.scene_hover_seen = None;
         if let Some((id, output)) = self.scene_hovered.take()
             && let Some(surface) = self.surfaces.get_mut(id)
         {
             surface.leave(&output);
         }
+    }
+
+    /// End the press a scene holds from outside: it is told the buttons went
+    /// up unseen.
+    pub(crate) fn let_go_of_scene_press(&mut self) {
+        let Some(held) = self.scene_press.take() else {
+            return;
+        };
+        let location = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        let let_go = crate::qml::hosted::ScenePointer {
+            buttons: 0,
+            ..crate::input::scene_event(self, crate::qml::hosted::PointerKind::Release(0))
+        };
+        if let Some(surface) = self.surfaces.get_mut(held.surface) {
+            surface.deliver(&held.output, held.area, location, let_go);
+        }
+        self.redraw = true;
     }
 
     /// [`Self::release_grabs`] for one window: dismiss the menus `window` has

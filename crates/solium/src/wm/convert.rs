@@ -145,6 +145,7 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             Command::ShowMinimized { id, shown }
         }
         W::KeepAbove(wire::KeepAbove { id, on }) => Command::KeepAbove { id, on },
+        W::Private(wire::WindowFlag { id, on }) => Command::Private { id, on },
         W::FocusByHand(wire::WindowFlag { id, on }) => Command::FocusByHand { id, on },
         W::Stack(order) => Command::Stack(order),
         W::OperationStart(wire::Operation { cursor, free }) => Command::OperationStart {
@@ -453,6 +454,29 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             id,
             outcome: error.map_or(Ok(value), Err),
         },
+        W::Publish(wire::Published { name, value }) => {
+            let plain = |name: &str| {
+                name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                    && name
+                        .chars()
+                        .all(|each| each.is_ascii_alphanumeric() || each == '_')
+            };
+            if !plain(&name) {
+                return Err(format!("{name:?} is no name to publish under"));
+            }
+            let value = match value {
+                None => None,
+                Some(text) => Some(
+                    crate::json::Json::parse(&text)
+                        .ok_or_else(|| format!("what is published as {name} is not JSON"))?,
+                ),
+            };
+            Command::Publish { name, value }
+        }
+        W::AnswerScene(wire::SceneAnswer { id, value, error }) => Command::AnswerScene {
+            id,
+            outcome: error.map_or(Ok(value), Err),
+        },
         W::Reload => Command::Reload,
         W::Quit => Command::Quit,
         other => return Err(format!("{other:?} is not applied yet")),
@@ -579,6 +603,9 @@ fn configure(
         ))],
         "workspaces" => vec![Command::Workspaces(settings::workspaces::parse(options)?)],
         "output_management" => vec![Command::OutputManagement(flag(options)?)],
+        "clipboard" => vec![Command::ClipboardMax(settings::clipboard::max_text(
+            options,
+        ))],
         "files" => vec![Command::StoreInterval(settings::files::store_interval(
             options,
         ))],

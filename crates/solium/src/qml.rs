@@ -24,11 +24,15 @@
 //! behind the C ABI.
 
 pub(crate) mod buffers;
+pub(crate) mod data;
 pub(crate) mod drag;
+pub(crate) mod exchange;
 pub(crate) mod hosted;
 pub(crate) mod keys;
+mod morph;
 pub(crate) mod paint;
 pub(crate) mod pointer;
+pub(crate) mod region;
 pub(crate) mod renderer;
 mod target;
 pub(crate) mod wake;
@@ -349,6 +353,7 @@ fn import_path_for_qt() -> Result<CString> {
 
 #[expect(unsafe_code, reason = "calling into the Qt host")]
 fn start_with(gpu: bool) -> Result<()> {
+    morph::start();
     let path = import_path_for_qt()?;
 
     // Which scene graph this process came up on, decided once. Qt fixes that
@@ -1004,6 +1009,7 @@ pub(crate) fn tick(elapsed: Duration) {
     // SAFETY: the host is started before any scene exists, and this touches
     // only process-global state.
     unsafe { ffi::solium_qml_tick(millis) }
+    morph::step(elapsed);
     note_the_clock();
 }
 

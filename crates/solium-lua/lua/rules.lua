@@ -73,6 +73,7 @@ local KEYS = {
         function(v) return v == "prefer" or v == "force" or v == "allow" end,
         "\"prefer\", \"force\" or \"allow\", as in `frames`",
     },
+    private = { yes_or_no, "true or false" },
     client_size = { function(v) return v == false end, "false, or left out" },
     pane = {
         function(v) return type(v) == "string" and v ~= "" end,
@@ -268,6 +269,9 @@ function rules.tag(window, said)
     end
     if said.focus == false then
         sol.focus_by_hand(id, true)
+    end
+    if said.private ~= nil then
+        sol.private(id, said.private)
     end
 end
 

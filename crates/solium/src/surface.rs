@@ -174,6 +174,8 @@ pub(crate) struct ShellSurface {
     /// as one (`qml::Scene::for_lock`).
     lock: bool,
     newest: Option<SystemTime>,
+    /// How high it is drawn and where its monitor has it begin.
+    stance: (i32, Rectangle<i32, Logical>),
     checked: Duration,
     /// The last hit asked of the scene.
     /// `tests::a_cached_hit_follows_the_scene_once_qt_has_run`.
@@ -307,6 +309,7 @@ impl ShellSurface {
             monitor: monitor.map(str::to_owned),
             lock: false,
             newest,
+            stance: (0, Rectangle::default()),
             checked: Duration::ZERO,
             hit_cache: std::cell::Cell::new(None),
             scene_reserve: SceneReserve::default(),
@@ -349,6 +352,44 @@ impl ShellSurface {
     ) {
         let local = location - area.loc.to_f64();
         self.scene.touch_event(local.x, local.y, event);
+    }
+
+    /// Whether a `DropArea` of the scene is at a point in compositor
+    /// coordinates.
+    pub(crate) fn takes_drop(
+        &self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene.takes_drop(local.x, local.y)
+    }
+
+    /// A drag over the scene, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        (buttons, modifiers): (u32, u32),
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene
+            .drag(local.x, local.y, kind, dragged, buttons, modifiers)
+    }
+
+    /// Two fingers on a touchpad over the scene.
+    pub(crate) fn pinch(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        let local = location - area.loc.to_f64();
+        self.scene.pinch(local.x, local.y, pinch, fingers, time);
     }
 
     /// What the scene claims at a point in compositor coordinates. One item
@@ -420,6 +461,31 @@ impl ShellSurface {
 
     pub(crate) fn scene_reserve(&self) -> SceneReserve {
         self.scene_reserve
+    }
+
+    /// The scene's regions, when anything in it changed since they were last
+    /// read. `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`.
+    pub(crate) fn read_regions(&mut self) -> Option<Vec<crate::qml::region::Region>> {
+        self.scene.read_regions()
+    }
+
+    /// Tell a `Thumbnail` how large what it pictures is, or that it has none.
+    pub(crate) fn set_region_shown(&mut self, item: u32, of: Option<Size<i32, Logical>>) {
+        self.scene.set_region_shown(item, of);
+    }
+
+    /// How high it is drawn over the others of its monitor, and its place on
+    /// the monitor; kept for the scene a reload builds.
+    /// `qml::morph::tests::a_thing_lands_where_its_scene_begins`.
+    pub(crate) fn set_stance(&mut self, height: i32, place: Rectangle<i32, Logical>) {
+        self.stance = (height, place);
+        self.scene.set_stance(height, place);
+    }
+
+    /// Tell an item whether something is drawn behind it.
+    /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
+    pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {
+        self.scene.set_region_drawn(item, drawn);
     }
 
     /// What the scene says of its grabs since it was last asked.
@@ -566,6 +632,7 @@ impl ShellSurface {
         ) {
             Ok(scene) => {
                 self.scene = scene;
+                self.scene.set_stance(self.stance.0, self.stance.1);
                 self.hit_cache.set(None);
                 self.backing = match self.backing {
                     Backing::Memory { .. } => Backing::Memory {

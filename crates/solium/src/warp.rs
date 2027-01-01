@@ -41,7 +41,9 @@ use smithay::{
 use crate::mat4::Mat4;
 
 mod gl;
-pub(crate) use gl::{BeneathProgram, Draw, Program, bind_texture, scissor_box, triangles};
+pub(crate) use gl::{
+    BeneathProgram, Draw, PictureProgram, Program, bind_texture, scissor_box, triangles,
+};
 
 /// One corner: where it lands, and its projective weight.
 #[derive(Clone, Copy, Debug)]
@@ -267,6 +269,51 @@ impl Mesh {
                 at(x1, y1, 1.0, 1.0),
                 at(x0, y1, 0.0, 1.0),
             ],
+        }
+    }
+
+    /// Two triangles over the four corners a rectangle is drawn at, the
+    /// texture's 0 to 1 across it: top-left, top-right, bottom-right and
+    /// bottom-left. Each corner's weight is how far along its diagonal the two
+    /// cross, which is what a rectangle seen at an angle has, and 1 for one
+    /// that is only turned, sheared or scaled; 1 too where the corners are no
+    /// rectangle's. `tests::a_mesh_between_corners_keeps_its_middle`.
+    #[expect(clippy::cast_possible_truncation, reason = "screen-sized floats")]
+    pub(crate) fn between(corners: [Point<f64, Physical>; 4]) -> Self {
+        let [a, b, c, d] = corners;
+        // Where the diagonals a to c and b to d cross, along each.
+        let (ac, bd) = (c - a, d - b);
+        let cross = ac.x * bd.y - ac.y * bd.x;
+        let ab = b - a;
+        let along = (cross.abs() > f64::EPSILON).then(|| {
+            (
+                (ab.x * bd.y - ab.y * bd.x) / cross,
+                (ab.x * ac.y - ab.y * ac.x) / cross,
+            )
+        });
+        let inside = |at: f64| at > 0.0 && at < 1.0;
+        let weights = match along {
+            Some((s, t)) if inside(s) && inside(t) => {
+                [1.0 - s, 1.0 - t, s, t].map(|share| 0.5 / share)
+            }
+            _ => [1.0; 4],
+        };
+        let corner = |at: Point<f64, Physical>, (u, v): (f32, f32), q: f64| Corner {
+            x: at.x as f32,
+            y: at.y as f32,
+            u,
+            v,
+            q: q as f32,
+        };
+        let [qa, qb, qc, qd] = weights;
+        let (a, b, c, d) = (
+            corner(a, (0.0, 0.0), qa),
+            corner(b, (1.0, 0.0), qb),
+            corner(c, (1.0, 1.0), qc),
+            corner(d, (0.0, 1.0), qd),
+        );
+        Self {
+            vertices: vec![a, b, c, a, c, d],
         }
     }
 
@@ -1474,5 +1521,36 @@ mod tests {
             mesh.bounds(),
             Rectangle::new((0, 0).into(), (400, 300).into())
         );
+    }
+
+    /// **A mesh between four corners keeps its middle**: a rectangle only
+    /// turned has every weight 1, and one seen at an angle has its texture's
+    /// middle where its diagonals cross, not half way along them.
+    #[test]
+    fn a_mesh_between_corners_keeps_its_middle() {
+        let turned = super::Mesh::between([
+            (10.0, 0.0).into(),
+            (20.0, 10.0).into(),
+            (10.0, 20.0).into(),
+            (0.0, 10.0).into(),
+        ]);
+        assert!(
+            turned
+                .vertices()
+                .iter()
+                .all(|each| (each.q - 1.0).abs() < 1e-6)
+        );
+        let away = super::Mesh::between([
+            (25.0, 0.0).into(),
+            (75.0, 0.0).into(),
+            (100.0, 100.0).into(),
+            (0.0, 100.0).into(),
+        ]);
+        let [a, _, c, ..] = away.vertices() else {
+            panic!("two triangles");
+        };
+        // Half way through the texture along a to c, in perspective.
+        let y = a.y + (c.y - a.y) * a.q / (a.q + c.q);
+        assert!((y - 100.0 / 3.0).abs() < 1e-3, "{y}");
     }
 }

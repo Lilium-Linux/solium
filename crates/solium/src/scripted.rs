@@ -79,7 +79,7 @@ impl SurfaceId {
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
@@ -441,6 +441,67 @@ impl Surface {
             .map_or(Hit::Nothing, |instance| instance.hit(area, location))
     }
 
+    /// Whether a `DropArea` of this surface's scene on one monitor is at a
+    /// point.
+    /// `state::tests::real_client::exchange::a_file_dragged_out_of_an_application_is_dropped_in_a_scene`.
+    pub(crate) fn takes_drop(
+        &self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        if !area.to_f64().contains(location) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_ref() {
+            return stand.takes_drop;
+        }
+        self.instances
+            .get(&output.name())
+            .is_some_and(|instance| instance.takes_drop(area, location))
+    }
+
+    /// A drag over this surface's scene on one monitor, with the buttons and
+    /// the modifiers held, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        held: (u32, u32),
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.drags.push((kind, dragged.clone()));
+            return stand.takes_drop;
+        }
+        self.instance_mut(output)
+            .is_some_and(|instance| instance.drag(area, location, kind, dragged, held))
+    }
+
+    /// Two fingers on a touchpad over this surface's scene on one monitor.
+    pub(crate) fn pinch(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.pinches.push(pinch);
+            return;
+        }
+        if let Some(instance) = self.instance_mut(output) {
+            instance.pinch(area, location, pinch, fingers, time);
+        }
+    }
+
     /// The shape this surface's scene on one monitor asks the pointer to be
     /// (#373), `None` with no scene there.
     /// `state::tests::real_client::reflow_on_close::hosted::the_pointer_is_the_shape_the_scene_under_it_asks_for`.
@@ -629,6 +690,57 @@ impl Surface {
         self.instances.contains_key(&output.name())
     }
 
+    /// Each instance's monitor and its scene's regions, `None` for a scene
+    /// nothing changed in since they were last read.
+    /// `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
+    pub(crate) fn read_regions(
+        &mut self,
+        each: &mut dyn FnMut(&str, Option<Vec<crate::qml::region::Region>>),
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            for (monitor, regions) in &mut stand.regions {
+                each(monitor, regions.take());
+            }
+            return;
+        }
+        for (monitor, instance) in &mut self.instances {
+            each(monitor, instance.read_regions());
+        }
+    }
+
+    /// Tell a `Thumbnail` of one instance how large what it pictures is, or
+    /// that it has no picture.
+    /// `state::tests::real_client::thumbnails::a_thumbnail_hears_how_large_its_window_is`.
+    pub(crate) fn set_region_shown(
+        &mut self,
+        monitor: &str,
+        item: u32,
+        of: Option<Size<i32, Logical>>,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.shown.push((item, of));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_shown(item, of);
+        }
+    }
+
+    /// Tell an item of one instance whether something is drawn behind it.
+    /// `state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`.
+    pub(crate) fn set_region_drawn(&mut self, monitor: &str, item: u32, drawn: bool) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.told.push((item, drawn));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_drawn(item, drawn);
+        }
+    }
+
     /// Every action its scenes asked for since they were last looked at,
     /// each instance's in order, the instances by their monitors' names
     /// (Ruling 15).
@@ -730,6 +842,34 @@ impl Surface {
                 }
             }
         }
+        self.take_their_stance(outputs, primary);
+    }
+
+    /// Tell each instance how high it is drawn and its place on its monitor,
+    /// which a thing that goes from one scene to another goes by.
+    fn take_their_stance(
+        &mut self,
+        outputs: &[(Output, Rectangle<i32, Logical>)],
+        primary: Option<&Output>,
+    ) {
+        /// More than the surfaces of one layer, of which the first declared
+        /// is drawn over the rest.
+        const LAYER: i32 = 1_000_000;
+        let height = (self.declared.layer as i32 + 1) * LAYER
+            - i32::try_from(self.id.0).unwrap_or(LAYER).min(LAYER - 1);
+        let places: Vec<(String, Rectangle<i32, Logical>)> = outputs
+            .iter()
+            .filter_map(|(output, geometry)| {
+                let area = self.area_on(output, *geometry, primary)?;
+                let place = Rectangle::new(area.loc - geometry.loc, area.size);
+                Some((output.name(), place))
+            })
+            .collect();
+        for (monitor, place) in places {
+            if let Some(instance) = self.instances.get_mut(&monitor) {
+                instance.set_stance(height, place);
+            }
+        }
     }
 
     /// Try its scene again, at the next sync, on every monitor it would not
@@ -804,6 +944,20 @@ pub(crate) struct Stand {
     pub(crate) actions: Vec<(String, Json)>,
     /// The shape the scene asks the pointer to be.
     pub(crate) cursor: Option<smithay::input::pointer::CursorIcon>,
+    /// Each monitor's scene's regions, taken once.
+    pub(crate) regions: Vec<(String, Option<Vec<crate::qml::region::Region>>)>,
+    /// What its items were told of what is drawn behind them, in order.
+    pub(crate) told: Vec<(u32, bool)>,
+    /// What its `Thumbnail`s were told that they picture, in order.
+    pub(crate) shown: Vec<(u32, Option<Size<i32, Logical>>)>,
+    /// Whether it is a `DropArea` all over, and every drag it was told.
+    pub(crate) takes_drop: bool,
+    pub(crate) drags: Vec<(
+        crate::qml::exchange::DragKind,
+        crate::qml::exchange::Dragged,
+    )>,
+    /// What two fingers on a touchpad did over it.
+    pub(crate) pinches: Vec<crate::qml::exchange::Pinch>,
 }
 
 #[cfg(test)]
@@ -819,6 +973,12 @@ impl Stand {
             grab: None,
             inside: |_| false,
             dismissed: 0,
+            regions: Vec::new(),
+            told: Vec::new(),
+            shown: Vec::new(),
+            takes_drop: false,
+            drags: Vec::new(),
+            pinches: Vec::new(),
             hosts: true,
             keyboard: None,
             let_go: 0,
