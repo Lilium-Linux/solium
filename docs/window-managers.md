@@ -41,7 +41,10 @@ Use this guide by task:
 A window manager never draws and never keeps time. It says where something
 goes and how it gets there, and the compositor moves it: a window follows the
 pointer in the compositor, at the display's refresh rate, whatever the window
-manager is doing.
+manager is doing. How it gets there is a motion, or, for a desktop that
+behaves like things with weight, a [body](#bodies) the compositor moves by
+itself; for a motion neither can say, a window manager can work out each frame
+on the [frame clock](#the-frame-clock).
 
 ## Choosing the window manager
 
@@ -183,10 +186,10 @@ command, which lists all of them each time. Until it has sent one, it listens
 to none. An event nobody listens to is not sent at all: the compositor treats
 it as one nobody handled and does its own thing.
 
-Nine events need no listening, because each answers something the window
+Ten events need no listening, because each answers something the window
 manager itself asked for, or is the moment it starts: `startup`, `key`,
 `timers`, `runs`, `files`, `attempts-settled`, `notify-action`,
-`notify-forget` and `operation`.
+`notify-forget`, `operation` and `frame-coming`.
 
 Listen to what you use. A window manager that listens to `dragged` is woken
 for every motion of a dragged window and must answer each one, and one that
@@ -309,6 +312,94 @@ desks on a cube, every window a card on a ring, and a furnished room in Qt
 Quick 3D with the windows hung on its walls, which you walk through as in a
 game and step up to a window in.
 
+### Bodies
+
+A motion goes from one place to another in a time. A **body** has no such
+plan: it is a weight given to a window, or to a group, and the compositor works
+out where it is for every frame it draws, from what pulls and pushes it. It
+falls, slides, swings on springs, pushes other bodies, leans, is thrown and
+comes to rest, at the monitor's rate, and asks the window manager nothing on
+the way.
+
+`world` describes what bodies are in, by a name: the `gravity`, the `walls`
+that keep them in and which of its sides are `open`, and `blocks` that never
+move. Bodies of two worlds do not meet, so each monitor or desk can have its
+own. `body` gives a window or a group a body in one:
+
+| In a `body` | What it does |
+|---|---|
+| `mass`, `fixed` | How hard it is to move, or that only a hand moves it |
+| `friction`, `restitution` | How its edges slide along another's, and how much of a collision's speed it gives back; nothing bounces until it says |
+| `drag`, `spin-drag`, `brake` | How it slows by itself: by a share of its speed a second, or by so much a second as a thing on a table does |
+| `turns`, `upright`, `max-angle` | Whether it turns at all, what stands it up again, and how far it may lean |
+| `springs` | Springs from a place on it to a point, to the pointer, or to a place on another body |
+| `max-speed`, `max-spin` | Limits |
+| `area` | Where its middle is to be: told when it leaves and when it comes back |
+| `ghost` | The others go through it, as while it is on its way somewhere |
+| `grip` | The spring a drag holds it by; without one it is exactly under the pointer |
+
+- **A window lives where its body is.** Its rectangle moves, so the pointer
+  finds it there, and every batch says where that is. It is drawn between
+  pixels and turned on the way, and on a whole pixel once it is at rest.
+  Clicks go by its rectangle, as upright as the window's own, however it is
+  turned.
+- **It begins as it is**: a window part of the way through a glide goes on from
+  there as a body, at the speed it had. It leaves its tree or its tile.
+- **Said again, it is changed on its way.** A `body` for what has one already
+  replaces what it is made of and nothing else: it keeps its place, its speed
+  and its turn. Put a spring in, and it is drawn to somewhere; take it out, and
+  it flies on.
+- **A drag holds it.** The compositor's own move, by a titlebar, a modifier or
+  a finger, takes the body in the hand. It pushes the others, swings about the
+  hand if it `turns`, and when it is let go it goes on at the speed of the hand.
+- **`place` and `arrange` end it.** The motion the window is placed with starts
+  where it is drawn, at the speed it has, and stands it up. `body-gone` ends it
+  with no new place: it slows to a stop where its speed takes it.
+- **A window that covers its monitor or is minimized** is out of its world
+  until it is back.
+- **A group's body** carries the group's members about in the group's own
+  plane, before its pose, so a desk posed in space can have its windows
+  swinging on it. It needs a `rect`, since a group has no place of its own.
+
+`push` adds speed. The `bodies` event tells a window manager that listens what
+happened, all of a frame together: a body met another, a wall or a block, at
+what speed and where; it came to rest, and where that is; it left its `area`
+or came back. The `body` question answers where one is this moment.
+
+The same bodies, given the same commands at the same times, go the same way on
+a 60 Hz monitor and on a 260 Hz one: they move in steps of their own, 2 ms
+long, and are drawn between two of them. Once all in a world have been still
+for `rest-ms`, it costs nothing until something moves one; with no bodies there
+is nothing to cost.
+
+[`examples/weight`](../examples/weight/README.md) is a window manager in C#
+made of them: windows that are thrown, lean, and tidy themselves onto a grid
+with a key.
+
+### The frame clock
+
+For a motion no easing, spring or body can say, a window manager can work out
+every frame itself. `frame-clock` asks for a monitor's frames, and from then on
+`frame-coming` is sent as each frame is drawn, about the one after it: when it
+will be on screen (`at`, on the clock of a batch's own `at`), which one it is,
+and how long the monitor shows a frame.
+
+Work out where things are at `at`, and say so with motions of no length:
+
+- what is there when the frame is begun is in that frame. That is nearly a
+  whole refresh after the event was sent: 3.8 ms at 260 Hz, 16 ms at 60 Hz;
+- what comes later is in the next one. No frame waits for it;
+- one answer, or one `submit`, is never split between two frames;
+- a window manager that has not answered yet is not sent more of them: it is
+  sent the latest once it has, and `number` says how many it missed.
+
+A frame is drawn for as long as the clock is on, whether or not anything
+moved. Turn it off when the motion is over, and the desktop sleeps again.
+It ends with the window manager that asked.
+
+Everything a motion or a body can do is better left to them: those go on at the
+monitor's rate when the window manager does not.
+
 ### 8. Questions
 
 In the middle of a batch, a window manager can ask the compositor something it
@@ -317,7 +408,8 @@ with the same serial:
 
 - `window-at`: the topmost window drawn at a point;
 - `store`: a saved document, read from its file;
-- `styles`: the window frame styles this machine has.
+- `styles`: the window frame styles this machine has;
+- `body`: where a [body](#bodies) is this moment, and how it moves.
 
 The compositor may already have sent the next batch when it reads the
 question, so other messages can arrive before the reply. Keep them, and handle
@@ -556,6 +648,19 @@ The same happens at the start of a session: a window manager that will not
 start gives way to the shipped one, started safe, so there is always a key
 that opens a terminal.
 
+### Bodies in flight
+
+A window manager that crashes, hangs or is replaced has nothing of its desktop
+in its own hands, and neither have its bodies: the compositor moves them, and
+goes on moving them. They land, and come to rest where they would have.
+
+What is started in its place may give the same windows and groups bodies again.
+Each then goes on from where it is at the speed it has, so a desktop in the air
+stays in the air through a reload or a restart. What nobody has taken on by the
+time it is at rest, or after five seconds, is an ordinary window where it
+stands, and one that was falling past the edge of everything stops with its
+middle on a monitor. A frame clock ends at once.
+
 ### Keeping state
 
 `keep(name, document)` asks the compositor to hold a document under a name.
@@ -582,6 +687,75 @@ table names its children by their index in the list. A table has a list part
 
 A section the compositor cannot read is left as it was, and the log says why,
 with the key named. A mistake in `effects` is also a problem on the overlay.
+
+## Everything Lua can do
+
+The shipped window manager is a program like any other, and has no way of its
+own into the compositor: every `sol` function ends in what is on this page, or
+is worked out in the window manager without asking. This is which. The words in
+the second column are the WIT's.
+
+| In Lua | In the protocol |
+|---|---|
+| `sol.windows`, `sol.monitors()`, `sol.monitor`, `sol.cursor` | The changes `window`, `window-gone`, `stacking`, `monitors`, `work-area` and `cursor`, kept by the window manager |
+| `sol.keyboard()`, `sol.text_input`, `sol.problems` | The changes `keyboard`, `text-field` and `problems` |
+| `sol.apps`, `sol.notifications()`, `sol.audio()`, `sol.tray()`, `sol.media()` | The change `service`, one document for each |
+| `sol.window_at`, `sol.decorations` | The questions `window-at` and `styles` |
+| `sol.on` | `listen`, and the events |
+| `sol.bind`, `sol.unbind` | `declare`, the whole list each time |
+| `sol.place`, `sol.carry` | `place`, whose `moved` is what `sol.carry` says |
+| `sol.unplace` | `unplace` |
+| `sol.arrange`, `sol.grow` | `arrange`, `grow` |
+| `sol.present`, `sol.present_from`, `sol.present_clear` | `present`, `present-from`, `clear`: an effect, its params and its anchor are the `deform` |
+| `sol.group`, `sol.present_group`, `sol.present_group_clear` | `group`, `present-group`, `clear-group` |
+| `sol.animate` | The `motion` of each command; for a `fullscreen` or a `maximize`, the answer's own |
+| `sol.body`, `sol.body_gone`, `sol.push`, `sol.body_state` | `body`, `body-gone`, `push`, and the question `body` |
+| `sol.world`, `sol.world_gone` | `world`, `world-gone` |
+| `sol.frame_clock` | `frame-clock` |
+| `sol.focus`, `sol.warp`, `sol.focus_by_hand` | `focus`, `warp`, `focus-by-hand` |
+| `sol.keep_above` | `keep-above` |
+| `sol.close`, `sol.toggle_fullscreen`, `sol.toggle_maximize` | `close`, `toggle-fullscreen`, `toggle-maximize` |
+| `sol.minimize`, `sol.unminimize`, `sol.show_minimized` | `minimize`, `unminimize`, `show-minimized` |
+| `sol.drag_hold`, `sol.drag_grip`, `sol.resize_hold` | `drag-hold`, `drag-grip`, `resize-hold` |
+| `sol.touch`, `sol.click`, `sol.press`, `sol.grab_input` | `touch`, `click`, `press`, `grab` |
+| `sol.release_pointer`, `sol.take_shortcuts_back` | `release-pointer`, `take-shortcuts-back` |
+| `sol.pane`, `sol.pane_values`, `sol.frame` | `decoration` for every window and `window-decoration` for one; `pane-values`; `frame-values` for one window |
+| `sol.surface` | `surface`, with its `properties`; `surface-gone` |
+| `sol.status` | `status` |
+| `sol.act` | `act`, and the event `attempts-settled` |
+| `sol.notify` | `notify`, and the events `notify-action` and `notify-forget` |
+| `sol.spawn`, `sol.run` | `spawn`, `run-detached`, `run`, and the event `runs` |
+| `sol.after`, `sol.every` | `timer`, `timer-cancel`, and the event `timers` |
+| `sol.read`, `sol.write`, `sol.watch` | `file-read`, `file-write`, `watch`, `watch-cancel`, and the event `files` |
+| `sol.keep`, `sol.store` | `keep`, handed back in `hello`; `store`, with the question `store` and the event `save-stores` |
+| `sol.ipc` | The event `called`, and `answer-call` |
+| `sol.monitor_power` | `power` |
+| `sol.lock_now`, `sol.lock_peek` | `lock-now`, `lock-peek` |
+| `sol.reload`, `sol.quit` | `reload`, `quit` |
+| `sol.effects` | `configure` with `effects`: the settings, `on`, which is what plays on a window as it opens, closes, moves and changes size, and the rules with their params |
+| `sol.monitors{}`, `sol.workspaces`, `sol.workspaces_offered`, `sol.output_management` | `configure` with `monitors` (a virtual monitor is a row with `virtual` in it), `workspaces`, `workspaces_offered`, `output_management` |
+| `sol.input`, `sol.idle`, `sol.lock`, `sol.layer_shell`, `sol.frames`, `sol.toplevels`, `sol.x11`, `sol.focus_mode`, `sol.pane_build`, `sol.pane_change`, `sol.loading`, `sol.client_sizes`, `sol.resize`, `sol.fullscreen`, `sol.cursor_theme`, `sol.startup`, `sol.auto_reload`, `sol.files`, `sol.wm`, `sol.qml`, `sol.session` | `configure` with the section of that name |
+| `sol.keyboard{}`, `sol.notifications{}`, `sol.audio{}`, `sol.tray{}`, `sol.media{}` | `configure` with the section of that name |
+| `sol.drag_and_drop` | `configure` with `drag`, and the event `drag-and-drop` |
+| `sol.debug_mode` | `debug`, in `hello` |
+
+And what the protocol has no word for, with the reason:
+
+| In Lua | Why it is the window manager's own |
+|---|---|
+| `sol.matcher` | Window rules are the window manager's: it has every window's row, and says what becomes of one with the commands above. An effect's rules are matched by the compositor, and are in `effects` |
+| `sol.focus_direction`, `sol.move_direction` | Which window lies that way is a layout's to say. They tell the configuration's own listeners |
+| `sol.solve` | The arithmetic of a tree of boxes, for a layout that wants the answer before it lands. The compositor solves every tree it is given; `solium_wm_protocol::space` is the same in Rust |
+| `sol.focus_source` | The cause of the event being handled, which is in the event |
+| `sol.bound`, `sol.unknown` | What this configuration has bound, and a setting of it nothing reads |
+| `sol.run_defaults` | What its `sol.run` fills in. A `run` command says its own |
+| `sol.which` | Looks along `PATH`, which a program can do for itself |
+| `sol.log` | A window manager's standard error is in the compositor's log |
+
+Three things go the other way, a window manager's in another language and not
+in Lua: an order for the whole stack (`stack`), borders (`border`), and the
+pointer taken for an operation of its own (`operation-start`). The shipped
+configuration raises, frames and drags by the compositor's own.
 
 ## The wire format
 
