@@ -513,10 +513,20 @@ float away(vec2 at, vec2 middle, vec4 of) {
     vec2 p = abs(at) - (middle - vec2(r));
     return min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
 }
-// The mean over a fragment of a picture drawn `by` times its size.
+// The mean over a fragment of a picture drawn `by` times its size. Each
+// reading is the mean of two by two pixels already, so down to two fifths
+// four of them leave none of the picture out.
 vec4 capture(vec2 q, float by) {
     if (by > 0.75) return texture2D(tex, q * map.xy + map.zw);
     vec4 sum = vec4(0.0);
+    if (by > 0.4) {
+        vec2 off = vec2(0.25 / by, -0.25 / by);
+        sum += texture2D(tex, (q + off.xx) * map.xy + map.zw);
+        sum += texture2D(tex, (q + off.xy) * map.xy + map.zw);
+        sum += texture2D(tex, (q + off.yx) * map.xy + map.zw);
+        sum += texture2D(tex, (q + off.yy) * map.xy + map.zw);
+        return sum * 0.25;
+    }
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
             vec2 off = (vec2(float(x), float(y)) - 1.5) / (4.0 * by);
@@ -534,8 +544,17 @@ vec4 one(sampler2D from, vec2 w, vec4 on, vec2 whole) {
 }
 vec4 lifted(sampler2D from, vec2 p, vec4 lie, vec4 on, vec2 begins, vec2 whole) {
     vec2 w = (p - lie.xy) / lie.zw + begins;
-    if (min(lie.z, lie.w) > 0.75) return one(from, w, on, whole);
+    float by = min(lie.z, lie.w);
+    if (by > 0.75) return one(from, w, on, whole);
     vec4 sum = vec4(0.0);
+    if (by > 0.4) {
+        vec4 off = vec4(0.25, 0.25, -0.25, -0.25) / lie.zwzw;
+        sum += one(from, w + off.xy, on, whole);
+        sum += one(from, w + off.xw, on, whole);
+        sum += one(from, w + off.zy, on, whole);
+        sum += one(from, w + off.zw, on, whole);
+        return sum * 0.25;
+    }
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
             vec2 off = (vec2(float(x), float(y)) - 1.5) / (4.0 * lie.zw);
@@ -555,6 +574,12 @@ void main() {
         return;
     }
     if (kind < 1.5) {
+        // Most of it is inside, where nothing of the edge is read.
+        float along_edge = clamp(d + edge + 1.0, 0.0, 1.0);
+        if (along_edge <= 0.0) {
+            gl_FragColor = capture((p - lies.xy) / lies.z, lies.z) * alpha;
+            return;
+        }
         float r = min(corner(at, radii), min(middle.x, middle.y));
         vec2 half_pane = pane * 0.5;
         float to = min(corner(at, pane_radii), min(half_pane.x, half_pane.y));
@@ -573,9 +598,13 @@ void main() {
                      half_pane.y + abs(at.y) - middle.y);
         }
         q = half_pane + sign(at) * q;
-        vec4 rim = texture2D(tex, q * map.xy + map.zw);
+        // Softened where the capture ends, which for a window with nothing
+        // past its edge is that edge.
+        vec2 from = q * map.xy + map.zw;
+        vec2 inside = clamp(min(from, 1.0 - from) / map.xy + 0.5, 0.0, 1.0);
+        vec4 rim = texture2D(tex, from) * (inside.x * inside.y);
         vec4 within = capture((p - lies.xy) / lies.z, lies.z);
-        gl_FragColor = mix(within, rim, clamp(d + edge + 1.0, 0.0, 1.0)) * alpha;
+        gl_FragColor = mix(within, rim, along_edge) * alpha;
         return;
     }
     if (kind < 2.5) {

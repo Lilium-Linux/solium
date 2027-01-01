@@ -352,6 +352,23 @@ same `id`, in this answer or any later one: a `value`, as JSON text, or an
 `error`. A window manager that does not listen is not asked, and the scene is
 told that nothing answers.
 
+### Scenes that are windows, and windows that are items
+
+The command `scene-window` opens a scene as an ordinary window: a `name`, the
+QML `scene`, a `title`, an `app-id`, a `width` and a `height`, `properties` as
+an object and, if it is one, the `morph` it is an end of. It is told of, asked
+about and placed as an application's window is, by its `app-id`. The same name
+again gives the open one the properties that changed and the keyboard, and
+`scene-window-gone` closes it. What its scene sends is told as a surface's is,
+under the window's name.
+
+`window-morph` says that the window `id` is an end of the thing an item of a
+scene names as its `Solium.morph.name`, or with no `name` of none. Sent in the
+answer to the window's `open` it opens out of that item. From then on it closes
+and minimizes into it, and the compositor carries it
+([shell-boundary.md](shell-boundary.md#window-morph)): nothing more is asked of
+a window manager. The section `morph` of `configure` is how it goes.
+
 ### 9. Moving and resizing with the pointer
 
 By default the compositor moves and resizes windows itself, and tells of it

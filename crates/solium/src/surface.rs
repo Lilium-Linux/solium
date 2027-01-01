@@ -180,6 +180,8 @@ pub(crate) struct ShellSurface {
     /// How many device pixels it is drawn higher than it is, for what is
     /// lifted out of it (`qml::flight`).
     strip: i32,
+    /// [`Self::sheet`].
+    sheet: crate::clip::Sheet,
     /// The last hit asked of the scene.
     /// `tests::a_cached_hit_follows_the_scene_once_qt_has_run`.
     hit_cache: std::cell::Cell<Option<CachedHit>>,
@@ -315,6 +317,7 @@ impl ShellSurface {
             stance: (0, Rectangle::default()),
             checked: Duration::ZERO,
             strip: 0,
+            sheet: ((1, 1).into(), false),
             hit_cache: std::cell::Cell::new(None),
             scene_reserve: SceneReserve::default(),
         }
@@ -729,8 +732,8 @@ impl ShellSurface {
             let strip = this.strip;
             let Self { scene, backing, .. } = this;
             match backing {
-                Backing::Gpu(gpu) => gpu
-                    .element_above(
+                Backing::Gpu(gpu) => {
+                    let (element, texture) = gpu.element_above(
                         scene,
                         renderer,
                         (size, strip),
@@ -741,8 +744,10 @@ impl ShellSurface {
                             alpha,
                             kind: Kind::Unspecified,
                         },
-                    )
-                    .map(Element::Screen),
+                    )?;
+                    this.sheet = texture;
+                    Some(Element::Screen(element))
+                }
                 Backing::Memory { .. } => this
                     .in_memory(renderer, drawn_size, alpha, (scale, position), (size, own))
                     .map(Element::Chrome),
@@ -757,6 +762,11 @@ impl ShellSurface {
     /// `render::tests::a_standing_in_scene_is_laid_out_at_its_windows_own_size`.
     pub(crate) fn lay_out(&mut self, size: (i32, i32), scale: f64) {
         self.scene.resize(size.0, size.1, scale);
+    }
+
+    /// What the last element was drawn from.
+    pub(crate) const fn sheet(&self) -> crate::clip::Sheet {
+        self.sheet
     }
 
     /// Whether the thing `name` is at an item of this scene (or, with no name,
@@ -898,6 +908,7 @@ impl ShellSurface {
             }
         }
 
+        self.sheet = (size.into(), false);
         // `src` is the whole buffer in its own pixels and `drawn` is the
         // logical destination, which the target's scale then takes to its
         // pixels: exactly these on a monitor, fewer in an xray cut below

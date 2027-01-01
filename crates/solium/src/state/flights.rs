@@ -13,7 +13,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 use super::Solium;
 use super::hit_test::Above;
 use crate::body::{Body, Piece, Sheet};
-use crate::flight::{Settings, Way, between, lean, mix, span};
+use crate::flight::{Settings, Way, between, corner, lean, span};
 use crate::pane::{Pane, PaneId};
 use crate::qml::flight::{Lifted, window_end};
 use crate::scripted::SurfaceId;
@@ -21,6 +21,14 @@ use crate::scripted::SurfaceId;
 /// How long an item that is not found is waited for: a configuration loading
 /// again builds its scenes anew, with the item where it was.
 const MISSING: Duration = Duration::from_millis(250);
+
+/// How many of an opening's first passes may have been waited for: those its
+/// scenes, its capture and their buffers are made in, each of which can take
+/// many frames.
+const MAKING: u8 = 4;
+
+/// The longest frame a monitor that does not say its rate is taken to have.
+const FRAME: Duration = Duration::from_micros(16_667);
 
 /// Everything there is of windows and the items they are.
 #[derive(Debug, Default)]
@@ -43,6 +51,13 @@ struct Flight {
     name: String,
     monitor: String,
     way: Way,
+    /// The passes left in which no more than a `frame` of its monitor is
+    /// counted however long one took, and when the last one was.
+    making: u8,
+    last: Duration,
+    frame: Duration,
+    /// How far its height is ahead (`Settings::lead`), as it set off.
+    lead: f64,
     /// The scene the item is in and its area, when it was last found.
     scene: Option<(SurfaceId, Rectangle<i32, Logical>, f64)>,
     /// Where the item is, and its corners, top-left first and clockwise.
@@ -99,27 +114,64 @@ impl Flight {
     }
 
     fn body(&self, now: Duration) -> Rectangle<f64, Logical> {
-        between(self.item.0, self.window(now), self.way.way())
+        between(self.item.0, self.window(now), self.way.way(), self.lead)
+    }
+
+    /// Go on to `now`. An opening's first passes make its pictures, and the
+    /// time they take is not part of its way: it would be half way there in
+    /// the first frame anybody sees.
+    /// `tests::real_client::reflow_on_close::flights::a_slow_first_pass_takes_nothing_off_the_way`.
+    fn step(&mut self, now: Duration) {
+        if self.making > 0 {
+            self.making -= 1;
+            let late = now.saturating_sub(self.last).saturating_sub(self.frame);
+            self.way.delay(late);
+        }
+        self.last = now;
+        self.way.step(now);
+    }
+
+    /// Turned to go out, or back, from where it is. Every pass counts whole
+    /// from here on: a close is timed by how long the way back takes.
+    /// `tests::real_client::reflow_on_close::flights::one_turned_as_it_sets_off_is_back_when_it_said`.
+    fn turn(&mut self, out: bool, takes: Duration, now: Duration) {
+        self.step(now);
+        self.making = 0;
+        self.way = self.way.turned(out, takes, now);
     }
 
     /// Its corners at the window's `own`: top-left, top-right, bottom-left
     /// and bottom-right, in and out.
-    fn radii(&self, own: [f64; 4], now: Duration) -> [f64; 4] {
+    fn radii(&self, own: [f64; 4], seen: f64, now: Duration) -> [f64; 4] {
         let way = self.way.way();
         let [tl, tr, br, bl] = self.item.1;
         let size = self.body(now).size;
+        let whole = self.window(now).size;
+        let [.., by] = crate::flight::window_lies((whole.w, whole.h), (size.w, size.h));
         let least = size.w.min(size.h) / 2.0;
+        let at = |item, own| corner((item, own), by, way, seen).min(least);
         [
-            mix(tl, own[0], way).min(least),
-            mix(tr, own[1], way).min(least),
-            mix(bl, own[2], way).min(least),
-            mix(br, own[3], way).min(least),
+            at(tl, own[0]),
+            at(tr, own[1]),
+            at(bl, own[2]),
+            at(br, own[3]),
         ]
     }
 
     fn part<'a>(lifted: &'a [Lifted], name: &str) -> Option<&'a Lifted> {
         lifted.iter().find(|each| each.part == name)
     }
+}
+
+/// How long `output` shows a frame.
+fn frame_on(output: &Output) -> Duration {
+    output
+        .current_mode()
+        .and_then(|mode| u32::try_from(mode.refresh).ok())
+        .filter(|rate| *rate > 0)
+        .map_or(FRAME, |rate| {
+            Duration::from_secs_f64(1e3 / f64::from(rate)).min(FRAME)
+        })
 }
 
 impl Flights {
@@ -183,7 +235,7 @@ impl Solium {
     pub(super) fn fly_out(&mut self, pane: PaneId, now: Duration) -> bool {
         let takes = self.flights.settings.open;
         if let Some(flight) = self.flights.flying.get_mut(&pane) {
-            flight.way = flight.way.turned(true, takes, now);
+            flight.turn(true, takes, now);
             self.redraw = true;
             return true;
         }
@@ -206,7 +258,7 @@ impl Solium {
         {
             self.put_back(last, &flight);
             self.panes.remove(last);
-            flight.way = flight.way.turned(true, takes, now);
+            flight.turn(true, takes, now);
             if let Some(rests) = self.pane_outer_of(pane) {
                 flight.rest_at(rests.to_f64(), now);
             }
@@ -224,7 +276,7 @@ impl Solium {
     pub(super) fn fly_back(&mut self, pane: PaneId, now: Duration) -> Option<Duration> {
         let takes = self.flights.settings.back;
         if let Some(flight) = self.flights.flying.get_mut(&pane) {
-            flight.way = flight.way.turned(false, takes, now);
+            flight.turn(false, takes, now);
         } else {
             let name = self.flights.names.get(&pane)?.clone();
             // One that is not to be seen has nowhere to go back from.
@@ -287,12 +339,18 @@ impl Solium {
         let scale = output.current_scale().fractional_scale();
         self.flights.out.remove(&pane);
         self.flights.home.remove(&pane);
+        let lead = self.flights.settings.lead;
         self.flights.flying.insert(
             pane,
             Flight {
                 name,
                 monitor,
                 way,
+                // The way back is from a window that is there already.
+                making: if way.out { MAKING } else { 0 },
+                last: now,
+                frame: frame_on(&output),
+                lead,
                 scene: Some((surface, area, scale)),
                 item: (Rectangle::default(), [0.0; 4]),
                 found: now,
@@ -427,7 +485,7 @@ impl Solium {
             let there = self.panes.get(pane).is_some();
             if there {
                 if let Some(flight) = self.flights.flying.get_mut(&pane) {
-                    flight.way.step(now);
+                    flight.step(now);
                 }
                 self.place_flight(pane, now);
             }
@@ -513,7 +571,8 @@ impl Solium {
     /// The corners `pane`'s body has, in the order a mask takes them.
     pub(crate) fn flight_radii(&self, pane: PaneId, now: Duration) -> Option<[f64; 4]> {
         let flight = self.flights.flying.get(&pane)?;
-        Some(flight.radii(crate::render::pane_radii(self, pane), now))
+        let seen = self.flights.settings.blend.0;
+        Some(flight.radii(crate::render::pane_radii(self, pane), seen, now))
     }
 
     /// Every body this pass draws, from what its window was captured as.
@@ -617,6 +676,7 @@ impl Solium {
                     program,
                     way: flight.way.way(),
                     blend: self.flights.settings.blend,
+                    lead: flight.lead,
                     rect: frame.rect,
                     radii,
                     matrix: frame.matrix,

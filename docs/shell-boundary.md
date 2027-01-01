@@ -651,6 +651,91 @@ What it goes by, and what it does not do:
 [`examples/shell`](../examples/shell/README.md) is a bar and a window switcher
 made so, with materials and live thumbnails.
 
+<a id="window-morph"></a>
+### A widget that opens as a window
+
+One of the two may be a window: a bar's player that becomes one, a dock's icon
+its application comes out of. The item is named as above, and the window by the
+configuration:
+
+```lua
+-- A scene of yours, as an ordinary window.
+sol.window("clock", { scene = "Clock.qml", w = 300, h = 360, morph = "clock" })
+-- Any application's, as it opens, or by a window rule's `morph`.
+sol.on("open", function(id) sol.morph(id, "clock") end)
+```
+
+```qml
+// In the bar.
+Rectangle { radius: 16; color: "#1b1d24"
+    Solium.morph.name: "clock"
+    Face { width: 20; Solium.morph.part: "face" } }
+
+// In Clock.qml.
+Face { width: 200; Solium.morph.part: "face" }
+```
+
+The window opens out of the item, and closing or minimizing it takes it back
+there; the item's place is empty meanwhile. All the way it is one body: one
+rectangle that goes from the item's place, size and corners to the window's,
+leaning a little as it does, with the window's glass, border and shadow round
+it. The item's picture and the window's lie in it, each at the body's width and
+its own proportions, and blend for a while near the item. Its height is a
+little ahead of its width, so a text beside a picture in the one is soon beneath
+it in the other, and passes under it where the two meet. Items of both with
+one `part` are one item that goes from its place in the one to its place in the
+other, drawn once. The first frame is the item and the last one the window, to
+the pixel
+(`state::tests::real_client::reflow_on_close::flights::a_window_comes_out_of_its_item_and_goes_back`).
+
+| | |
+|---|---|
+| `Solium.morph.part` | in the named item, and anywhere in a window of yours: what the item is a part of the thing as |
+| `Solium.morph.fit` | how a part's picture lies in a place of another shape: `"cover"`, `"start"` (its height kept, from its left) or `"stretch"`; an `Image` covers, a `Text` starts and anything else stretches when not given |
+| `Solium.morph.progress`, `flying` | in the item, how much of the thing is there; in any item of the window with a `part`, how much is the window |
+
+It can change its mind. Closed half way out, or opened half way back, it turns
+round where it is with the speed it has
+(`state::tests::real_client::reflow_on_close::flights::a_flight_is_turned_round_where_it_is`). It goes back from wherever the
+window is by then (`state::tests::real_client::reflow_on_close::flights::a_moved_window_goes_back_from_where_it_is`), and a
+close the application refuses brings it out again
+(`state::tests::real_client::reflow_on_close::flights::a_refused_close_brings_the_window_out_again`). A press on the way is the
+item's on the first half and the window's on the second, at what is drawn there
+(`state::tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`). With the item gone by then
+it fades where it is, and a window whose item is not on its monitor opens and
+closes as any other
+(`state::tests::real_client::reflow_on_close::flights::with_the_item_gone_the_window_fades_on_its_way_back`).
+
+`config.morph` is how long each way takes, when the pictures blend, how far its
+height is ahead and how far
+the body leans: see [ricing.md](ricing.md#widget-window).
+
+A window of `sol.window` is a window in everything: a layout places it, rules
+match its `app_id` (`"solium."` and its name when it has none of its own), it is
+in `sol.windows()` and the switcher, in your frame, and closed as any is
+(`state::tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`).
+What its scene sends with `Solium.send` is a `surface` event under its name, and
+while it has the keyboard its focused item has the keys
+(`state::tests::real_client::reflow_on_close::window_scenes::a_focused_scene_window_has_the_keys`).
+
+What it does not do:
+
+- An application's window has no parts: its one picture blends with the item's.
+- A window that is on screen before its application has said its name cannot be
+  matched by it yet: a rule's `morph` takes such a one back, and for it to come
+  out too, name it in an `open` handler, which hears of it first.
+- `Solium.material` in the scene of such a window draws nothing. Its glass is
+  its frame's, and rules with `part = "pane"` and `"client"` apply to it.
+- A part is drawn as the scene draws it. A rule that replaces the `client` of
+  the window with something else, a transparency say, is not applied to a part
+  until it lands, so leave such a window out of it.
+- The corners of the scene are its own to round.
+- Name an item on a surface that covers where the item is drawn, and nothing of
+  the item outside its bounds.
+
+[`examples/widget-window`](../examples/widget-window/README.md) is a bar's clock
+that opens so, in three short files.
+
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is
 `Solium.data.<name>` in every scene, on every monitor and in every window

@@ -31,6 +31,8 @@ pub(crate) struct Settings {
     /// How far it leans half way, in degrees, and from how far it is seen.
     pub(crate) tilt: f64,
     pub(crate) perspective: f64,
+    /// How far its height is ahead of its width on the way, 0 to 1.
+    pub(crate) lead: f64,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             blend: (0.12, 0.4),
             tilt: 16.0,
             perspective: 1400.0,
+            lead: 0.5,
         }
     }
 }
@@ -79,6 +82,11 @@ impl Way {
             at: 0.0,
             speed: 0.0,
         }
+    }
+
+    /// It set off `by` later than it did: time that was not seen.
+    pub(crate) const fn delay(&mut self, by: Duration) {
+        self.since = self.since.saturating_add(by);
     }
 
     /// Turned round, or not, where it is at `now`, at the speed it has.
@@ -161,22 +169,27 @@ pub(crate) fn eased(from: f64, to: f64, at: f64) -> f64 {
     share * share * (3.0 - 2.0 * share)
 }
 
-/// A rectangle part of the way from one to another, each edge straight there:
-/// what is inside both is inside all between.
+/// A rectangle part of the way from one to another, the upper and the lower
+/// edge ahead of the other two by `lead`: what stands beside a picture in the
+/// one and beneath it in the other is soon beneath it. Every rectangle of a
+/// flight goes by this, so what is inside both is inside all between.
+/// `tests::what_is_inside_both_ends_is_inside_all_between`.
 pub(crate) fn between(
     from: Rectangle<f64, Logical>,
     to: Rectangle<f64, Logical>,
     way: f64,
+    lead: f64,
 ) -> Rectangle<f64, Logical> {
+    let down = way + lead * way * (1.0 - way);
     Rectangle::new(
         (
             mix(from.loc.x, to.loc.x, way),
-            mix(from.loc.y, to.loc.y, way),
+            mix(from.loc.y, to.loc.y, down),
         )
             .into(),
         (
             mix(from.size.w, to.size.w, way).max(0.0),
-            mix(from.size.h, to.size.h, way).max(0.0),
+            mix(from.size.h, to.size.h, down).max(0.0),
         )
             .into(),
     )
@@ -262,6 +275,23 @@ pub(crate) fn item_lies(size: (f64, f64), body: (f64, f64)) -> [f64; 4] {
 pub(crate) fn window_lies(size: (f64, f64), body: (f64, f64)) -> [f64; 3] {
     let by = (body.0 / size.0.max(1e-3)).max(body.1 / size.1.max(1e-3));
     [(body.0 - size.0 * by) / 2.0, 0.0, by]
+}
+
+/// The corners of a body, each `own` of the window and `item`'s at the ends:
+/// never rounder in the window's picture, which lies in it `by` times its
+/// size, than in the body, once any of that picture is seen (from `seen` on).
+/// `tests::a_body_is_never_less_round_than_the_picture_in_it`.
+pub(crate) fn corner((item, own): (f64, f64), by: f64, way: f64, seen: f64) -> f64 {
+    let pictured = own * by.min(1.0) * eased(0.0, seen.max(1e-3), way);
+    mix(item, own, way).max(pictured)
+}
+
+/// How much of the window's own rim, a line along its edge, a body has on
+/// its edge at `way`: that of a frame, which is there only as the window's
+/// picture reaches its end.
+/// `tests::a_windows_rim_comes_last_and_goes_first`.
+pub(crate) fn rim(way: f64) -> f64 {
+    eased(0.6, 1.0, way)
 }
 
 #[cfg(test)]
@@ -352,6 +382,65 @@ mod tests {
             let (window, item) = blend(between, f64::from(step) / 100.0);
             assert!(window.max(item) > 0.999, "{step}");
         }
+    }
+
+    #[test]
+    fn what_is_inside_both_ends_is_inside_all_between() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        let (item, window) = (
+            rect(1089.0, 8.0, 86.0, 32.0),
+            rect(560.0, 199.0, 300.0, 392.0),
+        );
+        let (small, large) = (
+            rect(1123.0, 15.5, 37.0, 17.0),
+            rect(655.0, 451.0, 110.0, 53.0),
+        );
+        for lead in [0.0, 0.5, 1.0] {
+            let mut last = item;
+            for step in 0..=200 {
+                let way = f64::from(step) / 200.0;
+                let body = between(item, window, way, lead);
+                assert!(
+                    body.contains_rect(between(small, large, way, lead)),
+                    "{way}"
+                );
+                // And each edge goes one way only.
+                assert!(
+                    body.loc.y >= last.loc.y && body.size.h >= last.size.h,
+                    "{way}"
+                );
+                last = body;
+            }
+        }
+        assert_eq!(between(item, window, 0.0, 0.5), item);
+        assert_eq!(between(item, window, 1.0, 0.5), window);
+        // The height is ahead by what was asked for.
+        let down = |lead| between(item, window, 0.5, lead).size.h;
+        assert!(down(1.0) > down(0.5) && down(0.5) > down(0.0));
+    }
+
+    #[test]
+    fn a_body_is_never_less_round_than_the_picture_in_it() {
+        // Out of a square icon into a round window, and the other way about.
+        for (item, own) in [(0.0, 16.0), (16.0, 16.0), (16.0, 0.0)] {
+            assert!((corner((item, own), 0.1, 0.0, 0.12) - item).abs() < 1e-9);
+            assert!((corner((item, own), 1.0, 1.0, 0.12) - own).abs() < 1e-9);
+            for step in 12..=100 {
+                let way = f64::from(step) / 100.0;
+                let by = mix(0.3, 1.0, way);
+                assert!(
+                    corner((item, own), by, way, 0.12) >= own * by - 1e-9,
+                    "{way}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_windows_rim_comes_last_and_goes_first() {
+        assert_eq!(rim(0.5), 0.0);
+        assert!(rim(0.9) > 0.5);
+        assert_eq!(rim(1.0), 1.0);
     }
 
     #[test]

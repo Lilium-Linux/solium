@@ -106,6 +106,12 @@ render_elements! {
     ClippedTiled = CropRenderElement<RescaleRenderElement<crate::clip::Clipped>>,
     /// The same inside a warp's capture, drawn at real size as `Window2` is.
     Clipped2 = crate::clip::Clipped,
+    /// The picture of a scene that is a window, cut to the corners a client
+    /// would be: one Qt drew on the GPU, and one it drew on the CPU.
+    CutScreen = crate::clip::Cut<
+        smithay::backend::renderer::element::texture::TextureRenderElement<GlesTexture>,
+    >,
+    CutChrome = crate::clip::Cut<MemoryRenderBufferRenderElement<GlesRenderer>>,
     /// A strip of a pane's background drawn through its client's rounded
     /// rectangle, so it stops where the client's corners do (#233). See
     /// [`background_strips`] and `crate::clip::ClippedSolid`.
@@ -6623,6 +6629,7 @@ fn scene(
         None => standing_layout(outer, &frame),
     };
     let hosts = state.panes.get(pane).is_some_and(Pane::hosts);
+    let rounded = hosts.then(|| clipped(state, pane)).flatten();
     let Some(held) = state.panes.get_mut(pane).and_then(Pane::scene_mut) else {
         return;
     };
@@ -6640,7 +6647,12 @@ fn scene(
         alpha,
         crate::surface::Raster::at(scale),
     );
-    elements.extend(painted.element);
+    let sheet = held.sheet();
+    elements.extend(
+        painted
+            .element
+            .map(|element| cut_scene(element, sheet, rounded, (drawn, laid_out), scale)),
+    );
     // One that is the window stands for as long as the window does, and asks
     // for frames only while something in it moves.
     if hosts {
@@ -6658,6 +6670,47 @@ fn scene(
     // it is waiting for its application or dissolving into one, so this asks
     // for frames for as long as that lasts and not a moment longer.
     state.redraw = true;
+}
+
+/// A scene that is a window, cut to the corners its style gives a client
+/// (`rounded`), at the size it is drawn at; any other scene as it is.
+/// `tests::a_windows_scene_is_cut_to_the_corners_its_client_would_have`.
+fn cut_scene(
+    element: Element,
+    sheet: crate::clip::Sheet,
+    rounded: Option<(solium_effects::fragment::Effect, crate::pass::ClipPrograms)>,
+    (drawn, laid_out): (Rectangle<f64, Logical>, Size<i32, Logical>),
+    scale: f64,
+) -> Element {
+    let Some((effect, programs)) = rounded else {
+        return element;
+    };
+    let zoom = drawn.size.w / f64::from(laid_out.w.max(1));
+    let clip = scene_clip(
+        smithay::backend::renderer::element::Element::geometry(&element, Scale::from(scale)),
+        effect.radii(),
+        scale * zoom,
+    );
+    match element {
+        Element::Screen(picture) => {
+            Element::CutScreen(crate::clip::Cut::new(picture, sheet, clip, programs))
+        }
+        Element::Chrome(picture) => {
+            Element::CutChrome(crate::clip::Cut::new(picture, sheet, clip, programs))
+        }
+        other => other,
+    }
+}
+
+/// The clip of a scene whose picture is drawn on the pixels `at`, its corners
+/// `by` times their logical size: the monitor's scale, and the window's zoom.
+fn scene_clip(at: Rectangle<i32, Physical>, radii: Corners, by: f64) -> crate::clip::Clip {
+    crate::clip::Clip {
+        rect: at.to_f64(),
+        radii: corners_times(radii, by),
+        origin: (0, 0).into(),
+        factor: Scale::from(1.0),
+    }
 }
 
 /// A pane's standing-in scene as a warp's capture holds it: over the
@@ -11286,6 +11339,25 @@ pub(crate) mod tests {
             held.rect,
             Rectangle::new((100.0, 200.0).into(), (150.0, 100.0).into())
         );
+    }
+
+    /// **A scene that is a window ends at the corners its client would**: on
+    /// the pixels its picture is on, and rounder or less round with its zoom.
+    #[test]
+    fn a_windows_scene_is_cut_to_the_corners_its_client_would_have() {
+        use smithay::utils::{Physical, Rectangle, Scale};
+        use solium_effects::fragment::Corners;
+        let at = Rectangle::<i32, Physical>::new((110, 220).into(), (300, 200).into());
+        let client = super::drawn_clip(
+            at,
+            at.loc,
+            Scale::from(1.0),
+            super::corners_times(Corners::all(12.0), 1.5),
+        );
+        let scene = super::scene_clip(at, Corners::all(12.0), 1.5);
+        assert_eq!((scene.rect, scene.radii), (client.rect, client.radii));
+        let zoomed = super::scene_clip(at, Corners::all(12.0), 1.5 * 0.5);
+        assert_eq!(zoomed.radii, Corners::all(9.0));
     }
 
     /// **In a warp's capture a client is clipped to what the capture holds of

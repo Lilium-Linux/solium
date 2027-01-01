@@ -748,10 +748,12 @@ impl Gpu {
         placement: Placement,
     ) -> Option<TextureRenderElement<GlesTexture>> {
         self.element_above(scene, renderer, (size, 0), scale, placement)
+            .map(|(element, _)| element)
     }
 
     /// [`Self::element`] less the `strip` of pixels at the bottom of the
-    /// scene, which holds what is lifted out of it (`super::flight`).
+    /// scene, which holds what is lifted out of it (`super::flight`); and the
+    /// texture's size and whether it is upside down, for a clip.
     pub(crate) fn element_above(
         &mut self,
         scene: &mut Scene,
@@ -759,7 +761,7 @@ impl Gpu {
         (size, strip): ((i32, i32), i32),
         scale: f64,
         placement: Placement,
-    ) -> Option<TextureRenderElement<GlesTexture>> {
+    ) -> Option<(TextureRenderElement<GlesTexture>, crate::clip::Sheet)> {
         let (texture, held) = {
             let shown = self.sample(scene, renderer, size, scale)?;
             (shown.texture.clone(), shown.size)
@@ -775,7 +777,11 @@ impl Gpu {
         // it.
         let high = (held.1 - strip).max(1);
         let source = Rectangle::from_size((f64::from(held.0), f64::from(high)).into());
-        Some(TextureRenderElement::from_texture_with_damage(
+        let sheet = (
+            smithay::backend::renderer::Texture::size(&texture),
+            texture.is_y_inverted(),
+        );
+        let element = TextureRenderElement::from_texture_with_damage(
             self.id.clone(),
             renderer.context_id(),
             placement.position,
@@ -788,7 +794,8 @@ impl Gpu {
             None,
             self.damage.snapshot(),
             placement.kind,
-        ))
+        );
+        Some((element, sheet))
     }
 
     /// Everything that hands this thread's GL context to Qt, in one place.

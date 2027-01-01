@@ -911,6 +911,10 @@ local defaults = {
         -- window, the two pictures blend: near the item, and for a short
         -- while.
         blend = { from = 0.12, to = 0.4 },
+        -- How far its height is ahead of its width on the way, 0 to 1. What
+        -- stands beside a picture in the item and beneath it in the window
+        -- is then soon beneath it. 0 is straight there.
+        lead = 0.5,
         -- How far the body leans half way, in degrees, its side nearer the
         -- item away from you, and from how far it is seen, in logical
         -- pixels. 0 degrees keeps it flat; it is flat at both ends always.

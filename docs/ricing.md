@@ -2170,6 +2170,42 @@ The shipped `XF86AudioPlay`, `Pause`, `Next` and `Prev` keys send
 spawn `playerctl` only when `media.watch` is off. Nested, players are
 followed only on the bus `SOLIUM_SESSION_BUS` names.
 
+<a id="widget-window"></a>
+### A widget that opens as a window
+
+An item in your bar and a window can be one thing: the window comes out of the
+item and goes back into it, and what both show, a cover, a title, goes along.
+Name the item, and give the window the same name:
+
+```qml
+Solium.morph.name: "player"     // the item, in any scene
+Solium.morph.part: "cover"      // and what is in both
+```
+
+```lua
+sol.window("player", { scene = "Player.qml", w = 320, h = 460, morph = "player" })
+```
+
+For an application's window the name is a window rule's:
+`{ match = { app_id = "org.gnome.Calculator" }, morph = "calculator" }`.
+
+How it goes is `morph`:
+
+```lua
+morph = {
+    open = 380,                          -- ms out of the item,
+    back = 280,                          -- and back into it
+    blend = { from = 0.12, to = 0.4 },   -- where the pictures blend: 0 the item, 1 the window
+    lead = 0.5,                          -- how far its height is ahead of its width; 0 goes straight
+    tilt = 16,                           -- degrees it leans half way; 0 keeps it flat
+    perspective = 1400,                  -- how far off it is seen from, px
+},
+```
+
+What goes along, and what such a window can and cannot do, is in
+[shell-boundary.md](shell-boundary.md#window-morph);
+[`examples/widget-window`](../examples/widget-window/README.md) is one to copy.
+
 ### Running a command and reading what it says
 
 `sol.run` with its arguments one by one starts a command and forgets it:
@@ -3205,6 +3241,7 @@ return {
 | `pane` | framed in that [style](#one-windows-own-frame), `"none"` for no frame |
 | `values` | its style's [parameters](#a-styles-parameters), a table; every matching rule's are merged |
 | `private` | `true`: in no thumbnail a scene shows, of it, its monitor or its workspace |
+| `morph` | the `Solium.morph.name` of an item of a scene, which it opens out of and goes back into ([above](#widget-window)) |
 | `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
 | `client_size` | `false`: its own least and largest size are not believed |
 

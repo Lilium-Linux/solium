@@ -17,7 +17,7 @@ use smithay::{
 };
 
 use crate::effect::beneath::{Over, ScreenMap, Under};
-use crate::flight::{blend, eased, item_lies, lies, mix, window_lies};
+use crate::flight::{blend, eased, item_lies, lies, mix, rim, window_lies};
 use crate::mat4::Mat4;
 use crate::qml::flight::{Fit, Lifted};
 use crate::warp::{Body as What, BodyProgram, Lies, Mesh, UnitRect};
@@ -49,6 +49,7 @@ pub(crate) struct Body {
     pub(crate) program: BodyProgram,
     pub(crate) way: f64,
     pub(crate) blend: (f64, f64),
+    pub(crate) lead: f64,
     pub(crate) rect: Rectangle<f64, Logical>,
     /// Top-left, top-right, bottom-left and bottom-right.
     pub(crate) radii: [f64; 4],
@@ -98,6 +99,29 @@ fn pixels(sheet: &Sheet, lifted: &Lifted) -> (f64, f64) {
         lifted.rect.size.w * sheet.scale,
         lifted.rect.size.h * sheet.scale,
     )
+}
+
+/// Where a part is at either end, and whether it is a text.
+type Ends = (Rectangle<f64, Logical>, Rectangle<f64, Logical>, bool);
+
+/// The parts from the lowest up, by their places in the list. A text that is
+/// clear of every picture at both ends comes out from under them where their
+/// ways cross, and is not written over one; the rest is as the scene has it.
+/// `tests::a_text_passes_under_the_pictures_it_is_clear_of`.
+fn lowest_first(parts: &[Ends]) -> Vec<usize> {
+    let over = |index: &usize| {
+        let Some((small, large, text)) = parts.get(*index) else {
+            return true;
+        };
+        !text
+            || parts
+                .iter()
+                .any(|(a, b, text)| !text && (a.overlaps(*small) || b.overlaps(*large)))
+    };
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    // Stable, and false before true.
+    order.sort_by_key(over);
+    order
 }
 
 impl Body {
@@ -197,13 +221,16 @@ impl Body {
             }
             let pane = (self.pane.0 * scale, self.pane.1 * scale);
             let (across, down) = (part.u1 - part.u0, part.v1 - part.v0);
+            // With a pixel and a half past what it holds, in which its own
+            // edge is softened: cut by the mesh it would go in steps.
+            let soft = 1.5 * pixel;
             let area = grown(
                 whole,
                 [
-                    -part.u0 * self.pane.0,
-                    -part.v0 * self.pane.1,
-                    (part.u1 - 1.0) * self.pane.0,
-                    (part.v1 - 1.0) * self.pane.1,
+                    soft - part.u0 * self.pane.0,
+                    soft - part.v0 * self.pane.1,
+                    soft + (part.u1 - 1.0) * self.pane.0,
+                    soft + (part.v1 - 1.0) * self.pane.1,
                 ],
             );
             push(
@@ -221,7 +248,7 @@ impl Body {
                         -part.v0 / down.max(1e-6),
                     ]),
                     #[expect(clippy::cast_possible_truncation, reason = "a few pixels")]
-                    edge: (EDGE * scale) as f32,
+                    edge: mix(-0.5, EDGE * scale, rim(self.way)) as f32,
                 },
                 (texture.clone(), None),
                 window,
@@ -246,8 +273,16 @@ impl Body {
                 item * lifted.opacity,
             );
         }
-        for (small, small_sheet, large, large_sheet) in &self.parts {
-            let at = crate::flight::between(small.at, large.at, self.way);
+        let ends: Vec<Ends> = self
+            .parts
+            .iter()
+            .map(|(small, _, large, _)| (small.at, large.at, large.lifted.fit == Fit::Start))
+            .collect();
+        for (small, small_sheet, large, large_sheet) in lowest_first(&ends)
+            .into_iter()
+            .filter_map(|index| self.parts.get(index))
+        {
+            let at = crate::flight::between(small.at, large.at, self.way, self.lead);
             let place = Rectangle::<f64, Logical>::new(
                 (at.loc.x - self.rect.loc.x, at.loc.y - self.rect.loc.y).into(),
                 at.size,
@@ -393,5 +428,40 @@ impl RenderElement<GlesRenderer> for Drawn {
 
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::utils::Rectangle;
+
+    use super::lowest_first;
+
+    #[test]
+    fn a_text_passes_under_the_pictures_it_is_clear_of() {
+        let rect = |x, y, w, h| Rectangle::new((x, y).into(), (w, h).into());
+        let cover = (
+            rect(6.0, 4.0, 24.0, 24.0),
+            rect(20.0, 20.0, 260.0, 260.0),
+            false,
+        );
+        let beside = (
+            rect(38.0, 8.0, 90.0, 17.0),
+            rect(60.0, 300.0, 180.0, 28.0),
+            true,
+        );
+        let on_it = (
+            rect(8.0, 8.0, 10.0, 10.0),
+            rect(40.0, 200.0, 90.0, 20.0),
+            true,
+        );
+        let button = (
+            rect(140.0, 8.0, 16.0, 16.0),
+            rect(130.0, 350.0, 40.0, 40.0),
+            false,
+        );
+        assert_eq!(lowest_first(&[cover, beside, on_it, button]), [1, 0, 2, 3]);
+        assert_eq!(lowest_first(&[beside, cover]), [0, 1]);
+        assert_eq!(lowest_first(&[]), [0_usize; 0]);
     }
 }

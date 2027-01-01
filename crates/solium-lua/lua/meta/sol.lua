@@ -568,6 +568,7 @@
 ---@field open? number How long the way out of the item takes, in milliseconds; 380 when left out.
 ---@field back? number How long the way back takes, in milliseconds; 280 when left out.
 ---@field blend? { from?: number, to?: number } Between which shares of the way the two pictures blend, 0 at the item and 1 at the window; 0.12 and 0.4 when left out.
+---@field lead? number How far its height is ahead of its width on the way, 0 to 1; 0.5 when left out.
 ---@field tilt? number How far it leans half way, in degrees, 0 to 60; 16 when left out, and 0 keeps it flat.
 ---@field perspective? number From how far it is seen, in logical pixels; 1400 when left out.
 

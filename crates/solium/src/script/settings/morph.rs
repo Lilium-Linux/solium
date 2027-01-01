@@ -58,6 +58,7 @@ pub(crate) fn settings(options: &Doc) -> Settings {
             100_000.0,
             default.perspective,
         ),
+        lead: number(options.get("lead"), "lead", 0.0, 1.0, default.lead),
     }
 }
 
@@ -86,6 +87,7 @@ mod tests {
             ("open", Doc::Int(100)),
             ("back", Doc::Bool(true)),
             ("tilt", Doc::Int(0)),
+            ("lead", Doc::Num(0.25)),
             (
                 "blend",
                 table(&[("from", Doc::Num(0.9)), ("to", Doc::Num(0.1))]),
@@ -96,6 +98,7 @@ mod tests {
             Settings {
                 open: Duration::from_millis(100),
                 tilt: 0.0,
+                lead: 0.25,
                 ..Settings::default()
             }
         );

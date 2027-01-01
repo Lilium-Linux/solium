@@ -204,6 +204,90 @@ fn a_flight_is_turned_round_where_it_is() {
     });
 }
 
+/// **The first passes may take long**: the pictures of both ends are made in
+/// them, and the window sets off from its item all the same, as far on as it
+/// is after a frame.
+#[test]
+fn a_slow_first_pass_takes_nothing_off_the_way() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let way = |slow: u64| {
+            let mut scene = with_a_bar();
+            let pane = opened(&mut scene);
+            tick(&mut scene.desk, slow);
+            let first = drawn(&scene.desk, pane).rect;
+            // And from there on it takes the time it takes.
+            land(&mut scene.desk, pane, 60.0);
+            first
+        };
+        let (quick, slow) = (way(17), way(140));
+        assert!(apart(quick, slow) < 1.0, "{quick:?} {slow:?}");
+        assert!(apart(slow, item()) < 60.0, "{slow:?}");
+    });
+}
+
+/// **Turned round before it is under way**, in the slow first passes, it is
+/// back in its item by the time its close was given.
+#[test]
+fn one_turned_as_it_sets_off_is_back_when_it_said() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        tick(desk, 140);
+        let at = desk.state.clock.now();
+        let left = desk.state.fly_back(pane, at).expect("it goes back");
+        let mut gone = Duration::ZERO;
+        while desk.state.flies(pane) {
+            tick(desk, 100);
+            gone += Duration::from_millis(100);
+            assert!(
+                gone < left + Duration::from_millis(100),
+                "{gone:?} {left:?}"
+            );
+        }
+    });
+}
+
+/// **What does not move is not drawn again**: on its way between two scenes
+/// that stand still, Qt is asked for the picture of each once, and the rest
+/// is where it is drawn.
+#[test]
+fn a_flight_asks_for_no_picture_that_has_not_changed() {
+    use crate::render::Painted as _;
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        let output = desk.state.space.outputs().next().cloned().expect("one");
+        let mut asked = [0, 0];
+        for _ in 0..40 {
+            tick(desk, 4);
+            assert!(desk.state.flies(pane));
+            let bar = desk
+                .state
+                .surfaces
+                .iter_mut()
+                .find_map(|surface| surface.instance_mut(&output))
+                .expect("the bar");
+            if bar.something_new_to_draw() {
+                asked[0] += 1;
+                let _ = bar.scene_for_test().render();
+            }
+            let window = desk
+                .state
+                .panes
+                .get_mut(pane)
+                .and_then(crate::pane::Pane::scene_mut)
+                .expect("the player");
+            if window.something_new_to_draw() {
+                asked[1] += 1;
+                let _ = window.scene_for_test().render();
+            }
+        }
+        assert!(asked.iter().all(|each| *each <= 2), "{asked:?}");
+    });
+}
+
 /// **Opened again as it closes**, before its client is asked to go, it is
 /// the same window, and goes out again from where it is.
 #[test]
@@ -400,6 +484,10 @@ fn a_refused_close_brings_the_window_out_again() {
         desk.pump();
         desk.state
             .name_flight(opened.pane.get(), Some("player".to_owned()));
+        // Once it is there to be seen: before that it has nowhere to go from.
+        for _ in 0..40 {
+            tick(desk, 16);
+        }
         desk.state.close_pane(opened.pane);
         assert!(desk.state.flies(opened.pane), "an application's window too");
         land(desk, opened.pane, 90.0);
