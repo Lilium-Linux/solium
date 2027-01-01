@@ -357,6 +357,10 @@ own. `body` gives a window or a group a body in one:
   with no new place: it slows to a stop where its speed takes it.
 - **A window that covers its monitor or is minimized** is out of its world
   until it is back.
+- **Held still, it sleeps** like one at rest, until the hand moves.
+- **Walls are not a monitor's.** When a monitor changes or goes, its world is
+  still what it was: describe it again, or give its bodies to another, on
+  `monitors-changed`.
 - **A group's body** carries the group's members about in the group's own
   plane, before its pose, so a desk posed in space can have its windows
   swinging on it. It needs a `rect`, since a group has no place of its own.
@@ -595,6 +599,11 @@ notices:
   the last batch took longer than `wm.ask_ms`, the next is not waited for:
   the answer is drawn a frame later, and the frames keep their time.
 
+`bodies` and `frame-coming` are notices too, sent the same way, and no frame
+waits for the answer to a batch of only those: a body goes on by itself, and
+the answer to a frame clock is for the frame after. A later `frame-coming` for
+the same monitor takes the place of an earlier one not sent yet.
+
 A window manager on a slow machine, or in a language that stops now and then
 to collect its garbage, is therefore late with a window by a frame or two,
 and never the reason a frame was missed.
@@ -652,7 +661,10 @@ that opens a terminal.
 
 A window manager that crashes, hangs or is replaced has nothing of its desktop
 in its own hands, and neither have its bodies: the compositor moves them, and
-goes on moving them. They land, and come to rest where they would have.
+goes on moving them. They land, and come to rest where they would have. While
+the next one starts no frame is drawn, as [above](#when-a-window-manager-stops),
+and they are seen to go on from there when it has: a start of up to a quarter
+of a second is made up for, and the rest of a longer one is let go of.
 
 What is started in its place may give the same windows and groups bodies again.
 Each then goes on from where it is at the speed it has, so a desktop in the air
