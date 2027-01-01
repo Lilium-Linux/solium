@@ -5443,3 +5443,37 @@ fn a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab() {
     assert_eq!(inside, (1, 0));
     assert_eq!(dismissed(&desk, menu), 1);
 }
+
+/// **A pinch over a menu's own menu is that one's**, though the first holds
+/// the pointer.
+#[test]
+fn a_pinch_over_a_popout_of_a_popout_is_the_inner_ones() {
+    use crate::qml::exchange::Pinch;
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    desk.state.profile.focus_follows_mouse = false;
+    pop(&mut desk, shell, &[popout(7, 100.0)]);
+    let menu = popped(&desk)[0].0;
+    report(
+        &mut desk,
+        menu,
+        crate::qml::hosted::GrabReport::Held(String::new()),
+    );
+    pop(&mut desk, menu, &[popout(8, 190.0)]);
+    let submenu = popped(&desk)
+        .into_iter()
+        .find(|each| each.1 == 8)
+        .expect("open");
+    move_pointer(&mut desk.state, (400.0, 100.0), 1);
+    desk.state.scene_pinch(Pinch::Begin, 2);
+    desk.state.scene_pinch(Pinch::End, 0);
+    let mut pinches = |id| {
+        desk.state
+            .surfaces
+            .get_mut(id)
+            .and_then(crate::scripted::Surface::stand_mut)
+            .map(|stand| std::mem::take(&mut stand.pinches))
+            .expect("a stand-in")
+    };
+    assert_eq!(pinches(submenu.0), [Pinch::Begin, Pinch::End]);
+    assert_eq!(pinches(menu), []);
+}

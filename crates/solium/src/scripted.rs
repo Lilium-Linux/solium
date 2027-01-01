@@ -357,6 +357,9 @@ pub(crate) struct Surface {
     failed: HashSet<String>,
     /// What it is, when it is a `Popout` of another surface's scene.
     popout: Option<Opened>,
+    /// How many surfaces there are after it in [`Surfaces`], which draws the
+    /// first over the rest of its layer.
+    rank: i32,
     /// Whether the scene file not being there has been reported.
     missing_logged: bool,
     /// What answers for its scene in a state test, which cannot build one
@@ -376,6 +379,7 @@ impl Surface {
             instances: HashMap::new(),
             failed: HashSet::new(),
             popout: None,
+            rank: 0,
             missing_logged: false,
             #[cfg(test)]
             stand: None,
@@ -917,6 +921,14 @@ impl Surface {
         self.take_their_stance(outputs, primary);
     }
 
+    /// How high it is drawn: over every surface this is less for.
+    /// `tests::a_surface_is_as_high_as_it_is_drawn`.
+    fn height(&self) -> i32 {
+        /// More than the surfaces of one layer.
+        const LAYER: i32 = 1_000_000;
+        self.declared.layer as i32 * LAYER + self.rank.min(LAYER - 1)
+    }
+
     /// Tell each instance how high it is drawn and its place on its monitor,
     /// which a thing that goes from one scene to another goes by.
     fn take_their_stance(
@@ -924,11 +936,7 @@ impl Surface {
         outputs: &[(Output, Rectangle<i32, Logical>)],
         primary: Option<&Output>,
     ) {
-        /// More than the surfaces of one layer, of which the first declared
-        /// is drawn over the rest.
-        const LAYER: i32 = 1_000_000;
-        let height = (self.declared.layer as i32 + 1) * LAYER
-            - i32::try_from(self.id.0).unwrap_or(LAYER).min(LAYER - 1);
+        let height = self.height();
         let places: Vec<(String, Rectangle<i32, Logical>)> = outputs
             .iter()
             .filter_map(|(output, geometry)| {
@@ -1121,7 +1129,9 @@ impl Surfaces {
         match self.live.iter_mut().find(|each| each.id == id) {
             Some(existing) if existing.declared == declared => Declared::Same,
             Some(existing) if existing.declared.scene != declared.scene => {
+                let rank = existing.rank;
                 *existing = Surface::new(declared, id);
+                existing.rank = rank;
                 Declared::Rebuilt
             }
             Some(existing) => {
@@ -1130,6 +1140,7 @@ impl Surfaces {
             }
             None => {
                 self.live.push(Surface::new(declared, id));
+                self.rank();
                 Declared::Added
             }
         }
@@ -1191,7 +1202,24 @@ impl Surfaces {
         }
         // The first is drawn over the rest of its layer.
         self.live.insert(0, surface);
+        self.rank();
         Some(surface_id)
+    }
+
+    /// Count each surface's place from the last, and have each scene told how
+    /// high that is now: one opened or declared may go under another, or over.
+    /// `tests::a_surface_is_as_high_as_it_is_drawn`.
+    fn rank(&mut self) {
+        for (rank, surface) in self.live.iter_mut().rev().enumerate() {
+            let rank = i32::try_from(rank).unwrap_or(i32::MAX);
+            if rank != surface.rank {
+                surface.rank = rank;
+                let height = surface.height();
+                for instance in surface.instances.values_mut() {
+                    instance.set_height(height);
+                }
+            }
+        }
     }
 
     /// Take away the popouts `keep` says no to. Returns whether any went.
@@ -1426,6 +1454,40 @@ mod tests {
             ]
         );
         assert!(new.changes_from(&new).is_empty());
+    }
+
+    /// **A surface is as high as it is drawn**: over the ones declared after
+    /// it in its layer, under every one of a layer above, and a popout over
+    /// them all, whenever its name was first heard. What a thing that goes
+    /// from one scene to another is drawn by.
+    #[test]
+    fn a_surface_is_as_high_as_it_is_drawn() {
+        let mut surfaces = Surfaces::default();
+        let declare = |surfaces: &mut Surfaces, name: &str, layer| {
+            let path = PathBuf::from("/nonexistent/scene.qml");
+            surfaces.declare(Declaration::for_test(name, path, layer, On::EveryMonitor));
+        };
+        let highest_first = |surfaces: &Surfaces| {
+            let mut all: Vec<_> = surfaces
+                .iter()
+                .map(|each| (-each.height(), each.name().to_owned()))
+                .collect();
+            all.sort();
+            all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        declare(&mut surfaces, "again", Layer::Overlay);
+        declare(&mut surfaces, "bar", Layer::Top);
+        declare(&mut surfaces, "popup", Layer::Overlay);
+        surfaces.remove("again");
+        declare(&mut surfaces, "again", Layer::Overlay);
+        assert_eq!(highest_first(&surfaces), ["popup", "again", "bar"]);
+        let bar = surfaces.named("bar").expect("declared");
+        let menu = surfaces.open_popout(1, bar, "high-1").expect("opens");
+        let menu = surfaces.get(menu).expect("live").name().to_owned();
+        assert_eq!(
+            highest_first(&surfaces),
+            [menu.as_str(), "popup", "again", "bar"]
+        );
     }
 
     /// **A redeclared property reaches the live scene, and the scene is the

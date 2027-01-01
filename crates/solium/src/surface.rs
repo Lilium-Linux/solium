@@ -508,6 +508,11 @@ impl ShellSurface {
         self.scene.set_stance(height, place);
     }
 
+    /// [`Self::set_stance`], its place as it was.
+    pub(crate) fn set_height(&mut self, height: i32) {
+        self.set_stance(height, self.stance.1);
+    }
+
     /// Tell an item whether something is drawn behind it.
     /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
     pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {

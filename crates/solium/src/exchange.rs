@@ -741,9 +741,8 @@ impl Solium {
                 return;
             };
             self.exchange.pinched = self
-                .hosted_grab
-                .as_ref()
-                .map(|grab| (grab.output.clone(), grab.surface, grab.area))
+                .grab_at(at)
+                .map(|(grab, _)| (grab.output, grab.surface, grab.area))
                 .or_else(|| self.surface_claiming(true, at, Asking::Press))
                 .or_else(|| self.surface_claiming(false, at, Asking::Press))
                 .map(|(output, surface, area)| {
