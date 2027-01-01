@@ -77,6 +77,9 @@ pub(crate) struct Warp {
     program: Program,
     /// A folder's pixels, drawn instead of `program` when there are some.
     pixels: Option<Pixels>,
+    /// The picture from before, `sol_old`, for pixels that read one: a size
+    /// change's (`effects.on.resize`).
+    old: Option<GlesTexture>,
 }
 
 impl Warp {
@@ -102,6 +105,7 @@ impl Warp {
             alpha,
             program,
             pixels: None,
+            old: None,
         }
     }
 
@@ -109,6 +113,12 @@ impl Warp {
     /// are some: `render::present_pixels`.
     pub(crate) fn with_pixels(self, pixels: Option<Pixels>) -> Self {
         Self { pixels, ..self }
+    }
+
+    /// The same warp with `old` for its pixels' `sol_old`; without one they
+    /// read the capture itself there.
+    pub(crate) fn with_old(self, old: Option<GlesTexture>) -> Self {
+        Self { old, ..self }
     }
 }
 
@@ -123,6 +133,49 @@ pub(crate) struct Mesh {
 }
 
 impl Mesh {
+    /// Where on its texture the point drawn at `at` is from, 0 to 1 across
+    /// it each way: of the last triangle that covers the point, which is the
+    /// one drawn over the others, with the perspective undone. `None` where
+    /// it draws nothing. What a press on a bent window is taken by.
+    /// `tests::a_point_on_a_bent_window_is_found_where_it_was_drawn`.
+    pub(crate) fn texture_at(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        self.vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .rev()
+            .find_map(|&[a, b, c]| {
+                let place = |corner: Corner| (f64::from(corner.x), f64::from(corner.y));
+                let (pa, pb, pc) = (place(a), place(b), place(c));
+                // Twice the area of the triangle a point makes with an edge.
+                let cross = |from: (f64, f64), to: (f64, f64), point: (f64, f64)| {
+                    (to.0 - from.0) * (point.1 - from.1) - (to.1 - from.1) * (point.0 - from.0)
+                };
+                let whole = cross(pa, pb, pc);
+                if whole.abs() < 1e-9 {
+                    return None;
+                }
+                let shares = [
+                    cross(pb, pc, at) / whole,
+                    cross(pc, pa, at) / whole,
+                    cross(pa, pb, at) / whole,
+                ];
+                // A hair of tolerance, so a point on the edge two triangles
+                // share is in one of them.
+                if shares.iter().any(|share| *share < -1e-6) {
+                    return None;
+                }
+                let (mut u, mut v, mut q) = (0.0, 0.0, 0.0);
+                for (share, corner) in shares.iter().zip([a, b, c]) {
+                    let near = share * f64::from(corner.q);
+                    u += near * f64::from(corner.u);
+                    v += near * f64::from(corner.v);
+                    q += near;
+                }
+                (q > 0.0).then(|| (u / q, v / q))
+            })
+    }
+
     /// Its bounding box, whole pixels around every vertex: what a warp's
     /// and a beneath draw's damage is reckoned over.
     /// `tests::a_parts_bounds_on_a_mesh_are_its_cells`.
@@ -285,13 +338,22 @@ pub(crate) struct Grid {
     pub(crate) rows: u32,
     pub(crate) part: UnitRect,
     pub(crate) points: Vec<f64>,
+    /// Each point's depth, logical pixels toward the viewer, when the mesh
+    /// answered a `vec3`; empty for a flat one, whose mesh is then exactly
+    /// what it was before depths
+    /// (`tests::a_grid_of_no_depth_is_the_flat_grid`).
+    pub(crate) depths: Vec<f64>,
+    /// How far the viewer is, logical pixels: what a depth is foreshortened
+    /// by, where the window's own matrix brings no perspective.
+    /// `tests::a_point_nearer_the_viewer_is_drawn_larger`.
+    pub(crate) lens: f64,
 }
 
 impl Grid {
     /// `part` of `rect` where it is: one cell, the rectangle's own corners,
     /// which is every flat and every tilted window's grid.
     /// `tests::the_whole_part_is_the_whole_mesh`.
-    fn identity(rect: Rectangle<f64, smithay::utils::Logical>, part: UnitRect) -> Self {
+    pub(crate) fn identity(rect: Rectangle<f64, smithay::utils::Logical>, part: UnitRect) -> Self {
         let from = crate::present::for_effects(rect);
         let mut points = Vec::with_capacity(8);
         for (u, v) in [
@@ -308,7 +370,22 @@ impl Grid {
             rows: 1,
             part,
             points,
+            depths: Vec::new(),
+            lens: 0.0,
         }
+    }
+
+    /// Where its point `at` is seen from in front of `centre`, the place its
+    /// perspective is measured from: itself for a flat grid. None for a
+    /// point it does not have.
+    /// `render::tests::a_grid_near_the_viewer_is_captured_for_its_size_there`.
+    pub(crate) fn seen(&self, at: usize, (cx, cy): (f64, f64)) -> Option<(f64, f64)> {
+        let (x, y) = (*self.points.get(2 * at)?, *self.points.get(2 * at + 1)?);
+        let Some(depth) = self.depths.get(at).filter(|_| self.lens > 0.0) else {
+            return Some((x, y));
+        };
+        let w = (1.0 - depth / self.lens).max(f64::from(NEAR));
+        Some((cx + (x - cx) / w, cy + (y - cy) / w))
     }
 }
 
@@ -392,6 +469,20 @@ pub(crate) fn mesh_grid(
     if grid.points.len() != crate::effect::geometry::numbers(columns, rows) {
         return None;
     }
+    let deep = !grid.depths.is_empty();
+    if deep && grid.depths.len() * 2 != grid.points.len() {
+        return None;
+    }
+    // The mesh's own perspective, as much of it as the window's matrix does
+    // not bring: two would foreshorten it twice, and one that stopped at the
+    // first hint of the other would flatten the bend as a tilt begins.
+    // `tests::a_tilt_coming_or_going_does_not_pop_a_bent_window`.
+    #[expect(clippy::cast_possible_truncation, reason = "a distance in pixels")]
+    let lens = if grid.lens > 0.0 {
+        (1.0 / grid.lens as f32 - matrix.foreshortening()).max(0.0)
+    } else {
+        0.0
+    };
     // The point the matrix turns about, and the point the projection is
     // measured from. `(0.5, 0.5)` is the rect's centre, which is what this
     // computed before `pivot` existed and is what every flat window still
@@ -418,7 +509,18 @@ pub(crate) fn mesh_grid(
                 grid.points.get(at + 1)? + shift.y,
             );
             #[expect(clippy::cast_possible_truncation, reason = "screen-sized floats")]
-            let [x, y, w] = matrix.homogeneous((x - centre_x) as f32, (y - centre_y) as f32, 0.0);
+            let (x, y) = ((x - centre_x) as f32, (y - centre_y) as f32);
+            #[expect(clippy::cast_possible_truncation, reason = "a depth in pixels")]
+            let z = grid.depths.get(at / 2).map_or(0.0, |depth| *depth as f32);
+            let near = if deep {
+                // The bend's depth alone. The tilt's is its matrix's to
+                // foreshorten or not, as it is for a flat window.
+                (matrix.depth(x, y, z) - matrix.depth(x, y, 0.0)) * lens
+            } else {
+                0.0
+            };
+            let [x, y, w] = matrix.homogeneous(x, y, z);
+            let w = w - near;
             #[expect(clippy::cast_possible_truncation, reason = "unit square floats")]
             points.push(Unseen {
                 x,
@@ -435,6 +537,7 @@ pub(crate) fn mesh_grid(
     // less thing to get wrong.
     let at = |column: u32, row: u32| points.get((row * (columns + 1) + column) as usize).copied();
     let mut vertices = Vec::with_capacity((columns * rows * 6) as usize);
+    let mut sorted: Vec<[Unseen; 3]> = Vec::new();
     for row in 0..rows {
         for column in 0..columns {
             let top_left = at(column, row)?;
@@ -445,9 +548,22 @@ pub(crate) fn mesh_grid(
                 [top_left, top_right, bottom_right],
                 [top_left, bottom_right, bottom_left],
             ] {
-                in_front(triangle, place, &mut vertices);
+                if deep {
+                    sorted.push(triangle);
+                } else {
+                    in_front(triangle, place, &mut vertices);
+                }
             }
         }
+    }
+    // A window folded over itself: what is farther from the viewer first, so
+    // what is nearer is drawn over it, as there is no depth buffer. Equal
+    // ones keep the grid's order.
+    // `tests::what_is_nearer_the_viewer_is_drawn_last`.
+    let away = |triangle: &[Unseen; 3]| triangle.iter().map(|point| point.w).sum::<f32>();
+    sorted.sort_by(|a, b| away(b).total_cmp(&away(a)));
+    for triangle in sorted {
+        in_front(triangle, place, &mut vertices);
     }
     Some(Mesh { vertices })
 }
@@ -575,6 +691,8 @@ pub(crate) fn oracle_grid(
         rows,
         part,
         points,
+        depths: Vec::new(),
+        lens: 0.0,
     }
 }
 
@@ -625,6 +743,7 @@ impl RenderElement<GlesRenderer> for Warp {
         }
         let projection = *frame.projection();
         let texture = self.texture.tex_id();
+        let old = self.old.as_ref().map(GlesTexture::tex_id);
         let vertices = self.mesh.interleaved();
         let (program, alpha) = (self.program, self.alpha);
         // Only the damage, each rectangle under its own scissor: the damage is
@@ -655,7 +774,11 @@ impl RenderElement<GlesRenderer> for Warp {
                     Some((pixels, uniforms, names)) => pixels.draw_warp(
                         gl,
                         &projection,
-                        &[texture],
+                        crate::effect::gl::Pictures {
+                            capture: texture,
+                            old,
+                            beneath: None,
+                        },
                         &vertices,
                         alpha,
                         uniforms,
@@ -981,6 +1104,209 @@ mod tests {
         assert_eq!(gone.bounds().size.w * gone.bounds().size.h, 0);
     }
 
+    /// A 200 by 100 window at (300, 400) in cells of 2 by 1, its columns at
+    /// these depths, seen from 1000 away.
+    fn leaning(depths: [f64; 3]) -> super::Grid {
+        let mut points = Vec::new();
+        for y in [400.0, 500.0] {
+            for x in [300.0, 400.0, 500.0] {
+                points.extend([x, y]);
+            }
+        }
+        super::Grid {
+            cols: 2,
+            rows: 1,
+            part: super::UnitRect::WHOLE,
+            points,
+            depths: [depths, depths].concat(),
+            lens: 1000.0,
+        }
+    }
+
+    /// `grid` on a screen at the origin, its window leaning by `matrix`.
+    fn drawn(grid: &super::Grid, matrix: Mat4) -> super::Mesh {
+        let rect = Rectangle::<f64, Logical>::new((300.0, 400.0).into(), (200.0, 100.0).into());
+        super::mesh_grid(grid, (0.0, 0.0).into(), rect, matrix, (0.5, 0.5), 1.0).expect("a mesh")
+    }
+
+    /// **A point on a bent window is found where it was drawn** (#197): every
+    /// grid point of a window leaning back is found at its own place in the
+    /// texture, the middle of a cell by the perspective and not by halves, a
+    /// point past the shape is on nothing, and where the window is folded
+    /// over itself what is nearer the viewer has the point.
+    #[test]
+    fn a_point_on_a_bent_window_is_found_where_it_was_drawn() {
+        use super::{Grid, UnitRect, mesh_grid};
+        let leaning = Grid {
+            cols: 1,
+            rows: 1,
+            part: UnitRect::WHOLE,
+            points: vec![100.0, 100.0, 300.0, 100.0, 100.0, 300.0, 300.0, 300.0],
+            depths: vec![-1000.0, -1000.0, 0.0, 0.0],
+            lens: 1000.0,
+        };
+        let rect = Rectangle::new((100.0, 100.0).into(), (200.0, 200.0).into());
+        let mesh = mesh_grid(
+            &leaning,
+            (0.0, 0.0).into(),
+            rect,
+            Mat4::IDENTITY,
+            (0.5, 0.5),
+            1.0,
+        )
+        .expect("a mesh");
+        // The top edge is twice as far away, so half as wide and half as far
+        // from the middle: drawn from (150, 150) to (250, 150).
+        let near = |got: Option<(f64, f64)>, want: (f64, f64)| {
+            let (u, v) = got.expect("on the window");
+            assert!(
+                (u - want.0).abs() < 1e-4 && (v - want.1).abs() < 1e-4,
+                "({u}, {v}) for {want:?}"
+            );
+        };
+        near(mesh.texture_at((150.5, 150.0)), (0.005, 0.0));
+        near(mesh.texture_at((200.0, 299.99)), (0.5, 0.99997));
+        // Two thirds of the way down the picture is half way down the window.
+        near(mesh.texture_at((200.0, 200.0)), (0.5, 0.5));
+        assert_eq!(mesh.texture_at((110.0, 160.0)), None, "beside it");
+        assert_eq!(mesh.texture_at((200.0, 140.0)), None, "above it");
+
+        let folded = Grid {
+            cols: 2,
+            rows: 1,
+            part: UnitRect::WHOLE,
+            points: vec![
+                0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 100.0, 100.0, 100.0, 0.0, 100.0,
+            ],
+            depths: vec![10.0, 5.0, 0.0, 10.0, 5.0, 0.0],
+            lens: 1.0e5,
+        };
+        let mesh = mesh_grid(
+            &folded,
+            (0.0, 0.0).into(),
+            Rectangle::new((0.0, 0.0).into(), (200.0, 100.0).into()),
+            Mat4::IDENTITY,
+            (0.5, 0.5),
+            1.0,
+        )
+        .expect("a mesh");
+        let (u, _) = mesh.texture_at((40.0, 50.0)).expect("on it");
+        assert!((u - 0.2).abs() < 1e-3, "the nearer half has it: {u}");
+    }
+
+    /// **A grid of no depth is the flat grid**, vertex for vertex, whatever
+    /// the lens, and one that answers depths of nothing is where it is.
+    #[test]
+    fn a_grid_of_no_depth_is_the_flat_grid() {
+        let flat = super::Grid {
+            depths: Vec::new(),
+            lens: 0.0,
+            ..leaning([0.0; 3])
+        };
+        let plain = drawn(&flat, Mat4::IDENTITY);
+        let lensed = drawn(
+            &super::Grid {
+                lens: 1000.0,
+                ..flat.clone()
+            },
+            Mat4::IDENTITY,
+        );
+        assert_eq!(plain.interleaved(), lensed.interleaved());
+        assert_eq!(
+            plain.interleaved(),
+            drawn(&leaning([0.0; 3]), Mat4::IDENTITY).interleaved()
+        );
+    }
+
+    /// **A point nearer the viewer is drawn larger**: 200 of the 1000 to the
+    /// viewer is a fifth farther from the middle for four fifths of the way,
+    /// its texture foreshortened with it, and `Grid::seen` says the same.
+    #[test]
+    fn a_point_nearer_the_viewer_is_drawn_larger() {
+        let grid = leaning([200.0, 0.0, -250.0]);
+        let mesh = drawn(&grid, Mat4::IDENTITY);
+        let at = |u: f32| {
+            mesh.vertices()
+                .iter()
+                .find(|corner| (corner.u - u).abs() < 1e-6 && corner.v == 0.0)
+                .copied()
+                .expect("a corner")
+        };
+        // The middle is (400, 450): 100 / 0.8 out to the left, 100 / 1.25 to
+        // the right.
+        let (near, far) = (at(0.0), at(1.0));
+        assert!((near.x - 275.0).abs() < 1e-3 && (near.y - 387.5).abs() < 1e-3);
+        assert!((far.x - 480.0).abs() < 1e-3 && (far.y - 410.0).abs() < 1e-3);
+        assert!((near.q - 1.25).abs() < 1e-5 && (far.q - 0.8).abs() < 1e-5);
+        assert_eq!(grid.seen(0, (400.0, 450.0)), Some((275.0, 387.5)));
+        // Under a matrix with a perspective of its own, that one is it.
+        let turned = drawn(&grid, Mat4::perspective(1000.0));
+        for (a, b) in turned.vertices().iter().zip(mesh.vertices()) {
+            assert!((a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2);
+        }
+    }
+
+    /// **A tilt coming or going does not pop a bent window**: a matrix whose
+    /// perspective has all but gone draws the bend as no matrix does, and a
+    /// bend that has all but gone is drawn as the tilt alone is.
+    #[test]
+    fn a_tilt_coming_or_going_does_not_pop_a_bent_window() {
+        let near = |a: &super::Mesh, b: &super::Mesh, what: &str| {
+            // By their place on the window: a deep mesh is sorted.
+            for a in a.vertices() {
+                let b = b
+                    .vertices()
+                    .iter()
+                    .find(|b| (b.u - a.u).abs() + (b.v - a.v).abs() < 1e-6)
+                    .expect("the same point");
+                assert!(
+                    (a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1,
+                    "{what}: ({}, {}) for ({}, {})",
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y
+                );
+            }
+        };
+        let bent = leaning([200.0, 0.0, -250.0]);
+        near(
+            &drawn(&bent, Mat4::perspective(1.0e8)),
+            &drawn(&bent, Mat4::IDENTITY),
+            "a perspective all but gone",
+        );
+        let flat = super::Grid {
+            depths: Vec::new(),
+            lens: 0.0,
+            ..bent
+        };
+        for tilt in [
+            Mat4::rotate_y(0.6),
+            Mat4::rotate_y(0.6).then(Mat4::perspective(5000.0)),
+        ] {
+            near(
+                &drawn(&leaning([0.001, 0.0, 0.001]), tilt),
+                &drawn(&flat, tilt),
+                "a bend all but gone",
+            );
+        }
+    }
+
+    /// **What is nearer the viewer is drawn last**, over what is behind it: a
+    /// window folded in two has no depth buffer to say so.
+    #[test]
+    fn what_is_nearer_the_viewer_is_drawn_last() {
+        let first = |depths| {
+            let mesh = drawn(&leaning(depths), Mat4::IDENTITY);
+            mesh.vertices()[..3]
+                .iter()
+                .map(|corner| corner.u)
+                .fold(0.0_f32, f32::max)
+        };
+        assert!(first([0.0, 0.0, 300.0]) <= 0.5 + 1e-6, "the left is behind");
+        assert!(first([300.0, 0.0, 0.0]) > 0.5, "the right is behind");
+    }
+
     /// **A grid short of its points draws nothing**, rather than a mesh
     /// that reads past what was written.
     #[test]
@@ -991,6 +1317,8 @@ mod tests {
             rows: 2,
             part: super::UnitRect::WHOLE,
             points: vec![0.0; 16],
+            depths: Vec::new(),
+            lens: 0.0,
         };
         assert!(
             super::mesh_grid(
@@ -1087,6 +1415,8 @@ mod tests {
             cols: 2,
             rows: 2,
             part: UnitRect::WHOLE,
+            depths: Vec::new(),
+            lens: 0.0,
             points: vec![
                 0.0, 0.0, 200.0, 0.0, 400.0, 0.0, //
                 50.0, 100.0, 200.0, 100.0, 350.0, 100.0, //

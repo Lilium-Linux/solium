@@ -18,6 +18,8 @@ pub(crate) const KEYS: &[&str] = &[
     "memo",
     "motion_hz",
     "load",
+    "on",
+    "perspective",
 ];
 
 /// Everything under `effects` that is not a rule or a transition.
@@ -53,6 +55,14 @@ pub(crate) struct Settings {
     /// the rules it stands for.
     /// `tests::client_blur_is_a_chain_true_or_false_and_expands_to_its_rules`.
     pub(crate) client_blur: Option<Doc>,
+    /// `effects.on` (#197): what the compositor plays on a window as it
+    /// opens, closes, moves and changes size; nothing unless it says.
+    /// `tests::on_and_perspective_are_read_and_refused_at_their_keys`.
+    pub(crate) on: crate::effect::transitions::Transitions,
+    /// `effects.perspective`: how far from a window the viewer is, logical
+    /// pixels, where a mesh gives its points a depth.
+    /// `tests::on_and_perspective_are_read_and_refused_at_their_keys`.
+    pub(crate) perspective: f64,
 }
 
 /// What `effects.client_blur` is when nothing says: the shipped `blur`.
@@ -113,6 +123,8 @@ impl Default for Settings {
             memo: crate::effect::memo::MemoConfig::default(),
             motion_hz: MOTION_HZ_DEFAULT,
             client_blur: client_blur_default(),
+            on: crate::effect::transitions::Transitions::default(),
+            perspective: crate::present::LENS,
         }
     }
 }
@@ -414,7 +426,21 @@ pub(crate) fn parse(options: &Doc) -> Result<Settings, String> {
             );
         }
     }
+    let on = options.field("on").map_or_else(
+        || Ok(Default::default()),
+        crate::effect::transitions::Transitions::parse,
+    )?;
+    let lenses = crate::effect::transitions::LENSES;
+    let perspective = bounded(
+        options,
+        "perspective",
+        crate::present::LENS,
+        *lenses.start(),
+        *lenses.end(),
+    )?;
     Ok(Settings {
+        on,
+        perspective,
         limits: Limits { params },
         present: Present { failed, on_reload },
         load: wanted,
@@ -643,6 +669,34 @@ mod tests {
         ] {
             let refused = read(bad).expect_err(bad);
             assert!(refused.contains(says), "{bad}: {refused}");
+        }
+    }
+
+    /// **`effects.on` and `effects.perspective` are read, and refused at
+    /// their keys** (#197): nothing plays unless it is said, and a wrong key
+    /// says which it is.
+    #[test]
+    fn on_and_perspective_are_read_and_refused_at_their_keys() {
+        use crate::effect::transitions::Event;
+        let plain = super::parse(&tree("{}")).expect("defaults");
+        assert!(plain.on.plays().next().is_none());
+        assert_eq!(plain.perspective, crate::present::LENS);
+        let set = super::parse(&tree(
+            "{ perspective = 900, on = { close = { 'burn', duration = 400 } } }",
+        ))
+        .expect("parses");
+        assert!(set.on.any(Event::Close) && !set.on.any(Event::Open));
+        assert_eq!(set.perspective, 900.0);
+        for (lua, says) in [
+            ("{ perspective = 5 }", "`effects.perspective`"),
+            ("{ on = { clsoe = 'burn' } }", "`effects.on` has no `clsoe`"),
+            (
+                "{ on = { close = { 'burn', duration = -4 } } }",
+                "`effects.on.close`: `duration` is a number",
+            ),
+        ] {
+            let refused = super::parse(&tree(lua)).expect_err(lua);
+            assert!(refused.contains(says), "{lua}: {refused}");
         }
     }
 }

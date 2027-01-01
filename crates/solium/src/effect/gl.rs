@@ -39,10 +39,36 @@ pub(crate) struct Program {
     /// draws into (nothing, its rasteriser off) so a run needs no complete
     /// framebuffer bound around it; 0 for any other program.
     target: [ffi::types::GLuint; 2],
+    /// How many numbers a mesh program places for each point: 2, or 3 when
+    /// its `sol_mesh` answers a depth (`solium_effects::mesh::has_depth`).
+    stride: usize,
     /// A test program's `.vert`, which `host::tests::Refusing` runs as
     /// `host::tests::test_mesh` reads it.
     #[cfg(test)]
     pub(crate) source: Option<Rc<str>>,
+}
+
+/// What a folder's frag in the warp draws from ([`Program::draw_warp`]), GL
+/// names.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pictures {
+    pub(crate) capture: u32,
+    /// The picture from before, for a frag that reads `sol_old`.
+    pub(crate) old: Option<u32>,
+    /// A backdrop to draw in the window's place, where the frag leaves the
+    /// window (`effect::beneath`).
+    pub(crate) beneath: Option<Glass>,
+}
+
+/// A backdrop beneath a warped window: its texture, the map from the frame's
+/// pixels into it, and the shape it is cut to in the capture's pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glass {
+    pub(crate) texture: u32,
+    pub(crate) map: [f32; 4],
+    pub(crate) rect: [f32; 4],
+    pub(crate) radii: [f32; 4],
+    pub(crate) size: [f32; 2],
 }
 
 /// What a pixel program in the warp reads, beside the capture. `Copy` and
@@ -71,6 +97,15 @@ pub(crate) struct PixelUniforms {
     /// `effects.limits.params` of them (Task 28's `Params`; amended
     /// 2026-10-08, configurable).
     pub(crate) params: super::params::Params,
+    /// `sol_grab` and `sol_lag`: where a moved window is held, in its unit
+    /// square, and how far what hangs from it lags, in logical pixels.
+    pub(crate) grab: [f32; 2],
+    pub(crate) lag: [f32; 2],
+    /// `sol_old`'s box: where this capture's `uv` lands in the picture from
+    /// before, its corner and its size there.
+    pub(crate) old: [f32; 4],
+    /// `sol_axis`, as a mesh is told it (`solium_effects::mesh::axis_index`).
+    pub(crate) axis: i32,
 }
 
 /// What a mesh program reads besides its params: the engine's uniforms, as
@@ -90,6 +125,9 @@ pub(crate) struct MeshUniforms {
     pub(crate) seed: f32,
     pub(crate) scale: f32,
     pub(crate) axis: i32,
+    /// As [`PixelUniforms::grab`] and [`PixelUniforms::lag`].
+    pub(crate) grab: [f32; 2],
+    pub(crate) lag: [f32; 2],
 }
 
 /// The most points one mesh run places: far past any effect's grid (the
@@ -163,6 +201,7 @@ impl Program {
                 uniforms,
                 attributes,
                 target: [0, 0],
+                stride: 2,
                 #[cfg(test)]
                 source: None,
             })
@@ -259,6 +298,11 @@ impl Program {
                 uniforms,
                 attributes: [("position", position), ("uvq", None)],
                 target: [framebuffer, renderbuffer],
+                stride: if solium_effects::mesh::has_depth(vertex[1]) {
+                    3
+                } else {
+                    2
+                },
                 #[cfg(test)]
                 source: None,
             })
@@ -269,8 +313,8 @@ impl Program {
     /// engine's `uniforms`, the params `values` by `names` (as
     /// [`Self::draw_warp`] sets them), one point for each of the grid's
     /// `(cols + 1) × (rows + 1)` corners, row by row from the top-left, with
-    /// nothing drawn; and read back, x and y for each. What smithay expects
-    /// is put back.
+    /// nothing drawn; and read back, x and y for each, and the depth after
+    /// them for a mesh that answers one. What smithay expects is put back.
     ///
     /// # Safety
     /// The context the program was made in is current.
@@ -298,6 +342,8 @@ impl Program {
             }
         }
         let bytes = isize::try_from(points * 2 * std::mem::size_of::<f32>()).unwrap_or(0);
+        let placed = points * self.stride;
+        let placed_bytes = isize::try_from(placed * std::mem::size_of::<f32>()).unwrap_or(0);
         let count = i32::try_from(points).unwrap_or(0);
         // SAFETY: the caller's contract; every name is made and given back
         // here, but the program's own.
@@ -326,6 +372,11 @@ impl Program {
             float("sol_direction", uniforms.direction);
             float("sol_seed", uniforms.seed);
             float("sol_scale", uniforms.scale);
+            for (name, v) in [("sol_grab", uniforms.grab), ("sol_lag", uniforms.lag)] {
+                if let Some(location) = at(name) {
+                    gl.Uniform2f(location, v[0], v[1]);
+                }
+            }
             if let Some(location) = at("sol_axis") {
                 gl.Uniform1i(location, uniforms.axis);
             }
@@ -357,7 +408,7 @@ impl Program {
             gl.BindBuffer(ffi::TRANSFORM_FEEDBACK_BUFFER, feedback);
             gl.BufferData(
                 ffi::TRANSFORM_FEEDBACK_BUFFER,
-                bytes,
+                placed_bytes,
                 std::ptr::null(),
                 ffi::STREAM_READ,
             );
@@ -369,7 +420,12 @@ impl Program {
             gl.Disable(ffi::RASTERIZER_DISCARD);
             let error = gl.GetError();
             let mapped = if error == ffi::NO_ERROR {
-                gl.MapBufferRange(ffi::TRANSFORM_FEEDBACK_BUFFER, 0, bytes, ffi::MAP_READ_BIT)
+                gl.MapBufferRange(
+                    ffi::TRANSFORM_FEEDBACK_BUFFER,
+                    0,
+                    placed_bytes,
+                    ffi::MAP_READ_BIT,
+                )
             } else {
                 std::ptr::null_mut()
             };
@@ -380,7 +436,7 @@ impl Program {
             } else if mapped.is_null() {
                 Err("the GPU gave its mesh's points no buffer to read".to_owned())
             } else {
-                let floats: &[f32] = std::slice::from_raw_parts(mapped.cast::<f32>(), points * 2);
+                let floats: &[f32] = std::slice::from_raw_parts(mapped.cast::<f32>(), placed);
                 let read = floats.to_vec();
                 gl.UnmapBuffer(ffi::TRANSFORM_FEEDBACK_BUFFER);
                 Ok(read)
@@ -409,6 +465,7 @@ impl Program {
             uniforms: Rc::from([]),
             attributes: [("position", None), ("uvq", None)],
             target: [0, 0],
+            stride: 2,
             source: None,
         }
     }
@@ -448,8 +505,12 @@ impl Program {
     /// Draw `vertices` (x, y, u·q, v·q, q per vertex, physical pixels)
     /// through `projection` as the warp draws them, with this program, a
     /// folder's frag compiled for the warp (`glsl::WARP_VERTEX`, the prelude
-    /// for `Host::Warp`): `textures[0]` is the capture, `sol_tex`, on unit 0,
-    /// each further one on the next unit; `uniforms` and `alpha` set; once,
+    /// for `Host::Warp`): `pictures.capture` is the capture, `sol_tex`, on
+    /// unit 0, and `old` the picture from before, `sol_old`, on unit 1 for a
+    /// frag that reads one (the capture itself where there is none, so a frag
+    /// meant for a size change draws the window anywhere else); or `beneath`,
+    /// a backdrop drawn where the frag leaves the window; `uniforms` and
+    /// `alpha` set; once,
     /// or once under each of `scissors`, then what smithay expects put back.
     /// `params` names `uniforms.params`' slots in order (`p_<name>`, a
     /// `vec4` four slots of one name), each set as the program declares it:
@@ -467,7 +528,7 @@ impl Program {
         &self,
         gl: &ffi::Gles2,
         projection: &[f32; 9],
-        textures: &[u32],
+        pictures: Pictures,
         vertices: &[f32],
         alpha: f32,
         uniforms: &PixelUniforms,
@@ -502,8 +563,39 @@ impl Program {
                 }
             };
             float("alpha", alpha);
-            for (unit, texture) in textures.iter().enumerate() {
-                super::warp::bind_texture(gl, u32::try_from(unit).unwrap_or(0), *texture);
+            let Pictures {
+                capture: texture,
+                old,
+                beneath,
+            } = pictures;
+            // Beneath the window, its effect is asked what it leaves of it
+            // and reads no picture at all.
+            float("sol_beneath", if beneath.is_some() { 1.0 } else { 0.0 });
+            if let Some(glass) = beneath {
+                super::warp::bind_texture(gl, 0, glass.texture);
+                vec4("sol_beneath_map", glass.map);
+                vec4("sol_beneath_rect", glass.rect);
+                vec4("sol_beneath_radii", glass.radii);
+                vec2("sol_beneath_size", glass.size);
+            } else {
+                super::warp::bind_texture(gl, 0, texture);
+            }
+            if let Some(location) = at("sol_beneath_sampler") {
+                gl.Uniform1i(location, 0);
+            }
+            let reads_old = at("sol_old_sampler").filter(|_| beneath.is_none());
+            if let Some(location) = reads_old {
+                super::warp::bind_texture(gl, 1, old.unwrap_or(texture));
+                gl.Uniform1i(location, 1);
+                vec4(
+                    "sol_old_box",
+                    if old.is_some() {
+                        uniforms.old
+                    } else {
+                        [0.0, 0.0, 1.0, 1.0]
+                    },
+                );
+                vec4("sol_old_clamp", [0.0, 0.0, 1.0, 1.0]);
             }
             gl.ActiveTexture(ffi::TEXTURE0);
             if let Some(location) = at("sol_tex_sampler") {
@@ -522,15 +614,22 @@ impl Program {
             float("sol_direction", uniforms.direction);
             float("sol_seed", uniforms.seed);
             float("sol_time", uniforms.time);
+            vec2("sol_grab", uniforms.grab);
+            vec2("sol_lag", uniforms.lag);
+            if let Some(location) = at("sol_axis") {
+                gl.Uniform1i(location, uniforms.axis);
+            }
             set_params(gl, self, uniforms.params.as_slice(), params);
 
             gl.Enable(ffi::BLEND);
             gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
             super::warp::triangles(gl, (self.buffer, position, uvq), vertices, scissors);
-            for unit in (0..textures.len()).rev() {
-                gl.ActiveTexture(ffi::TEXTURE0 + u32::try_from(unit).unwrap_or(0));
+            if reads_old.is_some() {
+                gl.ActiveTexture(ffi::TEXTURE1);
                 gl.BindTexture(ffi::TEXTURE_2D, 0);
             }
+            gl.ActiveTexture(ffi::TEXTURE0);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
             gl.UseProgram(0);
         }
     }

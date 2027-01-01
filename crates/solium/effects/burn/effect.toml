@@ -1,0 +1,18 @@
+# The burn: the window eaten away by a fire that starts along its bottom edge,
+# a glowing rim at its front, the paper charred just ahead of it, and embers
+# thrown up past the window as it goes. Pixels alone: the window stands where
+# it is. Played backwards, the same file brings a window in.
+api = 2
+duration = 650
+easing = "inOutQuad"
+inputs = ["self"]
+frag = "burn.frag"
+# Where the embers fly past the window.
+bleed = "embers"
+
+[params]
+grain = { default = 90, min = 4 }                # the size of a patch the fire eats, in pixels
+rise = { default = 0.55, min = 0, max = 1 }      # 1 burns evenly from the bottom up, 0 in patches all over
+rim = { default = 0.07, min = 0.005, max = 0.5 } # how wide the glow at its front is, against the whole burn
+colour = { default = [1.0, 0.42, 0.08, 1.0] }    # the fire's colour; the last, how bright it is
+embers = { default = 48, min = 0, max = 400 }    # how far past the window the embers fly, in pixels; 0 throws none

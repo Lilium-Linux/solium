@@ -464,6 +464,130 @@ pub(crate) fn standing_job(
     })
 }
 
+/// The job for a window whose client went while an effect plays it out and
+/// that was never captured alive: one that closed itself, drawn from its last
+/// picture (`render::remains_in_capture`) into the pane's own capture, where
+/// it stays for the rest of the effect.
+/// `state::tests::real_client::reflow_on_close::transitions::a_window_that_closes_itself_plays_its_closing`.
+pub(crate) fn remains_job(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    pane: PaneId,
+    scale: f64,
+    slots: &crate::effect::plan::Slots,
+    client_opacity: f32,
+) -> Option<Job> {
+    let outer = state.pane_outer_of(pane)?.size;
+    let (size, corner) = pane_capture(outer, crate::render::capture_bleed(state, pane), scale);
+    let elements = crate::render::remains_in_capture(
+        state,
+        renderer,
+        pane,
+        corner,
+        scale,
+        slots,
+        client_opacity,
+    );
+    if elements.is_empty() {
+        return None;
+    }
+    let kind = crate::keyed::Kind::Pane;
+    let inputs = crate::keyed::Inputs::of(kind, size, scale, &elements);
+    Some(Job {
+        into: HeldIn::Pane(pane, kind),
+        size,
+        scale,
+        elements,
+        inputs,
+    })
+}
+
+/// The job for a pane's picture from before its size changed: the window as
+/// it `was`, and over it, when the change caught another part of the way,
+/// what of the picture before that one was still shown, so what is on screen
+/// is what the next crossfade starts from and not the window without it.
+/// `state::tests::real_client::reflow_on_close::transitions::a_size_change_crossfades_and_waits_for_no_commit`.
+pub(crate) fn old_job(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    pane: PaneId,
+    window: &Window,
+    was: Size<i32, Logical>,
+    scale: f64,
+) -> Option<Job> {
+    let bleed = crate::render::capture_bleed(state, pane);
+    let (size, corner) = pane_capture(was, bleed, scale);
+    let mut elements: Vec<crate::render::Element> = state
+        .panes
+        .get(pane)
+        .and_then(|held| held.captures().before())
+        .map(|(target, id, share, earlier)| {
+            let (at, drawn) = laid_over(earlier, was, bleed);
+            let texture = target.size();
+            crate::render::Element::Screen(
+                smithay::backend::renderer::element::texture::TextureRenderElement::from_static_texture(
+                    id.clone(),
+                    renderer.context_id(),
+                    (
+                        f64::from(corner.x) + at.x * scale,
+                        f64::from(corner.y) + at.y * scale,
+                    ),
+                    target.texture().clone(),
+                    1,
+                    Transform::Normal,
+                    Some(share),
+                    Some(Rectangle::from_size(
+                        (f64::from(texture.w), f64::from(texture.h)).into(),
+                    )),
+                    Some(drawn),
+                    None,
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                ),
+            )
+        })
+        .into_iter()
+        .collect();
+    let window = crate::render::window_as_it_was(state, renderer, window, scale, corner, was);
+    if window.is_empty() {
+        return None;
+    }
+    elements.extend(window);
+    let kind = crate::keyed::Kind::Old;
+    let inputs = crate::keyed::Inputs::of(kind, size, scale, &elements);
+    Some(Job {
+        into: HeldIn::Pane(pane, kind),
+        size,
+        scale,
+        elements,
+        inputs,
+    })
+}
+
+/// Where a picture of a window of size `earlier`, its `bleed` around it, goes
+/// from the corner of one of size `was`, logical pixels: window over window.
+/// `tests::an_earlier_picture_is_laid_window_over_window`.
+fn laid_over(
+    earlier: Size<i32, Logical>,
+    was: Size<i32, Logical>,
+    bleed: crate::style::Bleed,
+) -> (Point<f64, Logical>, Size<i32, Logical>) {
+    let grown = crate::render::bled(Rectangle::from_size(earlier), bleed);
+    let across = f64::from(was.w) / f64::from(earlier.w.max(1));
+    let down = f64::from(was.h) / f64::from(earlier.h.max(1));
+    (
+        (
+            f64::from(grown.loc.x) * across,
+            f64::from(grown.loc.y) * down,
+        )
+            .into(),
+        Size::<f64, Logical>::from((
+            f64::from(grown.size.w) * across,
+            f64::from(grown.size.h) * down,
+        ))
+        .to_i32_round(),
+    )
+}
+
 /// A warped pane's popups, captured at the rectangle they cover, and their
 /// part of the pane's unit square. `None` when it has none open.
 ///
@@ -1022,6 +1146,23 @@ mod tests {
     /// What a texture costs, at four bytes a pixel.
     fn bytes(size: Size<i32, Physical>) -> i64 {
         i64::from(size.w) * i64::from(size.h) * 4
+    }
+
+    /// **An earlier picture is laid window over window**: one of 200 by 100
+    /// with 10 around it, over a window of 400 by 50, begins two bleeds to
+    /// the left of it and half of one above.
+    #[test]
+    fn an_earlier_picture_is_laid_window_over_window() {
+        let bleed = crate::style::Bleed {
+            top: 10,
+            right: 10,
+            bottom: 10,
+            left: 10,
+        };
+        assert_eq!(
+            super::laid_over((200, 100).into(), (400, 50).into(), bleed),
+            ((-20.0, -5.0).into(), (440, 60).into())
+        );
     }
 
     /// **The scale is not separately part of a target's size, and does not

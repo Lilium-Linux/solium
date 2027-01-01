@@ -114,11 +114,25 @@ impl Solium {
         // drawn while it is closed, and the present that put it away is kept,
         // so a close it refuses leaves it put away where it was.
         // `tests::real_client::reflow_on_close::minimize::a_close_a_minimized_window_refuses_leaves_it_put_away`.
+        let mut took = None;
         if !pane.minimized() {
-            present::close(pane, outer, now);
+            took = self.close_with_effect(id, outer, now);
         }
         if let Some(pane) = self.panes.get_mut(id) {
-            pane.begin_closing(now + present::CLOSING);
+            // The application is asked as soon as it ever was, or sooner for
+            // a shorter effect: a longer one plays on over the window it is
+            // tearing down, and over its last picture once it has
+            // (`tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`).
+            // With no application yet there is nobody to ask, and that
+            // moment is when the window goes: as its effect ends
+            // (`tests::real_client::reflow_on_close::transitions::a_loading_window_closed_by_hand_plays_its_effect_out`).
+            let asks = match took {
+                None => present::CLOSING,
+                Some(took) if pane.client().is_none() => took,
+                Some(took) => took.min(present::CLOSING),
+            };
+            pane.begin_closing(now + asks);
+            pane.set_lands_at(took.map(|took| now + took));
         }
         // **In front for its fade** (#128's review, findings 2 and 6). The
         // layout is about to move a neighbour into this window's space, and the
@@ -263,7 +277,15 @@ impl Solium {
             // `mark_asked`, so the window is still `leaving` in the snapshot,
             // as it is until `close` or `refused`.
             // `with_reflow_on_close_when_landed_the_grid_waits_for_the_close_to_land`.
-            self.trigger_close_landed(id);
+            //
+            // An effect longer than the plain fade lands later, and is told
+            // then (`Self::settle_landed`).
+            if let Some(pane) = self.panes.get_mut(id)
+                && pane.lands_at().is_none_or(|at| now >= at)
+            {
+                pane.set_lands_at(None);
+                self.trigger_close_landed(id);
+            }
             // **And the keyboard leaves with the pixels.** After `mark_asked`,
             // not before: `stop_closing` above has already cleared the other
             // half of `Pane::leaving`, so until this line the pane would still
@@ -430,6 +452,26 @@ impl Solium {
         self.panes.iter().any(|pane| pane.asked_at().is_some())
     }
 
+    /// Tell the scripts of every close whose effect has played out since its
+    /// application was asked: what `settle_closing` told of a plain one as it
+    /// asked. The window is held gone from here on, as it is there.
+    /// `tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`.
+    pub(crate) fn settle_landed(&mut self, now: std::time::Duration) {
+        let landed: Vec<crate::pane::PaneId> = self
+            .panes
+            .iter()
+            .filter(|pane| pane.asked_at().is_some())
+            .filter(|pane| pane.lands_at().is_some_and(|at| now >= at))
+            .map(Pane::id)
+            .collect();
+        for id in landed {
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.set_lands_at(None);
+            }
+            self.trigger_close_landed(id);
+        }
+    }
+
     /// Put a window that was asked to close back on screen, and stop waiting on
     /// it.
     ///
@@ -517,9 +559,13 @@ impl Solium {
         // would be a transform playing and so draw it, and the present that
         // put it away kept (#30). `close_pane` started no fade on it.
         // `tests::real_client::reflow_on_close::minimize::a_close_a_minimized_window_refuses_leaves_it_put_away`.
-        if !pane.minimized()
-            && !present::clear(pane, outer, now, RETURN, solium_animation::Curve::OutCubic)
-        {
+        //
+        // One that left through an effect comes back through it, from as far
+        // as it had got.
+        // `tests::real_client::reflow_on_close::transitions::a_refused_close_plays_its_effect_back`.
+        let (took, easing) =
+            present::way_back(pane, now).unwrap_or((RETURN, solium_animation::Curve::OutCubic));
+        if !pane.minimized() && !present::clear(pane, outer, now, took, easing) {
             if let (Some(owed), Some(pane)) = (owed, self.panes.get_mut(id)) {
                 pane.owe_let_go(owed);
             }
@@ -528,6 +574,7 @@ impl Solium {
         if let Some(pane) = self.panes.get_mut(id) {
             pane.forget_asked();
             pane.stop_closing();
+            pane.set_lands_at(None);
             // And the debt, with the timers it was standing in for. Nothing is
             // owed once the transform has been restored, and leaving it set
             // would have `settle_closing` retry a give-back that already
@@ -851,7 +898,12 @@ impl Solium {
         let since = fading.map_or(now, |due| due.saturating_sub(present::CLOSING));
         // **Nothing left to fade** once that close has landed: the window has
         // been held at opacity zero since, waiting for its client to answer.
-        let landed = pane.asked_at().is_some();
+        // A closing's effect longer than the plain fade is still playing when
+        // the client goes, and plays on over what it left.
+        // `tests::real_client::reflow_on_close::transitions::a_client_that_goes_mid_effect_leaves_on_that_effect`.
+        let asked = pane.asked_at().is_some();
+        let lands = pane.lands_at();
+        let landed = asked && lands.is_none_or(|at| now >= at);
         let keep = if !pane.managed() || landed {
             // A menu, a tooltip or a drag icon goes the way a Wayland popup
             // does, at once.
@@ -879,11 +931,18 @@ impl Solium {
         } else {
             Vec::new()
         };
-        if keep.is_some()
-            && fading.is_none()
-            && let Some(pane) = self.panes.get(id)
-        {
-            present::close(pane, outer, now);
+        let mut until = lands.unwrap_or(since + crate::pane::LEAVING);
+        if keep.is_some() && fading.is_none() && !asked {
+            // What it was drawn from under whatever it was doing, a drag say,
+            // was captured with that effect's room round it and not its
+            // closing's: played on from, it would be drawn at another size.
+            // It is captured afresh, from what it left
+            // (`tests::real_client::reflow_on_close::transitions::a_client_that_goes_is_captured_again_unless_its_closing_was`).
+            crate::offscreen::release(self, id);
+            until = now
+                + self
+                    .close_with_effect(id, outer, now)
+                    .unwrap_or(crate::pane::LEAVING);
         }
         // Where the layout has every other window, so what it grows into this
         // one's space at `close` can be put under the fade. Only when there
@@ -949,6 +1008,7 @@ impl Solium {
         );
         pane.leave(Left {
             since,
+            until,
             outer,
             geometry,
             groups,

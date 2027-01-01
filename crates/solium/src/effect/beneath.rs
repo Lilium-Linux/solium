@@ -202,6 +202,9 @@ pub(crate) struct Beneath {
     alpha: f32,
     program: BeneathProgram,
     bounds: Rectangle<i32, Physical>,
+    /// The frag the window above is drawn through, which this goes through
+    /// too: what of the window it has burnt away, it has of the glass.
+    pixels: Option<crate::warp::Pixels>,
 }
 
 impl Beneath {
@@ -223,7 +226,14 @@ impl Beneath {
             mask: *mask,
             alpha: alpha * under.opacity,
             program,
+            pixels: None,
         }
+    }
+
+    /// The same, through the frag its window is drawn through, if it is.
+    /// `dev/wirecheck` draws one on a GPU.
+    pub(crate) fn with_pixels(self, pixels: Option<crate::warp::Pixels>) -> Self {
+        Self { pixels, ..self }
     }
 }
 
@@ -323,13 +333,24 @@ impl RenderElement<GlesRenderer> for Beneath {
         damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        let map = [
+            self.map.mul[0],
+            self.map.mul[1],
+            self.map.add[0],
+            self.map.add[1],
+        ];
+        if let Some(pixels) = &self.pixels {
+            let glass = crate::effect::gl::Glass {
+                texture: self.texture.tex_id(),
+                map,
+                rect: self.mask.rect,
+                radii: self.mask.radii,
+                size: self.mask.size,
+            };
+            return under_pixels(frame, (dst, damage), pixels, glass, &self.mesh, self.alpha);
+        }
         let draw = Draw::Backdrop {
-            map: [
-                self.map.mul[0],
-                self.map.mul[1],
-                self.map.add[0],
-                self.map.add[1],
-            ],
+            map,
             alpha: self.alpha,
         };
         through(
@@ -439,6 +460,51 @@ fn through(
                 &vertices,
                 draw,
                 (mask.rect, mask.radii, mask.size),
+                &scissors,
+            );
+        }
+    })
+}
+
+/// One backdrop through the frag its window is drawn through.
+fn under_pixels(
+    frame: &mut GlesFrame<'_, '_>,
+    (dst, damage): (Rectangle<i32, Physical>, &[Rectangle<i32, Physical>]),
+    (program, uniforms, params): &crate::warp::Pixels,
+    glass: crate::effect::gl::Glass,
+    mesh: &Mesh,
+    alpha: f32,
+) -> Result<(), GlesError> {
+    if damage.is_empty() {
+        return Ok(());
+    }
+    let projection = *frame.projection();
+    let vertices = mesh.interleaved();
+    frame.with_context(|gl| {
+        let mut viewport = [0_i32; 4];
+        // SAFETY: as in `through`, and the program was compiled on this
+        // renderer's context by the effect host.
+        unsafe {
+            gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+            let scissors: Vec<[i32; 4]> = damage
+                .iter()
+                .map(|rect| {
+                    let rect = Rectangle::new(dst.loc + rect.loc, rect.size);
+                    crate::warp::scissor_box(&projection, viewport, rect)
+                })
+                .collect();
+            program.draw_warp(
+                gl,
+                &projection,
+                crate::effect::gl::Pictures {
+                    capture: glass.texture,
+                    old: None,
+                    beneath: Some(glass),
+                },
+                &vertices,
+                alpha,
+                uniforms,
+                params,
                 &scissors,
             );
         }

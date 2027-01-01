@@ -298,17 +298,12 @@ pub(crate) fn draw_texture(
     src: Rectangle<f64, BufferCoords>,
     dst: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
+    transform: Transform,
     alpha: f32,
     clip: &Clip,
     programs: &crate::pass::ClipPrograms,
 ) -> Result<(), GlesError> {
-    let tex = texture_mat(
-        src,
-        dst,
-        texture.size(),
-        Transform::Normal,
-        texture.is_y_inverted(),
-    );
+    let tex = texture_mat(src, dst, texture.size(), transform, texture.is_y_inverted());
     let Some(to_geo) = input_to_geo(tex, dst, clip) else {
         return frame.render_texture_from_to(
             texture,
@@ -316,7 +311,7 @@ pub(crate) fn draw_texture(
             dst,
             damage,
             &[],
-            Transform::Normal,
+            transform,
             alpha,
             None,
             &[],
@@ -328,7 +323,7 @@ pub(crate) fn draw_texture(
         dst,
         damage,
         &[],
-        Transform::Normal,
+        transform,
         alpha,
         Some(&programs.texture),
         &uniforms(clip, to_geo),
@@ -384,7 +379,7 @@ pub(crate) fn solid_to_geo(dst: Rectangle<i32, Physical>, clip: &Clip) -> Option
 /// A flat `colour` over `dst`, through `clip`, by the solid program: what a
 /// single-pixel surface and a background strip both are. `None` when the
 /// matrix cannot be inverted, for the caller to draw the colour square.
-fn draw_solid(
+pub(crate) fn draw_solid(
     frame: &mut GlesFrame<'_, '_>,
     programs: &crate::pass::ClipPrograms,
     clip: &Clip,

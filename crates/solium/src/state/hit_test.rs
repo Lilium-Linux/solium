@@ -499,7 +499,7 @@ impl Solium {
         // Never over a window that has gone: a close button lighting up as
         // the cursor crosses a pane fading out offers a press that nothing
         // will take (`a_window_that_left_is_nobodys_to_find`).
-        if self.panes.get(id).is_some_and(Pane::ghost) {
+        if self.panes.get(id).is_some_and(Pane::out_of_reach) {
             return false;
         }
         let Some(outer) = self.pane_outer_of(id) else {
@@ -626,10 +626,15 @@ impl Solium {
         // `on_two_monitors_a_press_on_the_right_monitor_reaches_what_it_draws`
         // asks both. Nor has what is left of a window whose client has gone:
         // `a_window_that_left_is_nobodys_to_find`.
-        if !shown_at(outer, pane.ghost(), location, screens) {
+        if !shown_at(outer, pane.out_of_reach(), location, screens) {
             return PaneHit::Miss;
         }
         let drawn = self.drawn_at(pane, outer, now);
+        // Where on the flat window the point on the bent one is: off it, it
+        // has neither chrome nor a border round it there.
+        let Some(location) = self.through_mesh(pane, &drawn, location) else {
+            return PaneHit::Miss;
+        };
         let in_outer = present::to_window_space(drawn, outer, location) - outer.loc.to_f64();
 
         // Only a *built* frame has a band to press. A pane reserving room for
@@ -697,6 +702,58 @@ impl Solium {
         })
     }
 
+    /// Where a point on the screen is on a window that is bent: the point of
+    /// the flat window, in `drawn`'s rectangle, whose picture the last pass
+    /// drew there, or `None` where it drew nothing of the window. The mesh is
+    /// that pass's own (`Presented`), read back from the GPU for the drawing,
+    /// so a press goes by what is on the screen. The point itself for every
+    /// window that is not drawn through a geometry effect, which is asked one
+    /// look into a map that is empty then.
+    ///
+    /// Its chrome, its client, its frame and its popups' parent are all asked
+    /// at the answer. What is not: a grab under way, whose surface keeps the
+    /// origin the press gave it, and the window manager's own `window-at`, which goes by the
+    /// rectangle; `effects/README.md` says both.
+    /// `tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
+    pub(crate) fn through_mesh(
+        &self,
+        pane: &Pane,
+        drawn: &Frame,
+        location: Point<f64, Logical>,
+    ) -> Option<Point<f64, Logical>> {
+        let Some(bent) = self.presented.bent(pane.id()) else {
+            return Some(location);
+        };
+        let (u, v) = bent.unbent(location)?;
+        Some(
+            (
+                drawn.rect.loc.x + u * drawn.rect.size.w,
+                drawn.rect.loc.y + v * drawn.rect.size.h,
+            )
+                .into(),
+        )
+    }
+
+    /// Whether `pane` owns the pixel at `location`: [`owns`], asked of a bent
+    /// one where [`Self::through_mesh`] puts the point.
+    fn drawn_under(
+        &self,
+        pane: &Pane,
+        location: Point<f64, Logical>,
+        now: Duration,
+        screens: &[Rectangle<i32, Logical>],
+    ) -> bool {
+        let outer = self.pane_outer(pane);
+        let drawn = self.drawn_at(pane, outer, now);
+        match self.through_mesh(pane, &drawn, location) {
+            Some(at) if at == location => {
+                owns(outer, pane.out_of_reach(), drawn, location, screens)
+            }
+            Some(at) => shown_at(outer, pane.out_of_reach(), location, screens) && drawn.covers(at),
+            None => false,
+        }
+    }
+
     /// A point in a pane's own space, through the transform it is drawn
     /// with, as [`Self::pane_chrome`] puts a press into it: where its frame's
     /// layers hear the pointer. Wherever the point is, on the pane or not.
@@ -708,6 +765,9 @@ impl Solium {
         let pane = self.panes.get(id)?;
         let outer = self.pane_outer(pane);
         let drawn = self.drawn_at(pane, outer, self.clock.now());
+        let location = self
+            .through_mesh(pane, &drawn, location)
+            .unwrap_or(location);
         Some(present::to_window_space(drawn, outer, location) - outer.loc.to_f64())
     }
 
@@ -759,7 +819,6 @@ impl Solium {
         }
         let screens = self.screens();
         for pane in self.panes_front_first(location) {
-            let outer = self.pane_outer(pane);
             // `covers`, not `rect.contains`: a pane drawn at opacity zero is
             // not on screen and owns no pixel, however solid the rectangle it
             // would be drawn at. See [`present::Frame::covers`], and #127's
@@ -775,13 +834,8 @@ impl Solium {
             // so a script and this walk put the same question to each window --
             // `on_two_monitors_sol_window_at_answers_what_the_right_monitor_draws`.
             // And never of what is left of a window whose client has gone.
-            if !owns(
-                outer,
-                pane.ghost(),
-                self.drawn_at(pane, outer, now),
-                location,
-                &screens,
-            ) {
+            // A bent window owns what it is bent over, [`Self::drawn_under`].
+            if !self.drawn_under(pane, location, now, &screens) {
                 continue;
             }
             // Covered. A pane whose application has not arrived has no window
@@ -953,7 +1007,7 @@ impl Solium {
         // `on_two_monitors_a_press_on_the_right_monitor_reaches_what_it_draws`
         // is this walk. Nor anything of a window whose client has gone:
         // `a_window_that_left_is_nobodys_to_find`.
-        if !shown_at(outer, pane.ghost(), location, screens) {
+        if !shown_at(outer, pane.out_of_reach(), location, screens) {
             return PaneSurface::Miss;
         }
         let frame = self.drawn_at(pane, outer, now);
@@ -975,7 +1029,15 @@ impl Solium {
         // (`PopupPointerGrab::button`). So a visible pane that does not
         // cover the point is still asked about its popups, and only about
         // those. `a_menu_past_its_parents_tile_takes_the_press` pins it.
-        let covered = frame.covers(location);
+        //
+        // A bent window is asked at the place on the flat one the point on
+        // it is, and everything below reads that; off it there are only its
+        // popups, at the point itself.
+        // `tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
+        let pointer = location;
+        let bent = self.through_mesh(pane, &frame, location);
+        let location = bent.unwrap_or(pointer);
+        let covered = bent.is_some() && frame.covers(location);
         // Where a grab its frame holds reaches over the client, the frame
         // has the pointer, and the client none of it (#417).
         if covered
@@ -1084,7 +1146,7 @@ impl Solium {
         match window.surface_under(in_buffer, kind) {
             Some((surface, surface_offset)) => {
                 let in_surface = in_buffer - surface_offset.to_f64();
-                PaneSurface::Surface(surface, location - in_surface)
+                PaneSurface::Surface(surface, pointer - in_surface)
             }
             None => PaneSurface::Miss,
         }
@@ -1185,17 +1247,11 @@ impl Solium {
         let now = self.clock.now();
         let screens = self.screens();
         self.panes_front_first(location).any(|pane| {
-            let outer = self.pane_outer(pane);
-            owns(
-                outer,
-                pane.ghost(),
-                self.drawn_at(pane, outer, now),
-                location,
-                &screens,
-            ) || !matches!(
-                self.pane_surface_at(pane, location, now, &screens),
-                PaneSurface::Miss
-            )
+            self.drawn_under(pane, location, now, &screens)
+                || !matches!(
+                    self.pane_surface_at(pane, location, now, &screens),
+                    PaneSurface::Miss
+                )
         })
     }
 
@@ -1381,7 +1437,7 @@ impl Solium {
             // `a_point_is_on_a_window_only_on_a_monitor_that_draws_it`. A pane
             // with a built frame needs Qt, which this binary's tests cannot
             // start, so this walk is not driven by one.
-            if !shown_at(outer, pane.ghost(), location, &screens) {
+            if !shown_at(outer, pane.out_of_reach(), location, &screens) {
                 return None;
             }
             let drawn = self.drawn_at(pane, outer, now);
@@ -1390,6 +1446,7 @@ impl Solium {
             // wrong is a hover state on a window that is not there rather than
             // a lost click -- but it is the same question as the other three
             // walks and it gets the same answer. See `present::Frame::covers`.
+            let location = self.through_mesh(pane, &drawn, location)?;
             if !drawn.covers(location) {
                 return None;
             }

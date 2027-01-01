@@ -2080,7 +2080,7 @@ fn a_warp_drawn_through_a_folders_frag(renderer: &mut GlesRenderer) -> Result<()
             let projection = *frame.projection();
             // SAFETY: inside the frame's context; the program and texture are its.
             frame.with_context(|gl| unsafe {
-                program.draw_warp(gl, &projection, &[name], &vertices, 1.0, &uniforms, names, &[]);
+                program.draw_warp(gl, &projection, gl::Pictures { capture: name, old: None, beneath: None }, &vertices, 1.0, &uniforms, names, &[]);
             })
         });
         // SAFETY: the program was made in this renderer's context.
@@ -2217,6 +2217,8 @@ fn the_genie_vert_lands_where_the_rust_genie_puts_it(renderer: &mut GlesRenderer
                         seed: 0.0,
                         scale: 1.0,
                         axis: solium_effects::mesh::axis_index(axis),
+                        grab: [0.5, 0.5],
+                        lag: [0.0, 0.0],
                     };
                     // SAFETY: the program was made in this context.
                     let placed = renderer

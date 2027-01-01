@@ -34,6 +34,69 @@ fn newly_unwatched_paths(
         .collect()
 }
 
+/// An effect bound to be played on a window: what a geometry carries of it.
+#[derive(Debug)]
+pub(super) struct BoundToPlay {
+    pub(super) params: crate::effect::geometry::Params,
+    pub(super) pixels: crate::effect::geometry::Params,
+    pub(super) bleed: f64,
+    pub(super) warnings: Vec<String>,
+}
+
+/// [`Solium::bound_to_play`], of a host: what `--check` binds with too.
+/// `check::tests::what_effects_on_names_is_checked`.
+pub(super) fn bind_to_play(
+    effects: &crate::effect::host::Host,
+    limit: usize,
+    name: &str,
+    params: &[(String, solium_effects::spec::Value)],
+) -> Option<(std::path::PathBuf, Result<BoundToPlay, String>)> {
+    let loaded = effects.latest(name)?;
+    let other = loaded
+        .spec()
+        .pixels
+        .as_deref()
+        .and_then(|other| effects.latest(other));
+    let has = |spec: &solium_effects::spec::EffectSpec, param: &str| {
+        spec.params.iter().any(|(name, _)| name == param)
+    };
+    let pixels_have = |param: &str| other.is_some_and(|other| has(other.spec(), param));
+    let mine: Vec<_> = params
+        .iter()
+        .filter(|(param, _)| has(loaded.spec(), param) || !pixels_have(param))
+        .cloned()
+        .collect();
+    let theirs: Vec<_> = params
+        .iter()
+        .filter(|(param, _)| pixels_have(param))
+        .cloned()
+        .collect();
+    let bind = || {
+        let bound = loaded.bind(&mine).map_err(|problem| problem.message)?;
+        let params = crate::effect::geometry::packed(&bound.params, limit)?;
+        // A folder's own frag reads its own params.
+        let pixels = match other {
+            None => params,
+            Some(other) => {
+                crate::effect::host::pack_pixels(other, &theirs, limit).map_err(|problem| {
+                    format!("its pixels, `{}`: {}", other.name(), problem.message)
+                })?
+            }
+        };
+        Ok(BoundToPlay {
+            params,
+            pixels,
+            bleed: bound.bleed,
+            warnings: bound
+                .warnings
+                .into_iter()
+                .map(|warning| warning.message)
+                .collect(),
+        })
+    };
+    Some((loaded.file().to_owned(), bind()))
+}
+
 impl Solium {
     /// Turn what a script aimed at into what the compositor holds: the
     /// anchor, and the effect folder through the host, its params bound and
@@ -71,6 +134,7 @@ impl Solium {
                 present::Anchor::Rect(present::logical((rect.x, rect.y), (rect.w, rect.h)))
             }
             crate::script::Aim::Window(id) => present::Anchor::Pane(*id),
+            crate::script::Aim::Own => present::Anchor::Own,
             crate::script::Aim::Surface(name) => match self.surfaces.named(name) {
                 Some(id) => present::Anchor::Surface(id),
                 None => {
@@ -107,13 +171,12 @@ impl Solium {
             _ => {
                 let drawn = self
                     .pane_outer_of(pane)
-                    .map(|outer| self.drawn(pane, outer).rect);
-                drawn.zip(self.anchor_rect(pane, anchor)).map_or_else(
-                    solium_effects::Axis::default,
-                    |(from, to)| {
-                        geometry::auto_axis(present::for_effects(from), present::for_effects(to))
-                    },
-                )
+                    .map(|outer| self.drawn(pane, outer));
+                let drawn = drawn
+                    .and_then(|drawn| Some((drawn.rect, self.anchor_rect(pane, &drawn, anchor)?)));
+                drawn.map_or_else(solium_effects::Axis::default, |(from, to)| {
+                    geometry::auto_axis(present::for_effects(from), present::for_effects(to))
+                })
             }
         };
         let geometry = |effect, params, pixels| present::Geometry {
@@ -125,6 +188,16 @@ impl Solium {
             seed: deform.seed.unwrap_or(0.0),
             failed,
             on_reload,
+            plays: present::Plays::Present,
+            // A present measures how far the window is into its target, a
+            // leaving's progress.
+            direction: -1.0,
+            lens: deform
+                .perspective
+                .unwrap_or(self.effect_settings.perspective),
+            bleed: 0.0,
+            grab: (0.5, 0.5),
+            lag: (0.0, 0.0),
         };
         let Some(id) = found else {
             tracing::warn!(
@@ -140,59 +213,12 @@ impl Solium {
                 anchor,
             });
         };
-        // Bound against the version it is drawn with, and its pixels
-        // effect's params packed with that effect.
-        let limit = self.effect_settings.limits.params;
-        let (file, bound, pixels) = {
-            let loaded = self.effects.latest(name)?;
-            let other = loaded
-                .spec()
-                .pixels
-                .as_deref()
-                .and_then(|other| self.effects.latest(other));
-            let has = |spec: &solium_effects::spec::EffectSpec, param: &str| {
-                spec.params.iter().any(|(name, _)| name == param)
-            };
-            let pixels_have = |param: &str| other.is_some_and(|other| has(other.spec(), param));
-            let mine: Vec<_> = deform
-                .params
-                .iter()
-                .filter(|(param, _)| has(loaded.spec(), param) || !pixels_have(param))
-                .cloned()
-                .collect();
-            let theirs: Vec<_> = deform
-                .params
-                .iter()
-                .filter(|(param, _)| pixels_have(param))
-                .cloned()
-                .collect();
-            let pixels = other.map(|other| {
-                crate::effect::host::pack_pixels(other, &theirs, limit).map_err(|problem| {
-                    format!("its pixels, `{}`: {}", other.name(), problem.message)
-                })
-            });
-            (loaded.file().to_owned(), loaded.bind(&mine), pixels)
-        };
         // Its own problems, said again for this present or mended by it.
         let label = format!("present:{name}");
         self.effects.clear_problems_of(&label);
-        let packed = bound.map_err(|problem| problem.message).and_then(|bound| {
-            for warning in &bound.warnings {
-                self.effects.push_problem(Problem::warning(
-                    &label,
-                    &file,
-                    format!("present: {}", warning.message),
-                ));
-            }
-            geometry::packed(&bound.params, limit)
-        });
-        // A folder's own frag reads its own params.
-        let packed = packed.and_then(|params| match pixels {
-            Some(pixels) => pixels.map(|pixels| (params, pixels)),
-            None => Ok((params, params)),
-        });
-        let (params, pixels) = match packed {
-            Ok(packed) => packed,
+        let (file, bound) = self.bound_to_play(name, &deform.params)?;
+        let played = match bound {
+            Ok(played) => played,
             Err(message) => {
                 self.effects.push_problem(Problem::error(
                     &label,
@@ -203,6 +229,13 @@ impl Solium {
                 return None;
             }
         };
+        for warning in &played.warnings {
+            self.effects.push_problem(Problem::warning(
+                &label,
+                &file,
+                format!("present: {warning}"),
+            ));
+        }
         if let Some(held) = self.panes.get_mut(pane) {
             let meshes = held.meshes_mut();
             // A version still compiling is not pinned: the id answers for
@@ -212,10 +245,28 @@ impl Solium {
             // (`tests::real_client::a_present_refused_for_its_popups_alone_is_said_once`).
             meshes.begin();
         }
-        Some(present::Deform {
-            effect: geometry(id, params, pixels),
-            anchor,
-        })
+        let mut effect = geometry(id, played.params, played.pixels);
+        effect.bleed = played.bleed;
+        Some(present::Deform { effect, anchor })
+    }
+
+    /// `name`'s newest version, bound with `params` to be played on a window:
+    /// its own params packed, and those of the effect its `pixels` names
+    /// packed with that one, and the room its pixels draw in; or why it
+    /// cannot be. With the file a problem of it is at. None when nothing by
+    /// that name is loaded.
+    /// `tests::real_client::a_present_through_a_pixels_effect_reads_the_params_it_blends`.
+    pub(super) fn bound_to_play(
+        &self,
+        name: &str,
+        params: &[(String, solium_effects::spec::Value)],
+    ) -> Option<(std::path::PathBuf, Result<BoundToPlay, String>)> {
+        bind_to_play(
+            &self.effects,
+            self.effect_settings.limits.params,
+            name,
+            params,
+        )
     }
 
     /// Put back the windows a membership change has just moved.
@@ -432,6 +483,16 @@ impl Solium {
                     let Some(pane_id) = self.panes.by_script_id(id).map(Pane::id) else {
                         continue;
                     };
+                    // The plain opening, of a window `effects.on.open` is
+                    // already bringing in: its effect plays on, over where
+                    // the window lives now
+                    // (`tests::real_client::reflow_on_close::transitions::a_layout_opening_a_window_elsewhere_keeps_its_effect`).
+                    if deform.is_none()
+                        && let Some(pane) = self.panes.get(pane_id)
+                        && present::opening_elsewhere(pane, self.pane_outer(pane), now)
+                    {
+                        continue;
+                    }
                     // The shape it starts in, aimed now; `Deform::blend`
                     // relaxes it to none as the window lands.
                     let deform = deform.and_then(|deform| self.aimed(pane_id, &deform));
@@ -1945,6 +2006,8 @@ impl Solium {
         // name, wanted up front so the first one finds them compiled (#300).
         self.effects.want("load", settings.load.iter().cloned());
         self.effect_settings = settings;
+        // And what `effects.on` plays, for the same reason.
+        self.apply_transitions();
         if split {
             self.apply_style_rules();
         }

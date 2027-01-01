@@ -1,0 +1,6 @@
+# The crossfade: a window whose size changed shown as it was and as it is,
+# the one fading into the other. With no `duration` of its own it lasts as
+# long as the glide to the new size does.
+api = 2
+inputs = ["self", "old"]
+frag = "crossfade.frag"

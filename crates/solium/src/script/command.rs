@@ -24,6 +24,8 @@ pub(crate) enum Aim {
     Window(u64),
     /// A surface a script declared — a dock, a bar, a slot in one.
     Surface(String),
+    /// The window itself, bent where it stands.
+    Own,
 }
 
 /// A deformation as a script asked for it: the effect folder by name, its
@@ -42,6 +44,8 @@ pub(crate) struct DeformSpec {
     pub(crate) seed: Option<f64>,
     pub(crate) failed: Option<crate::effect::settings::PresentFailed>,
     pub(crate) on_reload: Option<crate::effect::settings::PresentReload>,
+    /// `effects.perspective` when none.
+    pub(crate) perspective: Option<f64>,
 }
 
 /// Who is in a named selection, in the words a script wrote.

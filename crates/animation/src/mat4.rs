@@ -156,6 +156,23 @@ impl Mat4 {
         Some((out_x / out_w, out_y / out_w, out_w))
     }
 
+    /// How far toward the viewer a point comes out of the transform, before
+    /// any divide: its `z`. `tests::a_points_depth_is_its_third_row`.
+    #[must_use]
+    pub fn depth(&self, x: f32, y: f32, z: f32) -> f32 {
+        let m = &self.0;
+        m[2] * x + m[6] * y + m[10] * z + m[14]
+    }
+
+    /// How hard the transform foreshortens: one over the distance its
+    /// perspective is seen from, however it turns before that, and 0 with
+    /// none. `tests::a_points_depth_is_its_third_row`.
+    #[must_use]
+    pub fn foreshortening(&self) -> f32 {
+        let m = &self.0;
+        m[3].hypot(m[7]).hypot(m[11])
+    }
+
     /// A point through the matrix before the divide: `[x, y, w]`, whatever
     /// side of the viewer it lands on. What a shape that reaches past the
     /// viewer is cut with, since a cut must be made before the divide, where
@@ -319,5 +336,17 @@ mod tests {
     fn a_point_behind_the_viewer_has_no_projection() {
         let m = Mat4::perspective(100.0);
         assert_eq!(m.project(0.0, 0.0, 200.0), None);
+    }
+
+    #[test]
+    fn a_points_depth_is_its_third_row() {
+        let turned = Mat4::rotate_y(std::f32::consts::FRAC_PI_2);
+        assert!((turned.depth(10.0, 3.0, 0.0) + 10.0).abs() < 1e-4);
+        assert!((Mat4::translate(0.0, 0.0, 7.0).depth(1.0, 2.0, 3.0) - 10.0).abs() < 1e-6);
+        assert!(turned.foreshortening().abs() < 1e-9);
+        let seen = Mat4::rotate_x(0.7)
+            .then(turned)
+            .then(Mat4::perspective(900.0));
+        assert!((seen.foreshortening() * 900.0 - 1.0).abs() < 1e-5);
     }
 }

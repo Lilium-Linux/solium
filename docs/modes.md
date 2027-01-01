@@ -174,14 +174,19 @@ sol.present(id, { deform = {                           -- pulled into a rectangl
 at 1/255 or less takes no clicks. `rotate_x`, `rotate_y` and `rotate_z` are
 degrees, applied in that order about the pivot, and `perspective` is the
 viewer's distance in pixels, which is what makes a receding edge shrink rather
-than merely narrow. None of them moves a click: the window is still clicked
-across its flat rectangle.
+than merely narrow. None of the rotations moves a click: a window tilted by
+them is still clicked across its flat rectangle. One bent by a `deform` is
+clicked where it is drawn.
 
-`deform` bends the window with a vertex effect from `crates/effects`. There is
-one, `"genie"`: `progress` from 0 (where the window is) to 1 (all of it inside
+`deform` bends the window through an effect folder's mesh
+([effects](../crates/solium/effects/README.md)). The shipped `"genie"` takes
+`progress` from 0 (where the window is) to 1 (all of it inside
 `to`, the default), `spread` for how much of the window moves at once (0 is
 rigid, 1 by default), and `axis`, `"down"`, `"up"`, `"left"` or `"right"`, for
-which edge leads. `to` is required. `{ window = id }` and `{ surface = name }`
+which edge leads. Without a `to` the window is bent where it is and held so
+(`deform = { effect = "curve", axis = "right", amount = 50 }`, bent round a
+cylinder in three dimensions, `perspective` beside them saying from how far
+away it is seen). `{ window = id }` and `{ surface = name }`
 are looked up again on every frame, so the effect follows its target as it
 moves; a rectangle is fixed. A target that no longer exists draws the window
 flat, and an effect name this build does not have is logged and ignored.

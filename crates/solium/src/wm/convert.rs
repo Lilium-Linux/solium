@@ -896,6 +896,7 @@ pub(crate) fn deform(deform: wire::Deform) -> Result<crate::script::DeformSpec, 
             wire::Aim::Rect(at) => crate::script::Aim::Rect(rect(at)?),
             wire::Aim::Window(id) => crate::script::Aim::Window(id),
             wire::Aim::Surface(name) => crate::script::Aim::Surface(name),
+            wire::Aim::Itself => crate::script::Aim::Own,
         },
         seed: deform.seed,
         failed: deform.failed.as_deref().and_then(PresentFailed::from_word),
@@ -903,6 +904,9 @@ pub(crate) fn deform(deform: wire::Deform) -> Result<crate::script::DeformSpec, 
             .on_reload
             .as_deref()
             .and_then(PresentReload::from_word),
+        perspective: deform
+            .perspective
+            .filter(|away| crate::effect::transitions::LENSES.contains(away)),
     })
 }
 

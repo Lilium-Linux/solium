@@ -479,8 +479,28 @@ pub(crate) fn capture_bleed(state: &Solium, pane: crate::pane::PaneId) -> crate:
         crate::style::Bleed::default,
         crate::decoration::Decoration::bleed,
     );
-    pane.shown_border()
-        .map_or(style, |border| with_border(style, border.widths))
+    let style = pane
+        .shown_border()
+        .map_or(style, |border| with_border(style, border.widths));
+    with_room(style, pane.effect_bleed())
+}
+
+/// `style`'s room, and at least `room` logical pixels on every side: what the
+/// effect a window is drawn through draws in past it (`effects.on`'s and a
+/// folder's `bleed`).
+/// `tests::an_effects_bleed_is_room_on_every_side`.
+fn with_room(style: crate::style::Bleed, room: f64) -> crate::style::Bleed {
+    if room <= 0.0 {
+        return style;
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "a bleed, at most 400")]
+    let room = room.ceil().min(f64::from(i32::from(i16::MAX))) as i32;
+    crate::style::Bleed {
+        top: style.top.max(room),
+        right: style.right.max(room),
+        bottom: style.bottom.max(room),
+        left: style.left.max(room),
+    }
 }
 
 /// The room `style`'s layers and a border of these `widths` take past a
@@ -672,7 +692,7 @@ pub(crate) fn present_pixels(
     let uniforms = crate::effect::gl::PixelUniforms {
         progress: geometry.progress as f32,
         clamped: geometry.progress.clamp(0.0, 1.0) as f32,
-        direction: -1.0,
+        direction: geometry.direction as f32,
         seed: geometry.seed as f32,
         time,
         size: [size.w as f32, size.h as f32],
@@ -684,8 +704,35 @@ pub(crate) fn present_pixels(
             part.v1 as f32,
         ],
         params: geometry.pixels,
+        old: old_in(state, pane, part),
+        axis: solium_effects::mesh::axis_index(geometry.axis),
+        grab: [geometry.grab.0 as f32, geometry.grab.1 as f32],
+        lag: [geometry.lag.0 as f32, geometry.lag.1 as f32],
     };
     Some((program, uniforms, pixels.names.clone()))
+}
+
+/// Where a capture of `part` of the pane's unit square lies in the picture of
+/// the pane from before its size changed, its corner and its size in that
+/// picture's `uv`: both are drawn over the same rectangle, each with the same
+/// bleed in pixels of its own size. The whole of it with no size change.
+/// `tests::the_picture_from_before_lies_over_the_window_and_not_its_bleed`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "what a shader reads, as f32"
+)]
+fn old_in(state: &Solium, pane: crate::pane::PaneId, part: crate::warp::UnitRect) -> [f32; 4] {
+    let Some(swap) = state.panes.get(pane).and_then(Pane::swap) else {
+        return [0.0, 0.0, 1.0, 1.0];
+    };
+    let old = pane_part(swap.was(), capture_bleed(state, pane));
+    let inside = part.in_part(old);
+    [
+        inside.u0 as f32,
+        inside.v0 as f32,
+        (inside.u1 - inside.u0) as f32,
+        (inside.v1 - inside.v0) as f32,
+    ]
 }
 
 /// The resolutions a warped pane's capture is taken at, as fractions of its
@@ -716,7 +763,7 @@ pub(crate) fn capture_fraction(
     }
     let (w, h) = (f64::from(outer.w.max(1)), f64::from(outer.h.max(1)));
     let needed = match grid {
-        Some(grid) => grid_magnification(grid, w, h),
+        Some(grid) => grid_magnification(grid, seen_from(frame), w, h),
         None => (frame.rect.size.w / w).max(frame.rect.size.h / h),
     };
     CAPTURE_STEPS
@@ -727,17 +774,28 @@ pub(crate) fn capture_fraction(
         .unwrap_or(1.0)
 }
 
+/// The point a frame's mesh is seen from in front of: its pivot, where
+/// `warp::mesh_grid` centres its perspective.
+fn seen_from(frame: &present::Frame) -> (f64, f64) {
+    (
+        frame.rect.loc.x + frame.rect.size.w * f64::from(frame.pivot.0),
+        frame.rect.loc.y + frame.rect.size.h * f64::from(frame.pivot.1),
+    )
+}
+
 /// The most `grid` stretches one of its cells' edges on screen, against what
 /// that edge spans of a `w` x `h` pane. 1.0 for a grid that does not hold the
 /// points its size says, which nothing should make.
-fn grid_magnification(grid: &crate::warp::Grid, w: f64, h: f64) -> f64 {
+/// as it is seen from `centre`, a mesh with a depth foreshortened.
+/// `tests::a_grid_near_the_viewer_is_captured_for_its_size_there`.
+fn grid_magnification(grid: &crate::warp::Grid, centre: (f64, f64), w: f64, h: f64) -> f64 {
     let (cols, rows) = (grid.cols as usize, grid.rows as usize);
     if cols == 0 || rows == 0 || grid.points.len() != 2 * (cols + 1) * (rows + 1) {
         return 1.0;
     }
     let at = |col: usize, row: usize| {
-        let index = 2 * (row * (cols + 1) + col);
-        (grid.points[index], grid.points[index + 1])
+        grid.seen(row * (cols + 1) + col, centre)
+            .unwrap_or_default()
     };
     let length = |(ax, ay): (f64, f64), (bx, by): (f64, f64)| (bx - ax).hypot(by - ay);
     let across = (grid.part.u1 - grid.part.u0) * w / cols as f64;
@@ -854,6 +912,12 @@ pub(crate) fn plan_warp(
         Gridded::Refused => present_route(aimed.effect, true),
         Gridded::Undeformed => Route::Flat,
     };
+    // An opening or a closing goes on as the plain one from where it was, and
+    // a size change as it does with no effect.
+    // `state::tests::real_client::reflow_on_close::transitions::a_close_whose_shader_fails_plays_the_plain_fade`.
+    if state.give_up_transition(pane, now) {
+        return plan_warp(state, mesher, pane, outer, scale, now);
+    }
     match route {
         Route::Hidden => Planned::Hidden,
         _ if frame.matrix.is_identity() => Planned::Flat,
@@ -921,6 +985,12 @@ fn present_grid(
             Gridded::Undeformed
         };
     };
+    // Pixels and no mesh: the window where it stands, the grid of one cell
+    // that draws it there.
+    // `state::tests::real_client::reflow_on_close::transitions::an_effect_of_pixels_alone_has_a_flat_grid`.
+    if loaded.mesh.is_none() {
+        return Gridded::Grid(crate::warp::Grid::identity(frame.rect, part));
+    }
     let (from, to) = (
         present::for_effects(frame.rect),
         present::for_effects(aimed.to),
@@ -955,11 +1025,12 @@ fn present_grid(
         geometry.axis,
     );
     // A `present` geometry measures how far the window is pulled into
-    // its target: a leaving's progress, so `t.direction` is -1.
+    // its target: a leaving's progress, so its direction is -1. A
+    // transition's has its own (`present::Plays`).
     let ask = Ask {
         progress: geometry.progress,
         clamped: geometry.progress.clamp(0.0, 1.0),
-        direction: -1.0,
+        direction: geometry.direction,
         axis: geometry.axis,
         from,
         to: Some(to),
@@ -968,6 +1039,8 @@ fn present_grid(
         monitor,
         scale,
         params: &[],
+        grab: geometry.grab,
+        lag: geometry.lag,
     };
     let key = MeshKey::new(geometry.effect, geometry.params, &ask, cols, rows);
     // Its `.vert`, compiled: a version runs only once it has.
@@ -992,11 +1065,13 @@ fn present_grid(
                     message: "its mesh has no program".to_owned(),
                 });
             };
-            run(mesher, program, &ask, cols, rows).map(|points| crate::warp::Grid {
+            run(mesher, program, &ask, cols, rows).map(|placed| crate::warp::Grid {
                 cols,
                 rows,
                 part,
-                points,
+                points: placed.points,
+                depths: placed.depths,
+                lens: geometry.lens,
             })
         })
         .cloned();
@@ -1082,7 +1157,7 @@ pub(crate) fn warp_of(
     now: std::time::Duration,
 ) -> Option<(present::Frame, Option<present::Aimed>)> {
     let frame = state.drawn_id_at(pane, outer, now);
-    let aimed = state.aimed_at_for(pane, frame.deform);
+    let aimed = state.aimed_at_for(pane, &frame);
     (!frame.matrix.is_identity() || aimed.is_some()).then_some((frame, aimed))
 }
 
@@ -1111,6 +1186,11 @@ pub(crate) fn wants_warp(state: &Solium, pane: crate::pane::PaneId) -> bool {
 #[derive(Debug, Default)]
 pub(crate) struct Presented {
     planned: std::collections::HashMap<crate::pane::PaneId, Planned>,
+    /// The windows a geometry effect bends this pass and the mesh it bends
+    /// each with, kept past the drawing for the hit tests
+    /// (`Solium::through_mesh`); empty with none bent.
+    /// `state::tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
+    bent: std::collections::HashMap<crate::pane::PaneId, Bent>,
     /// The pass's one instant, the QML tick's, handed to [`plan_warps`]: what
     /// the warps, the T2 places and the walk are all measured at (amended
     /// 2026-10-14, live under motion and warps).
@@ -1118,7 +1198,52 @@ pub(crate) struct Presented {
     at: Option<std::time::Duration>,
 }
 
+/// The mesh a window was drawn through last, and the frame it was drawn with.
+#[derive(Clone, Debug)]
+pub(crate) struct Bent {
+    frame: present::Frame,
+    grid: crate::warp::Grid,
+}
+
+impl Bent {
+    /// Where on the flat window, its unit square, the point drawn at `at`
+    /// is, or `None` where the window is not drawn.
+    /// `state::tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
+    pub(crate) fn unbent(&self, at: smithay::utils::Point<f64, Logical>) -> Option<(f64, f64)> {
+        let mesh = crate::warp::mesh_grid(
+            &self.grid,
+            smithay::utils::Point::from((0.0, 0.0)),
+            self.frame.rect,
+            self.frame.matrix,
+            self.frame.pivot,
+            1.0,
+        )?;
+        let (u, v) = mesh.texture_at((at.x, at.y))?;
+        let part = self.grid.part;
+        Some((
+            part.u0 + u * (part.u1 - part.u0),
+            part.v0 + v * (part.v1 - part.v0),
+        ))
+    }
+}
+
 impl Presented {
+    /// The mesh `pane` was bent with the last pass, if it was.
+    pub(crate) fn bent(&self, pane: crate::pane::PaneId) -> Option<&Bent> {
+        self.bent.get(&pane)
+    }
+
+    /// Bend `pane` for a test, as a pass that drew it so would.
+    #[cfg(test)]
+    pub(crate) fn bend(
+        &mut self,
+        pane: crate::pane::PaneId,
+        frame: present::Frame,
+        grid: crate::warp::Grid,
+    ) {
+        self.bent.insert(pane, Bent { frame, grid });
+    }
+
     /// `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
     pub(crate) fn get(&self, pane: crate::pane::PaneId) -> Option<&Planned> {
         self.planned.get(&pane)
@@ -1163,6 +1288,11 @@ pub(crate) enum Captured {
     /// when `loading.decorated` draws them ([`standing_elements`]), as the
     /// walk draws a pane that is `ours`.
     Standing,
+    /// A window whose client has gone while an effect plays it out: the
+    /// capture it was last drawn from, or a new one of its last picture for
+    /// one that closed itself ([`remains_in_capture`]).
+    /// `state::tests::real_client::reflow_on_close::transitions::a_client_that_goes_mid_effect_leaves_on_that_effect`.
+    Remains,
 }
 
 /// What `pane` is captured from for a warp, and the outer rectangle it is
@@ -1179,6 +1309,12 @@ pub(crate) fn captured(
     let ready = window.is_some_and(|window| state.client_ready(window));
     if !ready && state.pane_has_scene(pane) {
         return Some((Captured::Standing, state.pane_outer_of(pane)?));
+    }
+    // One fading plainly is drawn by the walk, as it always was.
+    if let Some(held) = state.panes.get(pane).filter(|held| held.ghost())
+        && present::through_effect(held)
+    {
+        return Some((Captured::Remains, state.pane_outer(held)));
     }
     let window = window?;
     Some((
@@ -1197,6 +1333,7 @@ pub(crate) fn captured(
 /// `state::tests::real_client::a_gliding_windows_t2_place_is_measured_at_the_passs_instant`.
 pub(crate) fn plan_warps(state: &mut Solium, mesher: &mut impl Mesher, now: std::time::Duration) {
     let mut planned = std::collections::HashMap::new();
+    let mut bent = std::collections::HashMap::new();
     for (pane, window) in state.on_screen() {
         let Some((_, outer)) = captured(state, pane, window.as_ref()) else {
             continue;
@@ -1205,10 +1342,26 @@ pub(crate) fn plan_warps(state: &mut Solium, mesher: &mut impl Mesher, now: std:
             continue;
         }
         let scale = state.scale_of(outer);
-        planned.insert(pane, plan_warp(state, mesher, pane, outer, scale, now));
+        let plan = plan_warp(state, mesher, pane, outer, scale, now);
+        if let Planned::Warp {
+            frame,
+            grid: Some(grid),
+            ..
+        } = &plan
+        {
+            bent.insert(
+                pane,
+                Bent {
+                    frame: *frame,
+                    grid: grid.clone(),
+                },
+            );
+        }
+        planned.insert(pane, plan);
     }
     state.presented = Presented {
         planned,
+        bent,
         at: Some(now),
     };
 }
@@ -1563,6 +1716,9 @@ impl Phases for Gpu<'_> {
         // pass (Ruling F31, amended 2026-10-14). With no effects it is the
         // plan `warps` made before, made earlier.
         // `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
+        // What lags behind a hand is moved on to that instant first
+        // (`effects.on.move`).
+        state.sway(self.instant);
         plan_warps(
             state,
             &mut crate::effect::GlCompiler(self.renderer),
@@ -1950,6 +2106,11 @@ impl Phases for Gpu<'_> {
                 if let Some(refused) = crate::pass::refused(&declared_effects(state, pane)) {
                     state.programs.refuse(refused);
                 }
+                // With no program to warp it, a window its effect was playing
+                // out fades out.
+                if warp.is_some() {
+                    state.give_up_transition(pane, now);
+                }
                 release(state);
                 continue;
             }
@@ -1962,6 +2123,53 @@ impl Phases for Gpu<'_> {
                 // The pane grown by its layers' bleed, which its capture
                 // holds, its grid is over and its warp is drawn over (#312).
                 let part = warp_part(state, pane);
+                // What its mesh and its pixels are drawn from, in global
+                // space: the warp's commit moves when this does, as well as
+                // when its capture is redrawn.
+                // `keyed::tests::a_warp_whose_mesh_moves_inside_the_same_bounds_is_given_a_new_commit`,
+                // `keyed::tests::a_pixels_only_warp_moves_its_commit_with_progress`.
+                let shaped = |pixels: &Option<crate::warp::Pixels>| {
+                    let shape = Shape::of(&frame, aimed, scale);
+                    match pixels {
+                        Some((_, uniforms, _)) => shape.with_pixels(*uniforms),
+                        None => shape,
+                    }
+                };
+                // Its client has gone and the capture it was last drawn from
+                // is still here: that is its last picture, glass and corners
+                // and all, and nothing is drawn again.
+                // `state::tests::real_client::reflow_on_close::transitions::a_client_that_goes_mid_effect_leaves_on_that_effect`.
+                if captured == Captured::Remains
+                    && let Some((texture, id, holes)) = state
+                        .panes
+                        .get(pane)
+                        .and_then(|held| held.captures().last_picture())
+                {
+                    let whole = crate::offscreen::pane_capture(
+                        outer.size,
+                        capture_bleed(state, pane),
+                        scale,
+                    )
+                    .0;
+                    let pixels = aimed.and_then(|aimed| {
+                        present_pixels(state, pane, aimed.effect, (part, content_in(part)), whole)
+                    });
+                    let shape = shaped(&pixels);
+                    let commit = warp_commit(state, pane, crate::keyed::Kind::Pane, shape, false);
+                    let under = unders(state, slots, &holes, scale, commit);
+                    self.warps.push(Warped {
+                        pane,
+                        texture,
+                        program,
+                        id,
+                        commit,
+                        part,
+                        grid,
+                        under,
+                        pixels,
+                    });
+                    continue;
+                }
                 // Its client, or the scene standing in for it, at the frame's
                 // `client_opacity` inside the capture, so a fading client is
                 // captured fading (#296); a window still loading is captured
@@ -1983,6 +2191,14 @@ impl Phases for Gpu<'_> {
                         captured_at,
                         frame.client_opacity,
                     ),
+                    Captured::Remains => crate::offscreen::remains_job(
+                        state,
+                        renderer,
+                        pane,
+                        captured_at,
+                        slots,
+                        frame.client_opacity,
+                    ),
                 };
                 // Its present geometry's pixels over its part, once they
                 // compiled: the warp draws its capture through them, told
@@ -1996,18 +2212,6 @@ impl Phases for Gpu<'_> {
                         whole_size(job.size, fraction),
                     )
                 });
-                // What its mesh and its pixels are drawn from, in global
-                // space: the warp's commit moves when this does, as well as
-                // when its capture is redrawn.
-                // `keyed::tests::a_warp_whose_mesh_moves_inside_the_same_bounds_is_given_a_new_commit`,
-                // `keyed::tests::a_pixels_only_warp_moves_its_commit_with_progress`.
-                let shaped = |pixels: &Option<crate::warp::Pixels>| {
-                    let shape = Shape::of(&frame, aimed, scale);
-                    match pixels {
-                        Some((_, uniforms, _)) => shape.with_pixels(*uniforms),
-                        None => shape,
-                    }
-                };
                 let shape = shaped(&pixels);
                 // Its popups the same way, in a capture of their own that `panes`
                 // draws in front of the pane's warp
@@ -2045,19 +2249,31 @@ impl Phases for Gpu<'_> {
                 // Holding only what it captures this pass: popups that closed give
                 // their capture back while the pane goes on warping.
                 // `keyed::tests::a_warped_pane_whose_popups_close_gives_their_capture_back`.
-                let kinds: &[crate::keyed::Kind] = if over.is_some() {
-                    &[crate::keyed::Kind::Pane, crate::keyed::Kind::Over]
-                } else {
-                    &[crate::keyed::Kind::Pane]
+                // And the picture from before its size changed, while that is
+                // what it is drawn through.
+                use crate::keyed::Kind as Of;
+                let swapping =
+                    aimed.is_some_and(|aimed| aimed.effect.plays == present::Plays::Resize);
+                let kinds: &[Of] = match (over.is_some(), swapping) {
+                    (false, false) => &[Of::Pane],
+                    (true, false) => &[Of::Pane, Of::Over],
+                    (false, true) => &[Of::Pane, Of::Old],
+                    (true, true) => &[Of::Pane, Of::Over, Of::Old],
                 };
                 let (panes, pool) = (&mut state.panes, &mut state.pool);
                 if let Some(held) = panes.get_mut(pane) {
                     held.captures_mut().keep(kinds, pool);
                 }
+                if swapping && let Captured::Client(window) = &captured {
+                    jobs.extend(old_job(state, renderer, pane, window, scale));
+                }
                 if let Some(job) = job {
                     // The slots its capture holes, drawn beneath its warp
                     // (Ruling F37), read before the job is drawn or kept.
                     let holes = holes_in(&job.elements);
+                    if let Some(held) = state.panes.get_mut(pane) {
+                        held.captures_mut().holed(&holes);
+                    }
                     // Already drawn from exactly this: no frame (`offscreen::kept`,
                     // `state::tests::real_client::a_capture_whose_surface_tree_has_not_committed_is_not_drawn_again`).
                     if let Some((texture, id, _commit)) = crate::offscreen::kept(state, &job) {
@@ -2116,6 +2332,14 @@ impl Phases for Gpu<'_> {
         // (`tests::prepare_compiles_first_and_builds_the_warps_after_the_chains`).
         for (then, texture, id, _commit) in crate::offscreen::draw(state, renderer, jobs) {
             match then {
+                // Read from the pane's captures where its warp is drawn; what
+                // it was mixed from is done with.
+                Then::Old(pane) => {
+                    let (panes, pool) = (&mut state.panes, &mut state.pool);
+                    if let Some(held) = panes.get_mut(pane) {
+                        held.captures_mut().mixed(pool);
+                    }
+                }
                 Then::Scene(program, mut posed, shape) => {
                     let commit = state.scene_captures.warp_commit(
                         posed.surface,
@@ -2311,6 +2535,8 @@ fn shown(state: &Solium, pane: crate::pane::PaneId) -> bool {
 /// if any.
 #[derive(Debug)]
 enum Then {
+    /// The pane's picture from before its size changed.
+    Old(crate::pane::PaneId),
     /// The pane's own warp over its part, its grid, and the slots its
     /// capture holes with the capture's scale (Ruling F37).
     Warp(
@@ -2352,6 +2578,28 @@ fn warp_commit(
         .get_mut(pane)
         .map(|held| held.captures_mut().warp_commit_for(kind, shape, redrawn))
         .unwrap_or_default()
+}
+
+/// The job for `pane`'s picture from before its size changed, once: on the
+/// first pass it is drawn through the change, when its client has had no
+/// time to draw anything new.
+/// `state::tests::real_client::reflow_on_close::transitions::a_size_change_crossfades_and_waits_for_no_commit`.
+fn old_job(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    pane: crate::pane::PaneId,
+    window: &Window,
+    scale: f64,
+) -> Option<(crate::offscreen::Job, Then)> {
+    let swap = state
+        .panes
+        .get_mut(pane)?
+        .swap_mut()
+        .filter(|swap| swap.wanted())?;
+    swap.taken();
+    let was = swap.was();
+    crate::offscreen::old_job(state, renderer, pane, window, was, scale)
+        .map(|job| (job, Then::Old(pane)))
 }
 
 /// The slots a pane's capture holes, topmost first: each `Hole` among the
@@ -2837,10 +3085,15 @@ pub(crate) enum Found {
     Surface(crate::scripted::SurfaceId, smithay::output::Output),
     LayerShell(LayerSurface),
     Titlebar(crate::pane::PaneId),
+    /// The client or the whole of a pane whose client has gone while an
+    /// effect plays it out: glass behind it is still there, and nothing of
+    /// its own is left to capture.
+    Left(crate::pane::PaneId, PaneSlot),
 }
 
 impl Found {
-    /// What it is captured from; `None` for the titlebar.
+    /// What it is captured from; `None` for the titlebar and for a window
+    /// that has left.
     pub(crate) fn source(&self) -> Option<PartSource<'_>> {
         Some(match self {
             Self::Client(window) => PartSource::Client(window),
@@ -2849,7 +3102,7 @@ impl Found {
             Self::Pane(window) => PartSource::Pane(window),
             Self::Surface(id, output) => PartSource::Surface(*id, output),
             Self::LayerShell(surface) => PartSource::LayerShell(surface),
-            Self::Titlebar(_) => return None,
+            Self::Titlebar(_) | Self::Left(..) => return None,
         })
     }
 }
@@ -2869,6 +3122,11 @@ fn part_of(state: &Solium, owner: &crate::effect::plan::Owner) -> Option<(Found,
             let scale = state.scale_of(state.pane_outer(held));
             let client = || held.client().cloned();
             let found = match part {
+                PaneSlot::Client | PaneSlot::Pane
+                    if held.ghost() && present::through_effect(held) =>
+                {
+                    Found::Left(*pane, *part)
+                }
                 PaneSlot::Client => Found::Client(client()?),
                 PaneSlot::Popups => Found::Popups(client()?),
                 PaneSlot::Pane => Found::Pane(client()?),
@@ -3036,6 +3294,14 @@ fn record_box(
     let part = match (&found, found.source()) {
         (_, Some(source)) => crate::offscreen::part_box(state, &source, scale, pad),
         (Found::Titlebar(pane), None) => titlebar_box(state, *pane, scale, pad),
+        (Found::Left(pane, part), None) => part_rect(state, &found).map(|rect| {
+            let rounding = declared_rounding(state, *pane).map(|effect| effect.radii());
+            crate::effect::plan::PartBox::around(
+                crate::offscreen::client_pixels(rect.size, scale),
+                pad,
+                mask_radii(rounding, *part == PaneSlot::Pane, scale),
+            )
+        }),
         (_, None) => None,
     };
     let Some(part) = part else {
@@ -4129,6 +4395,21 @@ fn part_rect(state: &Solium, found: &Found) -> Option<Rectangle<i32, Logical>> {
             Some(Rectangle::new(client.loc + covered.loc, covered.size))
         }
         Found::Pane(window) => outer_of(window),
+        Found::Left(pane, part) => {
+            let outer = state.pane_outer_of(*pane)?;
+            if *part == PaneSlot::Pane {
+                return Some(outer);
+            }
+            let insets = state.insets_of(*pane);
+            Some(Rectangle::new(
+                outer.loc + Point::from((insets.left, insets.top)),
+                (
+                    (outer.size.w - insets.horizontal()).max(1),
+                    (outer.size.h - insets.vertical()).max(1),
+                )
+                    .into(),
+            ))
+        }
         Found::Layer(pane, index) => {
             let outer = state.pane_outer_of(*pane)?;
             let canvas = layer_canvas(state, *pane, *index)?;
@@ -6738,7 +7019,7 @@ fn push_warp(
     scale: f64,
     monitor: Option<&str>,
 ) -> bool {
-    let aimed = state.aimed_at_for(pane, frame.deform);
+    let aimed = state.aimed_at_for(pane, &frame);
     if (!frame.matrix.is_identity() || aimed.is_some())
         && let Some(warped) = prepared.warp(pane)
         && let Some(pane_mesh) = warp_mesh_on(
@@ -6812,7 +7093,13 @@ fn push_warp(
                                 frame.opacity,
                                 program,
                             )
-                            .with_pixels(warped.pixels.clone()),
+                            .with_pixels(warped.pixels.clone())
+                            .with_old(
+                                state
+                                    .panes
+                                    .get(pane)
+                                    .and_then(|held| held.captures().earlier()),
+                            ),
                         ));
                         // Beneath the warp, in its capture's order, through
                         // its mesh, each fragment reading the backdrop where
@@ -6843,7 +7130,8 @@ fn push_warp(
                                         map,
                                         frame.opacity,
                                         beneath,
-                                    ),
+                                    )
+                                    .with_pixels(warped.pixels.clone()),
                                 ));
                             }
                         }
@@ -7003,8 +7291,25 @@ fn panes(
 
         // Its client has gone: its frame's layers, fading with the rest of it,
         // round what the client left. In `PANE_ORDER`, like a live client.
+        // Or through its closing's effect, as it was while its client lived.
+        if remains
+            && push_warp(
+                state,
+                prepared,
+                elements,
+                pane,
+                (frame, drawn_global),
+                screen,
+                scale,
+                monitor.as_deref(),
+            )
+        {
+            continue;
+        }
         if remains {
-            let mut client = Some(remains_elements(state, pane, &frame, outer.size, scale));
+            let mut client = Some(remains_elements(
+                state, pane, &frame, outer.size, scale, None,
+            ));
             pane_pieces(elements, |elements, piece| match piece {
                 Piece::Layers(depth) => {
                     chrome(
@@ -7926,7 +8231,121 @@ pub(crate) fn flat_window_elements(
         slots,
         &pieces,
         client_opacity,
+        None,
     )
+}
+
+/// The pane at the size it `was` a moment ago, for a size change's crossfade:
+/// its frame laid out at that size and its client's picture as it still is,
+/// with nothing of the glass behind it, which is drawn live beneath the warp.
+pub(crate) fn window_as_it_was(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    scale: f64,
+    at: Point<i32, Physical>,
+    was: Size<i32, Logical>,
+) -> Vec<Element> {
+    flat_pane(
+        state,
+        renderer,
+        window,
+        scale,
+        at,
+        &Slots::default(),
+        &PANE_ORDER,
+        1.0,
+        Some(was),
+    )
+}
+
+/// What the client of a window left, inside the frame and the glass the
+/// window still has, its corner at `at`: the walk of [`flat_window_elements`]
+/// for a window whose client has gone. What a window that closed itself is
+/// played out from.
+/// `state::tests::real_client::reflow_on_close::transitions::a_window_that_closes_itself_plays_its_closing`.
+pub(crate) fn remains_in_capture(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    pane: crate::pane::PaneId,
+    at: Point<i32, Physical>,
+    scale: f64,
+    slots: &Slots,
+    client_opacity: f32,
+) -> Vec<Element> {
+    let Some(place) = state.pane_outer_of(pane) else {
+        return Vec::new();
+    };
+    let (outer, insets) = (place.size, state.insets_of(pane));
+    let (drawing, _) = pane_drawing_at(outer, insets, at, scale, pass_now(state));
+    let monitor = state.output_of(place).map(|output| output.name());
+    let frame = present::Frame {
+        rect: drawing.rect,
+        client_opacity,
+        ..present::Frame::real(place)
+    };
+    // With the corners it had: it is played out as the window it was.
+    let rounded = clipped(state, pane);
+    let mut client = Some(remains_elements(state, pane, &frame, outer, scale, rounded));
+    let radii = declared_rounding(state, pane).map(|effect| effect.radii());
+    let mut elements = Vec::new();
+    for piece in capture_pieces(slots, pane) {
+        match piece {
+            Piece::Layers(depth) => {
+                chrome(
+                    state,
+                    renderer,
+                    &mut elements,
+                    Some(slots),
+                    (monitor.as_deref(), Within::Capture),
+                    pane,
+                    depth,
+                    drawing,
+                );
+            }
+            Piece::Client => elements.extend(client.take().into_iter().flatten()),
+            Piece::Border => elements.extend(border_elements(state.panes.get(pane), drawing)),
+            Piece::Slot(part, slot) => elements.extend(slot_element(
+                state,
+                slots,
+                &crate::effect::plan::Owner::Pane(pane, part),
+                slot,
+                captured_mask(part, drawing.rect, (outer, insets), radii),
+                scale,
+                piece_alpha(1.0, client_opacity, piece),
+                (monitor.as_deref(), Within::Capture),
+            )),
+        }
+    }
+    elements
+}
+
+/// What a slot's result is cut to in a capture of its pane at `rect`: the
+/// client's hole for the client, the pane's outer rectangle for the rest, as
+/// the flat path's masks are at a zoom of one
+/// (`tests::a_warped_panes_capture_walks_its_client_slot`).
+fn captured_mask(
+    part: PaneSlot,
+    rect: Rectangle<f64, Logical>,
+    (outer, insets): (Size<i32, Logical>, crate::decoration::Insets),
+    radii: Option<Corners>,
+) -> Mask {
+    match part {
+        PaneSlot::Client => crate::effect::mask::client_mask(
+            present::logical(
+                (
+                    rect.loc.x + f64::from(insets.left),
+                    rect.loc.y + f64::from(insets.top),
+                ),
+                (
+                    f64::from((outer.w - insets.horizontal()).max(1)),
+                    f64::from((outer.h - insets.vertical()).max(1)),
+                ),
+            ),
+            radii,
+        ),
+        _ => crate::effect::mask::pane_mask(rect, radii),
+    }
 }
 
 /// What a capture of one window draws (#47), its corner at the buffer's:
@@ -8027,12 +8446,14 @@ pub(crate) fn flat_window_elements_at(
         slots,
         &pieces,
         client_opacity,
+        None,
     )
 }
 
 /// One pane drawn flat at its own size, its corner at `at`, walking
 /// `pieces`, its client at `client_opacity` (#296): what both captures of a
-/// pane are drawn from.
+/// pane are drawn from. At the size it `was` instead, for the one from before
+/// a size change.
 /// `tests::a_warped_panes_capture_walks_its_client_slot`.
 #[expect(
     clippy::too_many_arguments,
@@ -8047,11 +8468,13 @@ fn flat_pane(
     slots: &Slots,
     pieces: &[Piece],
     client_opacity: f32,
+    was: Option<Size<i32, Logical>>,
 ) -> Vec<Element> {
     let mut elements = Vec::new();
     let Some(Flat { outer, insets, .. }) = flat(state, window) else {
         return elements;
     };
+    let outer = was.unwrap_or(outer);
     let output_scale = Scale::from(scale);
     // `None` only for a window smithay put in the space behind our back, which
     // `offscreen::pane_job` cannot produce -- it is holding the pane. Its layers
@@ -8112,31 +8535,13 @@ fn flat_pane(
                 pane.and_then(|pane| state.panes.get(pane)),
                 drawing,
             )),
-            // A slot's result over its part at rest, unfaded: the client's
-            // hole for the client, the pane's outer rectangle for the rest,
-            // as the flat path's masks are at a zoom of one
-            // (`tests::a_warped_panes_capture_walks_its_client_slot`).
+            // A slot's result over its part at rest, unfaded.
             Piece::Slot(part, slot) => {
                 let Some(pane) = pane else {
                     continue;
                 };
                 let alpha = piece_alpha(1.0, client_opacity, piece);
-                let mask = match part {
-                    PaneSlot::Client => crate::effect::mask::client_mask(
-                        present::logical(
-                            (
-                                drawing.rect.loc.x + f64::from(insets.left),
-                                drawing.rect.loc.y + f64::from(insets.top),
-                            ),
-                            (
-                                f64::from((outer.w - insets.horizontal()).max(1)),
-                                f64::from((outer.h - insets.vertical()).max(1)),
-                            ),
-                        ),
-                        radii,
-                    ),
-                    _ => crate::effect::mask::pane_mask(drawing.rect, radii),
-                };
+                let mask = captured_mask(part, drawing.rect, (outer, insets), radii);
                 elements.extend(slot_element(
                     state,
                     slots,
@@ -8881,11 +9286,14 @@ impl Fitted<crate::remains::Surface> {
 /// nothing. A picture with some draws each surface that has none as the same
 /// fill, where that surface was (`remains::Picture::elements`).
 ///
-/// **Two things the live path does are not done here**, both read and neither
-/// tested, since no test has a GPU. A style's rounding (the `client.radius`
-/// of `rounded` and `flush`) is not applied: `clip::Clipped` wraps a live
-/// client's surface, which this is not, so under those styles the corners of
-/// what fades are square from its first frame. And a matrix or a deform
+/// Cut at the corners `rounded` says, which the capture an effect plays a
+/// window out from does ([`remains_in_capture`]).
+///
+/// **Two things the live path does are not done for the plain fade**, both
+/// read and neither tested, since no test has a GPU. A style's rounding (the
+/// `client.radius` of `rounded` and `flush`) is not asked for, so under those
+/// styles the corners of what fades are square from its first frame. And a
+/// matrix or a deform
 /// (`Prepared::warp`: a tilt, a genie) is not either: what fades is flat at
 /// `frame.rect`, so a tilted window snaps flat on its first frame and one
 /// pulled into the dock by a genie pops back to full size before it fades. A
@@ -8901,6 +9309,7 @@ pub(crate) fn remains_elements(
     frame: &present::Frame,
     outer: Size<i32, Logical>,
     scale: f64,
+    rounded: Option<(solium_effects::fragment::Effect, crate::pass::ClipPrograms)>,
 ) -> Vec<Element> {
     let Some(held) = state.panes.get(pane) else {
         return Vec::new();
@@ -8922,10 +9331,25 @@ pub(crate) fn remains_elements(
         // `inset` into it for a client that draws a shadow, which is the same
         // offset the live path takes off.
         let surfaces = origin - picture.inset().to_physical_precise_round(scale);
+        let cut = rounded.map(|(effect, programs)| {
+            let client = Rectangle::new(
+                placed.client.loc.to_physical_precise_round(scale),
+                placed.client.size.to_physical_precise_round(scale),
+            );
+            let radii = crate::pass::physical_radii(effect, scale);
+            (
+                drawn_clip(client, origin, placed.fit.factor, radii),
+                programs,
+            )
+        });
         // What the client left fades with `client_opacity` as the client did
         // (#296), and the fill below with it.
         return picture
             .elements(surfaces, scale, frame.client_alpha())
+            .map(|surface| match &cut {
+                Some((clip, programs)) => surface.cut_to(*clip, programs.clone()),
+                None => surface,
+            })
             .filter_map(|surface| {
                 fitted(surface, origin, placed.fit, output_scale).map(Fitted::into_remains)
             })
@@ -9210,6 +9634,8 @@ pub(crate) mod tests {
             cols: 2,
             rows: 1,
             part: crate::warp::UnitRect::WHOLE,
+            depths: Vec::new(),
+            lens: 0.0,
             points: vec![
                 0.0,
                 0.0,
@@ -9233,6 +9659,60 @@ pub(crate) mod tests {
             super::capture_fraction(&frame, Some(&grid(200.0)), outer),
             0.25
         );
+    }
+
+    /// **A grid near the viewer is captured for its size there**: a quarter
+    /// flat, and half once it is brought half way to the viewer, which draws
+    /// it twice as large.
+    #[test]
+    fn a_grid_near_the_viewer_is_captured_for_its_size_there() {
+        let outer = smithay::utils::Size::from((1600, 900));
+        let frame = presented_at(1600, 900, (400.0, 225.0));
+        let (x, y) = (frame.rect.loc.x, frame.rect.loc.y);
+        let grid = |depth: f64| crate::warp::Grid {
+            cols: 1,
+            rows: 1,
+            part: crate::warp::UnitRect::WHOLE,
+            depths: vec![depth; 4],
+            lens: 1000.0,
+            points: vec![x, y, x + 400.0, y, x, y + 225.0, x + 400.0, y + 225.0],
+        };
+        let fraction = |depth| super::capture_fraction(&frame, Some(&grid(depth)), outer);
+        assert_eq!((fraction(0.0), fraction(500.0)), (0.25, 0.5));
+    }
+
+    /// **An effect's bleed is room on every side**, and no less than the
+    /// style's layers have there; none changes nothing.
+    #[test]
+    fn an_effects_bleed_is_room_on_every_side() {
+        let style = bleeding();
+        assert_eq!(super::with_room(style, 0.0), style);
+        assert_eq!(
+            super::with_room(style, 15.5),
+            crate::style::Bleed {
+                top: 16,
+                right: 16,
+                bottom: 16,
+                left: 20,
+            }
+        );
+    }
+
+    /// **The picture from before lies over the window and not its bleed**: a
+    /// 300 by 200 window that was 600 by 100, both captured with 20 around
+    /// them. The window's corner in the one is the window's corner in the
+    /// other, though the bleed is a different share of each.
+    #[test]
+    fn the_picture_from_before_lies_over_the_window_and_not_its_bleed() {
+        let bleed = super::with_room(crate::style::Bleed::default(), 20.0);
+        let now = super::pane_part((300, 200).into(), bleed);
+        let was = super::pane_part((600, 100).into(), bleed);
+        let inside = now.in_part(was);
+        // The window's corner at 20 of 340 by 240, and at 20 of 640 by 140.
+        let at = |from: f64, to: f64, share: f64| from + (to - from) * share;
+        assert!((at(inside.u0, inside.u1, 20.0 / 340.0) - 20.0 / 640.0).abs() < 1e-9);
+        assert!((at(inside.v0, inside.v1, 20.0 / 240.0) - 20.0 / 140.0).abs() < 1e-9);
+        assert!((at(inside.u0, inside.u1, 320.0 / 340.0) - 620.0 / 640.0).abs() < 1e-9);
     }
 
     /// **A tilted pane is captured whole**: a perspective may show any part
@@ -9269,6 +9749,8 @@ pub(crate) mod tests {
             cols: 1,
             rows: 1,
             part,
+            depths: Vec::new(),
+            lens: 0.0,
             points: vec![-40.0, 0.0, 440.0, 0.0, -40.0, 225.0, 440.0, 225.0],
         };
         assert_eq!(super::capture_fraction(&frame, Some(&grid), outer), 0.25);
@@ -9504,6 +9986,8 @@ pub(crate) mod tests {
             cols: 4,
             rows: 1,
             part,
+            depths: Vec::new(),
+            lens: 0.0,
             points,
         };
         let bounds = super::beneath_bounds(&frame, Some(&grid), crate::warp::UnitRect::WHOLE)

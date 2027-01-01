@@ -185,7 +185,11 @@ pub(crate) enum Remains {
 #[derive(Debug)]
 pub(crate) struct Left {
     /// When its fade began. See [`LEAVING`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests measure it"))]
     pub(crate) since: Duration,
+    /// When it is over: [`LEAVING`] after it began, or when its closing's
+    /// effect has played out (`effects.on.close`).
+    pub(crate) until: Duration,
     /// Its outer rectangle, frame included: what its transform is expressed
     /// against, as `Solium::pane_outer` answered while there was a client.
     pub(crate) outer: Rectangle<i32, Logical>,
@@ -582,6 +586,15 @@ pub(crate) struct Pane {
     /// pane, as its captures are.
     /// `effect::geometry::tests::a_mesh_is_not_rebuilt_when_neither_progress_nor_an_anchor_changed`.
     meshes: crate::effect::geometry::Meshes,
+    /// When a closing's effect has played out, while it is another time than
+    /// the plain fade's: the application is asked as soon as it ever was, and
+    /// its window goes on leaving until then
+    /// (`state::tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`).
+    lands_at: Option<Duration>,
+    /// The lag of this window being moved, and the picture of it from before
+    /// its size changed, while `effects.on` plays one.
+    sway: Option<Box<crate::transition::Sway>>,
+    swap: Option<Box<crate::transition::Swap>>,
     /// The size limits of this pane's client that the layouts were last told
     /// about (#115). Not what the snapshot reads -- that asks the client, so it
     /// is never behind -- but what `Solium::notice_limits` compares with, so
@@ -728,6 +741,9 @@ impl Pane {
             stands_for: None,
             captures: crate::keyed::Captures::default(),
             meshes: crate::effect::geometry::Meshes::default(),
+            lands_at: None,
+            sway: None,
+            swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
@@ -772,6 +788,9 @@ impl Pane {
             stands_for: None,
             captures: crate::keyed::Captures::default(),
             meshes: crate::effect::geometry::Meshes::default(),
+            lands_at: None,
+            sway: None,
+            swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
@@ -1153,6 +1172,12 @@ impl Pane {
         &mut self.captures
     }
 
+    /// The same, to read: the picture from before a size change, or the last
+    /// one of a window whose client has gone.
+    pub(crate) const fn captures(&self) -> &crate::keyed::Captures {
+        &self.captures
+    }
+
     /// This pane's grids, and the version a present pinned. See the field.
     pub(crate) fn meshes(&self) -> &crate::effect::geometry::Meshes {
         &self.meshes
@@ -1161,6 +1186,89 @@ impl Pane {
     /// The same, to build a grid into or pin a version on.
     pub(crate) fn meshes_mut(&mut self) -> &mut crate::effect::geometry::Meshes {
         &mut self.meshes
+    }
+
+    /// Whether it takes no press, hover or key though it may still be drawn:
+    /// its client has gone, or has been asked to close and the keyboard has
+    /// moved on, and a closing's effect is still playing over whatever has
+    /// its place. With no effect an asked window is held at no opacity, which
+    /// takes no press either.
+    /// `state::tests::real_client::reflow_on_close::transitions::a_closing_effect_plays_on_in_front_and_takes_no_press`.
+    pub(crate) fn out_of_reach(&self) -> bool {
+        self.ghost() || self.asked_at().is_some()
+    }
+
+    /// When its closing's effect has played out. See the field.
+    pub(crate) const fn lands_at(&self) -> Option<Duration> {
+        self.lands_at
+    }
+
+    /// See the field.
+    pub(crate) const fn set_lands_at(&mut self, at: Option<Duration>) {
+        self.lands_at = at;
+    }
+
+    /// Its leaving is over at `at` at the latest, not when its effect would
+    /// have been: what a closing's effect that failed comes to.
+    pub(crate) fn land_by(&mut self, at: Duration) {
+        self.lands_at = self.lands_at.map(|lands| lands.min(at));
+        self.closing_at = self.closing_at.map(|due| due.min(at));
+        if let Content::Leaving(left) = &mut self.content {
+            left.until = left.until.min(at);
+        }
+    }
+
+    /// The lag of this window being moved, while it has one.
+    pub(crate) fn sway(&self) -> Option<&crate::transition::Sway> {
+        self.sway.as_deref()
+    }
+
+    pub(crate) fn sway_mut(&mut self) -> Option<&mut crate::transition::Sway> {
+        self.sway.as_deref_mut()
+    }
+
+    pub(crate) fn set_sway(&mut self, sway: Option<crate::transition::Sway>) {
+        self.sway = sway.map(Box::new);
+    }
+
+    /// Its size change being crossfaded, while one is.
+    pub(crate) fn swap(&self) -> Option<&crate::transition::Swap> {
+        self.swap.as_deref()
+    }
+
+    pub(crate) fn swap_mut(&mut self) -> Option<&mut crate::transition::Swap> {
+        self.swap.as_deref_mut()
+    }
+
+    pub(crate) fn set_swap(&mut self, swap: Option<crate::transition::Swap>) {
+        self.swap = swap.map(Box::new);
+    }
+
+    /// The room the effect it is drawn through draws in past it, if any.
+    /// One answer for as long as it plays, so its capture keeps its size.
+    pub(crate) fn effect_bleed(&self) -> f64 {
+        crate::present::bleed(self)
+            .max(self.swap().map_or(0.0, crate::transition::Swap::bleed))
+            .max(self.sway().map_or(0.0, crate::transition::Sway::bleed))
+    }
+
+    /// A window that leaves is played its closing alone.
+    pub(crate) fn let_go_of_transitions(&mut self) {
+        self.sway = None;
+        self.swap = None;
+    }
+
+    /// The effect this window is drawn through that is not its transform's: a
+    /// size change's before a move's, one at a time. `size` is the one it is
+    /// drawn at. `state::tests::real_client::reflow_on_close::transitions::a_size_change_is_drawn_before_a_lag`.
+    pub(crate) fn transition(
+        &self,
+        size: (f64, f64),
+        now: Duration,
+    ) -> Option<crate::present::Geometry> {
+        self.swap()
+            .and_then(|swap| swap.geometry(now))
+            .or_else(|| self.sway().and_then(|sway| sway.geometry(size)))
     }
 
     /// What the configuration handed this window with `frame-values`, as a
@@ -1603,13 +1711,14 @@ impl Pane {
     ///
     /// Two states wait. A loading pane waits for its application, and gives up
     /// after `patience`. A pane whose client has gone waits for its fade, and
-    /// is done [`LEAVING`] after that fade began, whatever `patience` is -- it
+    /// is done at [`Left::until`], [`LEAVING`] after that fade began but for an
+    /// effect's own length, whatever `patience` is -- it
     /// is measured by the close it is playing, not by how long an application
     /// may take to arrive. A pane with a client is the client's problem.
     pub(crate) fn expired(&self, now: Duration, patience: Duration) -> bool {
         match &self.content {
             Content::Loading { since, .. } => now.saturating_sub(*since) >= patience,
-            Content::Leaving(left) => now.saturating_sub(left.since) >= LEAVING,
+            Content::Leaving(left) => now >= left.until,
             Content::Client { .. } => false,
         }
     }
@@ -1944,6 +2053,7 @@ mod tests {
     fn left(since: Duration) -> Left {
         Left {
             since,
+            until: since + LEAVING,
             outer: slot(),
             geometry: slot(),
             groups: Vec::new(),

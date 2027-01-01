@@ -92,6 +92,8 @@ pub(crate) struct MeshKey {
     /// `t.monitor` and `t.scale`, which a `mesh` may read too.
     monitor: [u64; 4],
     scale: u64,
+    /// `sol_grab` and `sol_lag`.
+    held: [u64; 4],
 }
 
 impl MeshKey {
@@ -124,6 +126,12 @@ impl MeshKey {
             to: rect(ask.to.unwrap_or(ask.from)),
             monitor: rect(ask.monitor),
             scale: ask.scale.to_bits(),
+            held: [
+                ask.grab.0.to_bits(),
+                ask.grab.1.to_bits(),
+                ask.lag.0.to_bits(),
+                ask.lag.1.to_bits(),
+            ],
         }
     }
 
@@ -258,6 +266,11 @@ pub(crate) struct Ask<'a> {
     pub(crate) monitor: Rect,
     pub(crate) scale: f64,
     pub(crate) params: &'a [(String, Value)],
+    /// Where a moved window is held, in its unit square, and how far what
+    /// hangs from it lags, logical pixels: its middle and nothing for any
+    /// other geometry.
+    pub(crate) grab: (f64, f64),
+    pub(crate) lag: (f64, f64),
 }
 
 impl Ask<'_> {
@@ -286,6 +299,8 @@ impl Ask<'_> {
             seed: float(self.seed),
             scale: float(self.scale),
             axis: solium_effects::mesh::axis_index(self.axis),
+            grab: [float(self.grab.0), float(self.grab.1)],
+            lag: [float(self.lag.0), float(self.lag.1)],
         }
     }
 
@@ -320,6 +335,38 @@ pub(crate) fn numbers(cols: u32, rows: u32) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// A mesh's points as it placed them: x and y for each, and each one's
+/// depth for a mesh that answers one, none for a flat one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Placed {
+    pub(crate) points: Vec<f64>,
+    pub(crate) depths: Vec<f64>,
+}
+
+impl From<Vec<f64>> for Placed {
+    fn from(points: Vec<f64>) -> Self {
+        Self {
+            points,
+            depths: Vec::new(),
+        }
+    }
+}
+
+/// What a mesh program gave, x and y a point or x, y and z, taken apart by
+/// how many numbers a grid of `wanted` has. Anything else is left for
+/// [`checked`] to refuse. `tests::a_depth_is_taken_apart_and_checked`.
+fn taken_apart(numbers: Vec<f64>, wanted: usize) -> Placed {
+    if numbers.len() != wanted / 2 * 3 {
+        return numbers.into();
+    }
+    let mut placed = Placed::default();
+    for &[x, y, z] in numbers.as_chunks::<3>().0 {
+        placed.points.extend([x, y]);
+        placed.depths.push(z);
+    }
+    placed
+}
+
 /// A mesh run once a pass: `program`, its geometry's compiled `.vert`, run
 /// by `compiler` with `ask`, and its grid checked.
 /// `tests::a_grid_of_nan_too_few_points_or_too_far_is_refused`.
@@ -329,7 +376,7 @@ pub(crate) fn run<C: Compiler>(
     ask: &Ask<'_>,
     cols: u32,
     rows: u32,
-) -> Result<Vec<f64>, Refusal> {
+) -> Result<Placed, Refusal> {
     let (values, names) = ask.slots();
     let points = compiler
         .run_mesh(
@@ -339,7 +386,11 @@ pub(crate) fn run<C: Compiler>(
             (cols, rows),
         )
         .map_err(|message| Refusal::Error { message })?;
-    checked(points.into_iter().map(f64::from).collect(), ask, cols, rows)
+    let placed = taken_apart(
+        points.into_iter().map(f64::from).collect(),
+        numbers(cols, rows),
+    );
+    checked(placed, ask, cols, rows)
 }
 
 /// A grid as a mesh placed it, checked: x and y for every point, every one
@@ -348,11 +399,12 @@ pub(crate) fn run<C: Compiler>(
 /// `tests::a_grid_of_nan_too_few_points_or_too_far_is_refused`,
 /// `tests::the_box_is_four_monitors_wide_and_high_around_the_panes_monitor`.
 pub(crate) fn checked(
-    points: Vec<f64>,
+    placed: impl Into<Placed>,
     ask: &Ask<'_>,
     cols: u32,
     rows: u32,
-) -> Result<Vec<f64>, Refusal> {
+) -> Result<Placed, Refusal> {
+    let Placed { points, depths } = placed.into();
     let wanted = numbers(cols, rows);
     if points.len() != wanted {
         return Err(Refusal::Count {
@@ -360,7 +412,7 @@ pub(crate) fn checked(
             got: points.len(),
         });
     }
-    if points.iter().any(|point| !point.is_finite()) {
+    if points.iter().chain(&depths).any(|point| !point.is_finite()) {
         return Err(Refusal::NotFinite);
     }
     // One and a half monitors beyond each edge of the pane's.
@@ -368,10 +420,12 @@ pub(crate) fn checked(
     let inside = points.as_chunks::<2>().0.iter().all(|&[x, y]| {
         x >= mx - 1.5 * mw && x <= mx + 2.5 * mw && y >= my - 1.5 * mh && y <= my + 2.5 * mh
     });
-    if !inside {
+    // And no farther toward or away from the viewer than the box is wide.
+    let deep = 4.0 * mw.max(mh);
+    if !inside || depths.iter().any(|depth| depth.abs() > deep) {
         return Err(Refusal::TooBig);
     }
-    Ok(points)
+    Ok(Placed { points, depths })
 }
 
 /// A part of the window the checks draw at rest beside the whole of it: in
@@ -396,7 +450,7 @@ const AT_REST: f64 = 0.01;
 
 /// One run of a mesh over a grid of so many columns and rows: what
 /// [`at_rest`] holds to its contract.
-pub(crate) type Run<'a> = dyn FnMut(&Ask<'_>, u32, u32) -> Result<Vec<f64>, Refusal> + 'a;
+pub(crate) type Run<'a> = dyn FnMut(&Ask<'_>, u32, u32) -> Result<Placed, Refusal> + 'a;
 
 /// The contract a geometry is held to once its program compiled, before its
 /// version runs: at progress 0 it draws the window exactly where it is, on
@@ -430,10 +484,15 @@ pub(crate) fn at_rest(
                 monitor: Rect::new(0.0, 0.0, 1920.0, 1080.0),
                 scale: 1.0,
                 params,
+                grab: (0.5, 0.5),
+                lag: (0.0, 0.0),
             };
             for part in [UnitRect::WHOLE, INNER] {
                 ask.part = part;
-                let points = run(&ask, cols, rows)?;
+                let Placed { points, depths } = run(&ask, cols, rows)?;
+                if depths.iter().any(|depth| depth.abs() > AT_REST) {
+                    return Err(Refusal::MovesAtRest);
+                }
                 let mut at = points.as_chunks::<2>().0.iter();
                 for r in 0..=rows {
                     for c in 0..=cols {
@@ -514,6 +573,8 @@ pub(crate) mod tests {
             monitor: Rect::new(0.0, 0.0, 1920.0, 1080.0),
             scale: 1.0,
             params: &[],
+            grab: (0.5, 0.5),
+            lag: (0.0, 0.0),
         }
     }
 
@@ -540,7 +601,7 @@ pub(crate) mod tests {
     fn a_grid_of_nan_too_few_points_or_too_far_is_refused() {
         let asked = ask();
         let flat = rest_grid(&asked, 2, 1);
-        assert_eq!(checked(flat.clone(), &asked, 2, 1), Ok(flat.clone()));
+        assert_eq!(checked(flat.clone(), &asked, 2, 1), Ok(flat.clone().into()));
         assert_eq!(
             checked(flat[..10].to_vec(), &asked, 2, 1),
             Err(Refusal::Count {
@@ -554,6 +615,48 @@ pub(crate) mod tests {
         let mut far = flat;
         far[0] = 1e6;
         assert_eq!(checked(far, &asked, 2, 1), Err(Refusal::TooBig));
+    }
+
+    /// **A depth is taken apart from its point and checked**: a `vec3` mesh's
+    /// numbers are its points and its depths, one past the box or not finite
+    /// is refused, and one that is not zero at rest moves the window.
+    #[test]
+    fn a_depth_is_taken_apart_and_checked() {
+        use super::{Placed, numbers, taken_apart};
+        let asked = ask();
+        let flat = rest_grid(&asked, 1, 1);
+        let deep = |z: f64| -> Vec<f64> {
+            flat.as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|&[x, y]| [x, y, z])
+                .collect()
+        };
+        let placed = taken_apart(deep(40.0), numbers(1, 1));
+        assert_eq!(
+            placed,
+            Placed {
+                points: flat.clone(),
+                depths: vec![40.0; 4]
+            }
+        );
+        assert_eq!(checked(placed.clone(), &asked, 1, 1), Ok(placed));
+        for (z, refused) in [(f64::NAN, Refusal::NotFinite), (1e5, Refusal::TooBig)] {
+            assert_eq!(checked(taken_apart(deep(z), 8), &asked, 1, 1), Err(refused));
+        }
+        let mut lifted = |asked: &Ask<'_>, cols: u32, rows: u32| {
+            let points = rest_grid(asked, cols, rows);
+            let depths = vec![1.0; points.len() / 2];
+            Ok(Placed { points, depths })
+        };
+        assert_eq!(
+            at_rest(
+                &mut lifted,
+                solium_effects::spec::GridSpec::Fixed { cols: 1, rows: 1 },
+                &[]
+            ),
+            Err(Refusal::MovesAtRest)
+        );
     }
 
     /// The box a grid must keep inside: one and a half monitors past each
@@ -793,6 +896,8 @@ pub(crate) mod tests {
             cols,
             rows,
             part: UnitRect::WHOLE,
+            depths: Vec::new(),
+            lens: 0.0,
             points,
         }
     }
@@ -810,6 +915,8 @@ pub(crate) mod tests {
             cols: 1,
             rows: 1,
             part: UnitRect::WHOLE,
+            depths: Vec::new(),
+            lens: 0.0,
             points: vec![0.0; 8],
         };
         for _ in 0..2 {

@@ -29,6 +29,7 @@ pub(crate) mod rules;
 pub(crate) mod run;
 pub(crate) mod settings;
 pub(crate) mod store;
+pub(crate) mod transitions;
 pub(crate) use param::param_value;
 pub(crate) mod xray;
 

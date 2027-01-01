@@ -166,7 +166,8 @@ these paths.
 User effects load from folders in two phases: their `effect.toml`
 descriptions at configuration load, then GL programs when a render context is
 available, a geometry's `.vert` among them, run on the GPU. Shipped effects
-include blur, glass, shade and genie. Backdrop effects and capture-based effects
+include blur, glass, shade and genie, and the ones a window may open, close,
+move and change size through (`effects.on`). Backdrop effects and capture-based effects
 have different costs; [the effects reference](../crates/solium/effects/README.md)
 documents the stages, sources, caching, budgets and fallback behavior.
 

@@ -407,6 +407,7 @@ fn a_script_names_an_effect_and_the_engine_answers() {
         seed: None,
         failed: None,
         on_reload: None,
+        perspective: None,
     };
     assert_eq!(
         deforms[0],

@@ -1874,19 +1874,25 @@ fn a_deform_at_rest_is_aimed_at_nothing() {
         None,
         state.clock.now(),
     ));
-    let genie = |progress| crate::present::Deform {
-        effect: crate::present::Geometry {
-            progress,
-            ..crate::present::Geometry::for_test(crate::effect::settings::PresentFailed::Flat)
-        },
-        anchor: crate::present::Anchor::Rect(crate::present::logical((10.0, 10.0), (120.0, 24.0))),
+    let genie = |progress| crate::present::Frame {
+        deform: Some(crate::present::Deform {
+            effect: crate::present::Geometry {
+                progress,
+                ..crate::present::Geometry::for_test(crate::effect::settings::PresentFailed::Flat)
+            },
+            anchor: crate::present::Anchor::Rect(crate::present::logical(
+                (10.0, 10.0),
+                (120.0, 24.0),
+            )),
+        }),
+        ..crate::present::Frame::real(Rectangle::new((100, 100).into(), (400, 300).into()))
     };
     assert!(
-        state.aimed_at_for(pane, Some(genie(0.0))).is_none(),
+        state.aimed_at_for(pane, &genie(0.0)).is_none(),
         "a genie at rest still aims"
     );
     assert!(
-        state.aimed_at_for(pane, Some(genie(0.5))).is_some(),
+        state.aimed_at_for(pane, &genie(0.5)).is_some(),
         "a genie under way must aim"
     );
 }
