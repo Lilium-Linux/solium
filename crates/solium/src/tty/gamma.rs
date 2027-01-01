@@ -16,7 +16,8 @@
 //! cold first. Taken off when the session leaves, for whoever is next.
 //!
 //! None of this is reached by a test, it needs a display; [`due`] is
-//! (`tests::a_table_waits_for_a_rest_and_no_longer_than_it_may`).
+//! (`tests::a_table_waits_for_a_rest_and_no_longer_than_it_may`), and
+//! [`quiet`] (`tests::a_screen_between_two_frames_of_a_game_is_not_at_rest`).
 
 use std::{io, os::fd::AsFd as _, time::Duration};
 
@@ -46,6 +47,8 @@ pub(super) struct Lut {
     in_flight: bool,
     /// Since when it has been something else than it should be.
     behind: Option<Duration>,
+    /// When the last frame, rather than a table, reached the display.
+    drawn: Option<Duration>,
 }
 
 /// The property, its table's size and the blob it has now, for a driver that
@@ -75,6 +78,14 @@ fn due(resting: bool, waited: Duration, patience: Duration) -> bool {
     resting || waited >= patience
 }
 
+/// Whether a screen has shown nothing new for two of its refreshes, `drawn`
+/// being when it last did. Having nothing to draw as a frame lands is no
+/// rest: that is when a game is told to make its next one, and it would find
+/// the refresh taken.
+fn quiet(drawn: Option<Duration>, now: Duration, interval: Duration) -> bool {
+    drawn.is_none_or(|drawn| now.saturating_sub(drawn) > interval * 2)
+}
+
 /// How long a step of a change by hand, or of a client's own, waits for a
 /// rest. On a screen with nothing else to draw every refresh is a step. One
 /// that is never at rest pays a refresh for each, so there it is a step every
@@ -96,6 +107,7 @@ impl Lut {
             set: None,
             in_flight: false,
             behind: None,
+            drawn: None,
         })
     }
 
@@ -157,6 +169,11 @@ impl Lut {
         std::mem::take(&mut self.in_flight)
     }
 
+    /// A frame has reached the display at `at`.
+    pub(super) fn drew(&mut self, at: Duration) {
+        self.drawn = Some(at);
+    }
+
     /// The session went away with a commit under way, whose flip never comes.
     pub(super) fn forget(&mut self) {
         self.in_flight = false;
@@ -213,7 +230,8 @@ impl State {
             };
             // Or the pass drew it and found nothing to show, whatever the
             // monitor beside it is playing (`cadence.rs`).
-            let resting = !busy && !screen.owed || screen.cadence.resting(now);
+            let idle = !busy && !screen.owed || screen.cadence.resting(now);
+            let resting = idle && quiet(lut.drawn, now, super::frame_interval(&screen.output));
             if !due(resting, now.saturating_sub(since), patience) {
                 continue;
             }
@@ -279,5 +297,24 @@ mod tests {
         assert!(due(true, Duration::ZERO, patience));
         assert!(!due(false, Duration::from_secs(59), patience));
         assert!(due(false, patience, patience));
+    }
+
+    /// **A game that draws every refresh is not at rest between two of its
+    /// frames**, where the compositor has nothing to draw until it answers;
+    /// one that is done is, two refreshes later.
+    #[test]
+    fn a_screen_between_two_frames_of_a_game_is_not_at_rest() {
+        let interval = Duration::from_micros(3846);
+        let drawn = Duration::from_secs(5);
+        for since in [0, 1000, 3800, 7000] {
+            let now = drawn + Duration::from_micros(since);
+            assert!(!quiet(Some(drawn), now, interval), "{since} us");
+        }
+        assert!(quiet(
+            Some(drawn),
+            drawn + Duration::from_millis(8),
+            interval
+        ));
+        assert!(quiet(None, drawn, interval), "nothing drawn yet");
     }
 }

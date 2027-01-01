@@ -705,9 +705,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 screen.pending = false;
                 // The phase its vblanks keep, for a rest after a pass that
                 // queues nothing on it (`cadence.rs`).
-                screen
-                    .cadence
-                    .flipped(flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at));
+                let at = flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at);
+                screen.cadence.flipped(at);
+                if let Some(lut) = screen.lut.as_mut().filter(|_| !table) {
+                    lut.drew(at);
+                }
                 state.send_frames();
                 // Before the next frame is drawn, which has the display until
                 // its own flip: on a screen that draws every refresh this is
