@@ -2368,6 +2368,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "solium-bodies"
+version = "0.0.0"
+
+[[package]]
 name = "solium-effects"
 version = "0.0.0"
 

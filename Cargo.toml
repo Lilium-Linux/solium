@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/animation",
+    "crates/bodies",
     "crates/effects",
     "crates/json",
     "crates/paths",
