@@ -842,6 +842,34 @@ impl Surface {
                 }
             }
         }
+        self.take_their_stance(outputs, primary);
+    }
+
+    /// Tell each instance how high it is drawn and its place on its monitor,
+    /// which a thing that goes from one scene to another goes by.
+    fn take_their_stance(
+        &mut self,
+        outputs: &[(Output, Rectangle<i32, Logical>)],
+        primary: Option<&Output>,
+    ) {
+        /// More than the surfaces of one layer, of which the first declared
+        /// is drawn over the rest.
+        const LAYER: i32 = 1_000_000;
+        let height = (self.declared.layer as i32 + 1) * LAYER
+            - i32::try_from(self.id.0).unwrap_or(LAYER).min(LAYER - 1);
+        let places: Vec<(String, Rectangle<i32, Logical>)> = outputs
+            .iter()
+            .filter_map(|(output, geometry)| {
+                let area = self.area_on(output, *geometry, primary)?;
+                let place = Rectangle::new(area.loc - geometry.loc, area.size);
+                Some((output.name(), place))
+            })
+            .collect();
+        for (monitor, place) in places {
+            if let Some(instance) = self.instances.get_mut(&monitor) {
+                instance.set_stance(height, place);
+            }
+        }
     }
 
     /// Try its scene again, at the next sync, on every monitor it would not

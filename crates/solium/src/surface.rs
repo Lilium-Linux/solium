@@ -174,6 +174,8 @@ pub(crate) struct ShellSurface {
     /// as one (`qml::Scene::for_lock`).
     lock: bool,
     newest: Option<SystemTime>,
+    /// How high it is drawn and where its monitor has it begin.
+    stance: (i32, Rectangle<i32, Logical>),
     checked: Duration,
     /// The last hit asked of the scene.
     /// `tests::a_cached_hit_follows_the_scene_once_qt_has_run`.
@@ -307,6 +309,7 @@ impl ShellSurface {
             monitor: monitor.map(str::to_owned),
             lock: false,
             newest,
+            stance: (0, Rectangle::default()),
             checked: Duration::ZERO,
             hit_cache: std::cell::Cell::new(None),
             scene_reserve: SceneReserve::default(),
@@ -471,6 +474,14 @@ impl ShellSurface {
         self.scene.set_region_shown(item, of);
     }
 
+    /// How high it is drawn over the others of its monitor, and its place on
+    /// the monitor; kept for the scene a reload builds.
+    /// `qml::morph::tests::a_thing_lands_where_its_scene_begins`.
+    pub(crate) fn set_stance(&mut self, height: i32, place: Rectangle<i32, Logical>) {
+        self.stance = (height, place);
+        self.scene.set_stance(height, place);
+    }
+
     /// Tell an item whether something is drawn behind it.
     /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
     pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {
@@ -621,6 +632,7 @@ impl ShellSurface {
         ) {
             Ok(scene) => {
                 self.scene = scene;
+                self.scene.set_stance(self.stance.0, self.stance.1);
                 self.hit_cache.set(None);
                 self.backing = match self.backing {
                     Backing::Memory { .. } => Backing::Memory {

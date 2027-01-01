@@ -3,9 +3,9 @@
 #include "attached.h"
 #include "host.h"
 #include "region.h"
+#include "rounded.h"
 
 #include <QtGui/QOpenGLContext>
-#include <QtGui/QOpenGLFunctions>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtQml/qqml.h>
@@ -17,98 +17,6 @@
 #include <cmath>
 
 namespace {
-
-/* What a hole is drawn with in Qt's context: one program and one buffer for
- * each context there is, gone with it. */
-struct Punch
-{
-    GLuint program = 0;
-    GLuint buffer = 0;
-    GLint matrix = -1;
-    GLint size = -1;
-    GLint radii = -1;
-    GLint zoom = -1;
-    GLint opacity = -1;
-};
-
-const char *const kVertex = R"(
-attribute highp vec2 at;
-uniform highp mat4 matrix;
-varying highp vec2 px;
-void main() {
-    px = at;
-    gl_Position = matrix * vec4(at, 0.0, 1.0);
-}
-)";
-
-/* The rounded rectangle the compositor cuts the picture to (`thumbnail.rs`),
- * in the item's pixels, `zoom` of the target's to each. */
-const char *const kFragment = R"(
-precision highp float;
-uniform vec2 size;
-uniform vec4 radii;
-uniform float zoom;
-uniform float opacity;
-varying highp vec2 px;
-void main() {
-    vec2 middle = size * 0.5;
-    vec2 at = px - middle;
-    float r = at.x < 0.0 ? (at.y < 0.0 ? radii.x : radii.w) : (at.y < 0.0 ? radii.y : radii.z);
-    r = min(r, min(middle.x, middle.y));
-    vec2 p = abs(at) - (middle - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
-    gl_FragColor = vec4(clamp(0.5 - away * zoom, 0.0, 1.0) * opacity);
-}
-)";
-
-GLuint shader_of(QOpenGLFunctions *gl, GLenum kind, const char *source)
-{
-    const GLuint shader = gl->glCreateShader(kind);
-    gl->glShaderSource(shader, 1, &source, nullptr);
-    gl->glCompileShader(shader);
-    return shader;
-}
-
-/* The context's own, made when a hole is first drawn in it; null when it does
- * not link, said once. */
-const Punch *punch_of(QOpenGLContext *context)
-{
-    static QHash<QOpenGLContext *, Punch> held;
-    const auto found = held.constFind(context);
-    if (found != held.constEnd()) {
-        return found->program != 0 ? &*found : nullptr;
-    }
-    QOpenGLFunctions *gl = context->functions();
-    Punch made;
-    const GLuint vertex = shader_of(gl, GL_VERTEX_SHADER, kVertex);
-    const GLuint fragment = shader_of(gl, GL_FRAGMENT_SHADER, kFragment);
-    const GLuint program = gl->glCreateProgram();
-    gl->glAttachShader(program, vertex);
-    gl->glAttachShader(program, fragment);
-    gl->glBindAttribLocation(program, 0, "at");
-    gl->glLinkProgram(program);
-    gl->glDeleteShader(vertex);
-    gl->glDeleteShader(fragment);
-    GLint linked = 0;
-    gl->glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (linked == 0) {
-        qWarning("a thumbnail's hole cannot be drawn: its program did not link");
-        gl->glDeleteProgram(program);
-    } else {
-        made.program = program;
-        made.matrix = gl->glGetUniformLocation(program, "matrix");
-        made.size = gl->glGetUniformLocation(program, "size");
-        made.radii = gl->glGetUniformLocation(program, "radii");
-        made.zoom = gl->glGetUniformLocation(program, "zoom");
-        made.opacity = gl->glGetUniformLocation(program, "opacity");
-        gl->glGenBuffers(1, &made.buffer);
-    }
-    /* Its names go with it, and another context may be given its address. */
-    QObject::connect(context, &QOpenGLContext::aboutToBeDestroyed,
-                     [context] { held.remove(context); });
-    const auto kept = held.insert(context, made);
-    return kept->program != 0 ? &*kept : nullptr;
-}
 
 /* Takes what the scene has drawn under the item out of it. */
 class HoleNode : public QSGRenderNode
@@ -185,54 +93,16 @@ private:
 
     void draw(const RenderState *state, QOpenGLContext *context)
     {
-        const Punch *punch = punch_of(context);
-        if (punch == nullptr) {
-            return;
-        }
-        QOpenGLFunctions *gl = context->functions();
-        const QMatrix4x4 whole = *state->projectionMatrix() * *matrix();
-        const QTransform flat = matrix()->toTransform();
-        const qreal zoom = std::hypot(flat.m11(), flat.m12()) * m_window->effectiveDevicePixelRatio();
-        /* A pixel round it, for the edge a turned one is smoothed over. */
-        const GLfloat out = GLfloat(1.0 / std::max(zoom, 1e-3));
-        const GLfloat w = GLfloat(m_size.width()), h = GLfloat(m_size.height());
-        const GLfloat corners[] = {-out, -out, w + out, -out, -out, h + out, w + out, h + out};
-
-        gl->glUseProgram(punch->program);
-        gl->glUniformMatrix4fv(punch->matrix, 1, GL_FALSE, whole.constData());
-        gl->glUniform2f(punch->size, w, h);
-        gl->glUniform4f(punch->radii, GLfloat(m_radii[0]), GLfloat(m_radii[1]),
-                        GLfloat(m_radii[2]), GLfloat(m_radii[3]));
-        gl->glUniform1f(punch->zoom, GLfloat(zoom));
-        gl->glUniform1f(punch->opacity, GLfloat(inheritedOpacity()));
-        gl->glDisable(GL_DEPTH_TEST);
-        gl->glDisable(GL_CULL_FACE);
-        gl->glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        if (state->scissorEnabled()) {
-            const QRect inside = state->scissorRect();
-            gl->glEnable(GL_SCISSOR_TEST);
-            gl->glScissor(inside.x(), inside.y(), inside.width(), inside.height());
-        } else {
-            gl->glDisable(GL_SCISSOR_TEST);
-        }
-        if (state->stencilEnabled()) {
-            gl->glEnable(GL_STENCIL_TEST);
-            gl->glStencilFunc(GL_EQUAL, state->stencilValue(), 0xff);
-            gl->glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-        } else {
-            gl->glDisable(GL_STENCIL_TEST);
-        }
-        gl->glEnable(GL_BLEND);
-        gl->glBlendEquation(GL_FUNC_ADD);
-        gl->glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-        gl->glBindBuffer(GL_ARRAY_BUFFER, punch->buffer);
-        gl->glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STREAM_DRAW);
-        gl->glEnableVertexAttribArray(0);
-        gl->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        gl->glDisableVertexAttribArray(0);
-        gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
-        gl->glUseProgram(0);
+        SoliumRounded hole;
+        hole.size = m_size;
+        std::copy(m_radii, m_radii + 4, hole.radii);
+        hole.opacity = inheritedOpacity();
+        const QRect inside = state->scissorRect();
+        const int stencil = state->stencilValue();
+        solium_rounded_draw(hole, *state->projectionMatrix(), *matrix(),
+                            state->scissorEnabled() ? &inside : nullptr,
+                            state->stencilEnabled() ? &stencil : nullptr,
+                            m_window->effectiveDevicePixelRatio(), context);
     }
 
     QQuickWindow *m_window;

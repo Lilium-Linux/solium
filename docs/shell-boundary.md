@@ -411,7 +411,7 @@ pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
 `PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), and the keyboard
 pill's `KeyboardPill` and `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly fifteen members:
+`Solium` object, which any item can read, with exactly sixteen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
@@ -428,9 +428,11 @@ the hotspot a pointer scene sets
 `Solium.data` and `Solium.request(action, data, callback)`, what the
 configuration tells a scene and answers it
 ("[Data of your own](#data)", below);
-and `Solium.region`, `Solium.radius`, `Solium.material` and
+`Solium.region`, `Solium.radius`, `Solium.material` and
 `Solium.materialState`, an effect drawn behind an item
-("[Materials](#materials)", below)
+("[Materials](#materials)", below);
+and `Solium.morph`, an item that becomes an item of another scene
+([below](#morphs))
 (`qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`).
 Nothing else is public: `Insets`, `ClientTreatment` and `ClientShadow` are
 internal, and the row types have no name, so a shell's own `Monitor.qml` is
@@ -585,6 +587,67 @@ scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
 sees the hole and not the picture. A thumbnail whose own `opacity` is below 1
 over an opaque card lets a little of the desktop through; fade the card with
 it, or put the picture in an item that is faded with what is under it.
+
+<a id="morphs"></a>
+### One thing in two scenes
+
+A bar's clock that becomes the calendar, a pill that grows into a launcher, a
+dock's icon that opens as a card: two items of two scenes, or of one, which are
+the same thing. Give both the same name, and say when the thing is at the
+second:
+
+```qml
+// In the bar.
+Rectangle { color: "#4014161c"; radius: 16; Solium.material: "glass"
+    Solium.morph.name: "launcher" }
+
+// In the launcher's own scene, on another layer.
+Rectangle { color: "#5014161c"; radius: 28; Solium.material: "glass"
+    Solium.morph.name: "launcher"
+    Solium.morph.active: Solium.data.launcher ?? false }
+```
+
+| | |
+|---|---|
+| `Solium.morph.name` | what the thing is called, on this monitor |
+| `Solium.morph.active` | whether it may be here; `true` when not given. It is at the end that became active last, and an end that says so comes before one that is only by default |
+| `Solium.morph.keep` | the item stays drawn and takes input while the thing is elsewhere, as a dock's icon does under its launcher |
+| `Solium.morph.stiffness`, `damping`, `mass` | the spring that brings it here; 300, 34.65 and 1, which arrives without passing its end |
+| `Solium.morph.progress` | how much of it is here, 0 to 1, to fade a backdrop or move the rest of the scene by |
+| `Solium.morph.flying` | whether it is on its way here or away |
+
+It goes as one box. Its place, size, turn, corners, colour and opacity go from
+the one item's to the other's, the two items' pictures dissolve inside it, each
+live, and its material goes with it in the same frame. It sets out looking
+exactly as the item it leaves and lands exactly as the one it reaches
+(`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
+`qml::morph::tests::a_material_goes_with_the_thing`). Sent back half way, it
+turns round from where it is with the speed it has
+(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`). Both ends may
+move meanwhile.
+
+The item the thing is not at is not drawn and takes no press or key, so it
+needs no `visible` or `opacity` of its own, and while the thing is on its way
+neither takes a press
+(`qml::morph::tests::an_end_the_thing_is_not_at_takes_no_press`); the keyboard
+is the one's it goes to from the first frame. Nothing of this costs anything
+while nothing is on its way.
+
+What it goes by, and what it does not do:
+
+- The two are on one monitor. A thing active on every monitor is one on each.
+- Each scene draws its own end, so a box outside a scene's surface, one
+  declared `on` a rect, is cut off there.
+- The box takes the item's `color` when the item is a `Rectangle`; any other
+  item only dissolves into the other.
+- What is drawn outside the item's own bounds, a shadow, is not in the picture.
+- A scene that is taken away or reloaded takes its end with it: the thing is
+  then at once where it still has an item. Keep both surfaces declared.
+- Drawing QML in software, the pictures are cut to the box and not to its
+  rounded corners.
+
+[`examples/shell`](../examples/shell/README.md) is a bar and a window switcher
+made so, with materials and live thumbnails.
 
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is

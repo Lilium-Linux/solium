@@ -1,5 +1,7 @@
 #include "region.h"
 
+#include "morph.h"
+
 #include "attached.h"
 #include "host.h"
 #include "thumbnail.h"
@@ -301,6 +303,7 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                 region.picture_color[3] = under.alphaF();
             }
             radii_of(each, item, region.radii);
+            solium_morph_region(item, &region, region.radii);
         }
         ++count;
     }

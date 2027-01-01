@@ -35,11 +35,7 @@ type Told = (u32, Option<(i32, i32)>);
 
 /// A scene over `on` with these items, read and told as a pass does; the
 /// surface, and what it was told.
-fn pass(
-    fixture: &mut Fixture,
-    on: &str,
-    items: Vec<Region>,
-) -> (SurfaceId, Vec<Told>) {
+fn pass(fixture: &mut Fixture, on: &str, items: Vec<Region>) -> (SurfaceId, Vec<Told>) {
     let state = &mut fixture.state;
     if state.surfaces.named("shell").is_none() {
         let _ = state

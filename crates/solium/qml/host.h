@@ -672,6 +672,13 @@ int solium_qml_set_dirs_desktop(const char *text);
  * asked for. `qml::region::tests::a_changed_material_asks_for_a_frame`. */
 void solium_qml_touched();
 
+struct SoliumHosting;
+/* Whether the process draws its scenes on the GPU. */
+bool solium_qml_by_gpu();
+/* Have the scene of a hosting record drawn again, or its items laid out. */
+void solium_hosting_ask(SoliumHosting *hosting);
+void solium_hosting_polish(SoliumHosting *hosting);
+
 /* The one JavaScript engine every scene is in, or null before it starts. */
 class QJSEngine;
 QJSEngine *solium_qml_js_engine();

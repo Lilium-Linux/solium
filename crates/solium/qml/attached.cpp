@@ -135,6 +135,7 @@ SoliumMonitor *solium_monitor_row(const QString &name)
 
 SoliumHosting::~SoliumHosting()
 {
+    solium_morph_forget(this);
     for (const QPointer<SoliumGrab> &grab : grabs) {
         if (grab != nullptr) {
             grab->detach();
@@ -411,6 +412,18 @@ SoliumDirs *SoliumAttached::dirs() const
         return none;
     }
     return &SoliumDirs::instance();
+}
+
+SoliumMorph *SoliumAttached::morph()
+{
+    if (m_morph == nullptr) {
+        auto *item = qobject_cast<QQuickItem *>(m_item);
+        m_morph = new SoliumMorph(item, item != nullptr ? solium_hosting_of(m_item) : nullptr);
+        if (item == nullptr) {
+            m_morph->setParent(this);
+        }
+    }
+    return m_morph;
 }
 
 SoliumKeyboard *SoliumAttached::keyboard()
@@ -697,7 +710,8 @@ int own_claim(QQuickItem *item, const QPointF &local)
 
 int solium_claim_at(QQuickItem *item, const QPointF &scene_point)
 {
-    if (item == nullptr || !item->isVisible() || item->opacity() <= 0.0 || !item->isEnabled()) {
+    if (item == nullptr || !item->isVisible() || item->opacity() <= 0.0 || !item->isEnabled()
+        || solium_morph_away(item)) {
         return 0;
     }
     const QPointF local = item->mapFromScene(scene_point);
@@ -738,6 +752,9 @@ void solium_qml_register_types()
     /* `Solium.keyboard`'s group, nameless for the same reason.
      * `qml::hosted::tests::a_field_that_wants_the_keyboard_reports_its_claims`. */
     qmlRegisterAnonymousType<SoliumKeyboard>(SOLIUM_NATIVE_URI, 1);
+    /* `Solium.morph`'s group, nameless for the same reason.
+     * `qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`. */
+    qmlRegisterAnonymousType<SoliumMorph>(SOLIUM_NATIVE_URI, 1);
     /* `Solium.cursor`'s group, nameless for the same reason.
      * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`. */
     qmlRegisterAnonymousType<SoliumCursor>(SOLIUM_NATIVE_URI, 1);

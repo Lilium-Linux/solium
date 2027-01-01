@@ -23,6 +23,8 @@ const MOC_HEADERS: &[&str] = &[
     "keyboard.h",
     "pointer.h",
     "lock.h",
+    "thumbnail.h",
+    "morph.h",
 ];
 
 /// The repository this harness belongs to: two levels up from `dev/wirecheck`.
@@ -84,6 +86,19 @@ fn main() {
     println!("cargo:rerun-if-changed={}", qml.join("icon.h").display());
     println!("cargo:rerun-if-changed={}", qml.join("lock.cpp").display());
     println!("cargo:rerun-if-changed={}", qml.join("lock.h").display());
+    for each in [
+        "data",
+        "region",
+        "thumbnail",
+        "rounded",
+        "morph",
+        "exchange",
+    ] {
+        for kind in ["cpp", "h"] {
+            let path = qml.join(format!("{each}.{kind}"));
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
     println!("cargo:rerun-if-env-changed=WIRECHECK_HOST_CPP");
     println!("cargo:rerun-if-env-changed=QT_MOC");
     // Our own C++ too. cc-rs does not always emit these, and a stale object
@@ -104,10 +119,16 @@ fn main() {
         // once, from this checkout, unmodified.
         .file("src/host_tu.cpp")
         // host.cpp includes attached.h and calls into attached.cpp, which
-        // calls into rows.cpp, keyboard.cpp, pointer.cpp, icon.cpp and
-        // lock.cpp, so the real ones are compiled beside it, with their moc
+        // calls into region.cpp, morph.cpp, rows.cpp, keyboard.cpp,
+        // pointer.cpp, icon.cpp, lock.cpp and the rest, so the real ones are compiled beside it, with their moc
         // output below: the gate's wirecheck step links only with all of them.
         .file(qml.join("attached.cpp"))
+        .file(qml.join("data.cpp"))
+        .file(qml.join("region.cpp"))
+        .file(qml.join("thumbnail.cpp"))
+        .file(qml.join("rounded.cpp"))
+        .file(qml.join("morph.cpp"))
+        .file(qml.join("exchange.cpp"))
         .file(qml.join("rows.cpp"))
         .file(qml.join("notifications.cpp"))
         .file(qml.join("audio.cpp"))

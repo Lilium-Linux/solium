@@ -334,6 +334,34 @@ mod tests {
         });
     }
 
+    /// **A region is where its item will be drawn before the scene ever is**:
+    /// the scene is laid out at its monitor's size when it is put there, not
+    /// by its first draw, and one laid out anew has its regions read again.
+    #[test]
+    fn a_regions_place_is_right_before_the_scene_is_drawn() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = hosted(
+                "solium-region-first",
+                "import QtQuick\nimport Solium\nItem { Rectangle { anchors.right: parent.right\n\
+                 width: 20; height: 10; Solium.material: \"glass\" } }\n",
+                "solium-region-first",
+            );
+            let mut across = |width: i32| {
+                scene.set_stance(0, smithay::utils::Rectangle::from_size((width, 200).into()));
+                let read = scene.read_regions().expect("laid out anew");
+                read[0].upright().expect("upright").loc.x
+            };
+            let places = (across(400), across(300));
+            scene.resize(200, 200, 1.0);
+            let _ = scene.render();
+            let resized = scene.read_regions().expect("resized and drawn");
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(places, (380.0, 280.0));
+            assert!((resized[0].upright().expect("upright").loc.x - 180.0).abs() < 1e-9);
+        });
+    }
+
     /// **A still scene is not asked for its regions**: a read after a render
     /// that changed nothing says nothing, a move of the item's parent says
     /// where it is now, and a scene with no region never reads.

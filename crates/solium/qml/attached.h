@@ -15,6 +15,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QPointer>
+#include <QtCore/QPointF>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -28,6 +29,7 @@
 
 #include <utility>
 
+#include "morph.h"
 #include "pointer.h"
 
 class QQmlContext;
@@ -306,6 +308,11 @@ struct SoliumHosting
      * of the scene's own.
      * `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`. */
     bool regions_dirty = false;
+    /* How high the scene is drawn over the others of its monitor, and where
+     * it begins there: what a thing going from one scene to another goes by
+     * (morph.h). */
+    int height = 0;
+    QPointF origin;
 };
 
 /* What `sol.status` last set, for `Solium.status`: one per process, made on
@@ -403,6 +410,10 @@ class SoliumAttached : public QObject
     Q_PROPERTY(QString region READ region WRITE setRegion NOTIFY regionChanged)
     Q_PROPERTY(QVariant material READ material WRITE setMaterial NOTIFY materialChanged)
     Q_PROPERTY(QVariant radius READ radius WRITE setRadius NOTIFY radiusChanged)
+    /* `Solium.morph`: this item is where a thing is that is an item in
+     * another scene too, and goes from the one to the other (morph.h).
+     * `qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`. */
+    Q_PROPERTY(SoliumMorph *morph READ morph CONSTANT)
     Q_PROPERTY(QString materialState READ materialState NOTIFY materialStateChanged)
 public:
     explicit SoliumAttached(QObject *item);
@@ -415,6 +426,7 @@ public:
      * `qml::hosted::tests::the_item_tree_decides_what_a_point_claims`. */
     int inputClaim() const { return m_input; }
     SoliumKeyboard *keyboard();
+    SoliumMorph *morph();
     QString status() const;
     QVariantMap groups() const;
     SoliumDirs *dirs() const;
@@ -482,6 +494,7 @@ private:
     int m_input = -1;
     SoliumKeyboard *m_keyboard = nullptr;
     SoliumCursor *m_cursor = nullptr;
+    SoliumMorph *m_morph = nullptr;
     QString m_region;
     QVariant m_material;
     QByteArray m_material_json;

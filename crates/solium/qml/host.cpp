@@ -59,6 +59,7 @@
 #include "icon.h"
 #include "lock.h"
 #include "exchange.h"
+#include "morph.h"
 #include "region.h"
 
 #include <QtCore/QJsonArray>
@@ -865,6 +866,12 @@ static void size_root(SoliumQmlScene *scene, int width, int height)
 {
     if (scene->root == nullptr || scene->sized_by_root) {
         return;
+    }
+    if (scene->hosting != nullptr
+        && (scene->root->width() != width || scene->root->height() != height)) {
+        /* What is drawn for its items is where they were before this. */
+        scene->hosting->regions_dirty = true;
+        solium_qml_touched();
     }
     scene->root->setWidth(width);
     scene->root->setHeight(height);
@@ -2288,7 +2295,7 @@ extern "C" int solium_qml_next_due_ms()
 
 extern "C" int solium_qml_animating()
 {
-    return anything_animating() ? 1 : 0;
+    return anything_animating() || solium_morphs_flying() ? 1 : 0;
 }
 
 extern "C" long long solium_qml_clock_ms(void)
@@ -2867,6 +2874,10 @@ extern "C" int solium_qml_scene_animating(const SoliumQmlScene *scene, int still
         scene->transitions.clear();
         return 0;
     }
+    /* A thing on its way between two scenes is drawn in both. */
+    if (solium_morphs_flying_in(scene->hosting)) {
+        return 1;
+    }
     /* What a freed object left is let go of before the walk. */
     scene->transitions.removeIf([](const auto &entry) { return entry.value().object.isNull(); });
     Census census{scene->transitions, false};
@@ -2991,6 +3002,55 @@ extern "C" int solium_qml_scene_ticking(const SoliumQmlScene *scene)
     QHash<const QObject *, TransitionSeen> none;
     Census census{none, true};
     return ticking || animation_running(scene->object, census, census_classes()) ? 1 : 0;
+}
+
+bool solium_qml_by_gpu()
+{
+    return g_gpu_mode;
+}
+
+/* The scene a hosting record is of. */
+static SoliumQmlScene *scene_of(const SoliumHosting *hosting)
+{
+    for (SoliumQmlScene *scene : g_scenes) {
+        if (scene->hosting == hosting) {
+            return scene;
+        }
+    }
+    return nullptr;
+}
+
+void solium_hosting_ask(SoliumHosting *hosting)
+{
+    if (SoliumQmlScene *scene = scene_of(hosting)) {
+        scene->dirty = true;
+    }
+    solium_qml_touched();
+}
+
+void solium_hosting_polish(SoliumHosting *hosting)
+{
+    SoliumQmlScene *scene = scene_of(hosting);
+    if (scene != nullptr && scene->control != nullptr) {
+        scene->control->polishItems();
+    }
+}
+
+extern "C" void solium_qml_scene_set_stance(SoliumQmlScene *scene, int height, double x, double y,
+                                            int wide, int high)
+{
+    if (scene == nullptr || scene->hosting == nullptr) {
+        return;
+    }
+    scene->hosting->height = height;
+    scene->hosting->origin = QPointF(x, y);
+    /* Laid out now, and not when it is first drawn: its regions are read
+     * before that, in the same frame.
+     * `qml::region::tests::a_regions_place_is_right_before_the_scene_is_drawn`. */
+    if (wide > 0 && high > 0) {
+        size_window(scene, wide, high);
+        size_root(scene, wide, high);
+    }
 }
 
 void solium_qml_touched()
