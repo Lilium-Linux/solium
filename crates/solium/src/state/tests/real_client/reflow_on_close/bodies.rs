@@ -37,7 +37,7 @@ fn desk(places: &[(i32, i32)], script: &str) -> (Desk, Vec<u64>) {
 }
 
 /// Run `lua` in the configuration, with the desktop as it is now.
-fn run(desk: &mut Desk, lua: &str) {
+pub(super) fn run(desk: &mut Desk, lua: &str) {
     let scripts = desk.state.scripts.as_ref().expect("the scripts");
     scripts.evaluate(&format!("code = [==[{lua}]==] return ''"));
     desk.state.trigger_relayout();
@@ -53,7 +53,7 @@ fn run(desk: &mut Desk, lua: &str) {
 }
 
 /// What [`run`] hands the configuration, run with its next layout pass.
-const RUNS: &str = r#"
+pub(super) const RUNS: &str = r#"
 told = told or {}
 sol.on("layout", function()
     if code then
@@ -113,7 +113,7 @@ sol.on("bodies", function(list)
 end)
 "#;
 
-const FALLS: &str = r#"
+pub(super) const FALLS: &str = r#"
 sol.world("desk", { gravity = { y = 2000 }, walls = { x = 0, y = 0, w = 1920, h = 1000 } })
 "#;
 

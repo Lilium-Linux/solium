@@ -321,7 +321,7 @@ impl RenderElement<GlesRenderer> for Picture {
                     gl,
                     &projection,
                     self.texture.tex_id(),
-                    &vertices,
+                    vertices,
                     (self.shape.size, self.shape.radii),
                     (
                         (self.share.weight, self.share.card),

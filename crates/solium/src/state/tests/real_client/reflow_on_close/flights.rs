@@ -626,3 +626,45 @@ fn a_window_that_stands_in_space_opens_as_any_other() {
         assert!(!desk.state.flies(pane));
     });
 }
+
+/// **A window that falls as it comes out is followed**: its body is where the
+/// flight is headed, so it lands on it while it still falls, with no jump,
+/// and turned as far as its body is by then.
+#[test]
+fn a_window_that_falls_as_it_comes_out_is_followed() {
+    use super::bodies::{FALLS, RUNS, run};
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        scene.desk.install(&format!("{LISTENER}\n{RUNS}"));
+        declare_bar(&mut scene.desk, &scene.bar);
+        tick(&mut scene.desk, 4);
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        let id = pane.get();
+        run(
+            desk,
+            &format!(
+                "{} sol.body({id}, {{ world = 'desk', turns = true }}) sol.push({id}, {{ spin = 20 }})",
+                FALLS.replace("2000", "300")
+            ),
+        );
+        let mut last = drawn(desk, pane);
+        let mut frames = 0;
+        while desk.state.flies(pane) {
+            tick(desk, 4);
+            let now = drawn(desk, pane);
+            assert!(apart(now.rect, last.rect) < 60.0, "{frames}");
+            last = now;
+            frames += 1;
+            assert!(frames < 260, "it never caught up");
+        }
+        assert!(desk.state.bodies.awake(), "it still falls");
+        let (on, before) = (drawn(desk, pane), last.matrix);
+        assert!(!on.matrix.is_identity(), "it has turned");
+        for (x, y) in [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)] {
+            let at = |matrix: crate::mat4::Mat4| matrix.project(x, y, 0.0).expect("in front");
+            let (a, b) = (at(on.matrix), at(before));
+            assert!((a.0 - b.0).hypot(a.1 - b.1) < 1.0, "{a:?} {b:?}");
+        }
+    });
+}

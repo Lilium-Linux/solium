@@ -608,20 +608,27 @@ impl Bodies {
         self.world(&entry.declared.world)?.space().walls
     }
 
-    /// Put what its body adds on a window's frame: the part of a pixel it is
-    /// off, and its turn. One with no body is its argument.
-    pub(crate) fn carry(&self, id: u64, now: Duration, frame: Frame) -> Frame {
-        let look = match self.window(id) {
-            Some(entry) => entry.look,
-            None => Look::default(),
-        };
+    fn look(&self, id: u64) -> Look {
+        self.window(id).map(|entry| entry.look).unwrap_or_default()
+    }
+
+    /// What angle a window is drawn at now: its body's, and what is left of
+    /// that of a body it had.
+    pub(crate) fn turn_of(&self, id: u64, now: Duration) -> f64 {
         let lean: f64 = self
             .leans
             .iter()
             .filter(|lean| matches!(lean.of, Of::Window(window) if window == id))
             .map(|lean| lean.angle(now))
             .sum();
-        let angle = look.angle + lean;
+        self.look(id).angle + lean
+    }
+
+    /// Put what its body adds on a window's frame: the part of a pixel it is
+    /// off, and its turn. One with no body is its argument.
+    pub(crate) fn carry(&self, id: u64, now: Duration, frame: Frame) -> Frame {
+        let look = self.look(id);
+        let angle = self.turn_of(id, now);
         if look.dx == 0.0 && look.dy == 0.0 && angle == 0.0 {
             return frame;
         }

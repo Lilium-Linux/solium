@@ -452,7 +452,7 @@ impl RenderElement<GlesRenderer> for Drawn {
                             layer.textures.0.tex_id(),
                             layer.textures.1.as_ref().map(GlesTexture::tex_id),
                         ),
-                        &layer.mesh.interleaved(),
+                        layer.mesh.interleaved(),
                         (layer.span, layer.size, layer.radii),
                         (&layer.what, layer.alpha),
                         &scissors,

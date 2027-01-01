@@ -384,7 +384,14 @@ impl Solium {
             return;
         };
         if let Some(rests) = self.pane_outer_of(pane) {
-            flight.rest_at(rests.to_f64(), now);
+            // What a hand or its body moves, it is taken along with, and not
+            // eased after: that is a movement already.
+            // `tests::real_client::reflow_on_close::flights::a_window_that_falls_as_it_comes_out_is_followed`.
+            if self.led(pane) {
+                flight.rests = rests.to_f64();
+            } else {
+                flight.rest_at(rests.to_f64(), now);
+            }
         }
         let way = flight.way.way();
         window_end(&flight.monitor, &flight.name, Some((way, true)), now);
@@ -442,6 +449,16 @@ impl Solium {
         }
         flight.commit.increment();
         self.flights.flying.insert(pane, flight);
+    }
+
+    /// Whether `pane` moves by itself, or in a hand.
+    fn led(&self, pane: PaneId) -> bool {
+        self.bodies.drags(pane.get())
+            || self.panes.get(pane).is_some_and(|held| {
+                self.moves
+                    .iter()
+                    .any(|moving| held.client() == Some(moving.window()) && !moving.over())
+            })
     }
 
     /// Both ends of a flight that is over in their own places.
@@ -568,6 +585,15 @@ impl Solium {
             flight.item.0,
             flight.way.way(),
         );
+        // As far as its body has turned where it is whole, and upright as the
+        // item is.
+        // `tests::real_client::reflow_on_close::flights::a_window_that_falls_as_it_comes_out_is_followed`.
+        let turned = self.bodies.turn_of(pane.get(), now) * flight.way.way();
+        if turned != 0.0 {
+            #[expect(clippy::cast_possible_truncation, reason = "an angle, given to GL")]
+            let turned = crate::mat4::Mat4::rotate_z(turned as f32);
+            frame.matrix = frame.matrix.then(turned);
+        }
         // The item gone for good, and nothing to go back into: it fades
         // where it is.
         // `tests::real_client::reflow_on_close::flights::with_the_item_gone_the_window_fades_on_its_way_back`.
