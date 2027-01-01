@@ -54,6 +54,8 @@ examples/bad-apple/bin/
 examples/bad-apple/obj/
 examples/space/bin/
 examples/space/obj/
+examples/weight/bin/
+examples/weight/obj/
 sdk/csharp/*/bin/
 sdk/csharp/*/obj/
 *.frames
