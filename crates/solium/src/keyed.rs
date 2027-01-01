@@ -145,6 +145,14 @@ impl<T> Capture<T> {
         self.commit
     }
 
+    /// How big what was last drawn into it is: the target's top-left corner
+    /// of that size, and not the whole of one with room
+    /// ([`Self::target_with_room`]).
+    /// `tests::a_capture_with_room_says_how_big_its_picture_is`.
+    pub(crate) fn drawn_size(&self) -> Option<Size<i32, Physical>> {
+        self.drawn_from.as_ref().map(|inputs| inputs.size)
+    }
+
     pub(crate) fn target(&self) -> Option<&T> {
         self.target.as_ref()
     }
@@ -633,6 +641,31 @@ mod tests {
             capture.drawn(target, nothing(Kind::Pane));
         }
         assert_eq!(alloc.made, 3, "one target a step, not one a frame");
+    }
+
+    /// **What is read back out of a target with room is the picture, not the
+    /// room**: a slot crossfading with its part's own pixels read the whole
+    /// target, and drew a 193 by 64 icon small in its own corner for as long
+    /// as the fade took (`render::part_picture`).
+    #[test]
+    fn a_capture_with_room_says_how_big_its_picture_is() {
+        let (mut capture, mut pool, mut alloc) = (
+            Capture::<crate::pool::Target<Handle>>::default(),
+            Pool::new(64 << 20),
+            counting(),
+        );
+        assert_eq!(capture.drawn_size(), None, "nothing drawn yet");
+        let target = capture
+            .target_with_room(&mut pool, &mut alloc, size(193, 64))
+            .expect("a target");
+        let whole = target.size();
+        let inputs = Inputs {
+            size: size(193, 64),
+            ..nothing(Kind::Pane)
+        };
+        capture.drawn(target, inputs);
+        assert!(whole.w > 193, "the premise: a target with room, {whole:?}");
+        assert_eq!(capture.drawn_size(), Some(size(193, 64)));
     }
 
     /// A window that changes size gives its old target back and holds one.

@@ -5327,7 +5327,6 @@ fn part_picture(
     scale: f64,
     alpha: f32,
 ) -> Option<crate::effect::element::EffectElement> {
-    use smithay::backend::renderer::Texture as _;
     let key = slots.key(owner, slot)?;
     let chain = state.chains.get(key)?;
     let held = state
@@ -5339,10 +5338,13 @@ fn part_picture(
     let Mask::Rect { rect, radii } = part else {
         return None;
     };
-    let size = texture.size();
+    // The picture is its target's top-left corner: a target with room is
+    // larger (`Pool::target_with_room`), and read whole it would be drawn
+    // small, in the part's own corner.
+    let size = held.input.drawn_size()?;
     let (dst, mask) = slot_placement(
         rect.to_physical(scale),
-        (size.w, size.h).into(),
+        size,
         padding(chain.reach, part_scale),
         corners_times(radii, scale),
     );
@@ -5354,6 +5356,7 @@ fn part_picture(
             texture,
             program,
         )
+        .in_corner((size.w.unsigned_abs(), size.h.unsigned_abs()))
         .at(dst, Some(mask), alpha),
     )
 }
