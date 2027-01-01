@@ -1356,6 +1356,13 @@ impl Solium {
         outers: Vec<(Window, Rectangle<i32, Logical>)>,
         now: Duration,
     ) {
+        if outers.is_empty() {
+            return;
+        }
+        // Mapping a window again puts it on top, which no change of frame is:
+        // the stack is put back as it was, for the windows not among `outers`.
+        // `tests::real_client::reflow_on_close::styles::a_change_of_style_leaves_the_stack_as_it_was`.
+        let stack: Vec<Window> = self.space.elements().cloned().collect();
         for (window, outer) in outers {
             let Some(pane) = self
                 .panes
@@ -1379,6 +1386,9 @@ impl Solium {
             {
                 size_window(&window, tell);
             }
+        }
+        for window in &stack {
+            self.space.raise_element(window, false);
         }
     }
 

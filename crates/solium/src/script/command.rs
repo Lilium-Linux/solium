@@ -229,9 +229,18 @@ pub(crate) enum Command {
     Decoration {
         name: Option<String>,
     },
+    /// Frame one window with a style of its own, or, with no name, with the
+    /// one every other window has (#234).
+    WindowDecoration {
+        id: u64,
+        name: Option<String>,
+    },
     /// How long a pass may spend building the frames of a new pane style:
     /// `config.pane_build` (#226).
     PaneBuild(Duration),
+    /// How one window's frame gives way to another style's:
+    /// `config.pane_change` (#234); `None` at once.
+    PaneChange(Option<crate::effect::rules::Fade>),
     /// Hand every pane's layers these values, merged into what they have.
     /// `decoration::tests::pane_values_merge_by_key_and_count_only_changes`.
     PaneValues(std::collections::BTreeMap<String, crate::json::Json>),

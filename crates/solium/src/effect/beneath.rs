@@ -154,6 +154,8 @@ pub(crate) struct Under {
     pub(crate) mask: BeneathMask,
     pub(crate) id: Id,
     pub(crate) commit: CommitCounter,
+    /// Marked as it is drawn, for an effect that moves on its own (#210).
+    pub(crate) seen: Option<super::element::Seen>,
     /// The slot's opacity this pass, 1 but while its rule's fade moves it
     /// (`effect::fade`), over the warp's own alpha.
     pub(crate) opacity: f32,
@@ -202,6 +204,7 @@ pub(crate) struct Beneath {
     alpha: f32,
     program: BeneathProgram,
     bounds: Rectangle<i32, Physical>,
+    seen: Option<super::element::Seen>,
 }
 
 impl Beneath {
@@ -223,6 +226,7 @@ impl Beneath {
             mask: *mask,
             alpha: alpha * under.opacity,
             program,
+            seen: under.seen.clone(),
         }
     }
 }
@@ -323,6 +327,9 @@ impl RenderElement<GlesRenderer> for Beneath {
         damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        if let Some(seen) = &self.seen {
+            seen.mark();
+        }
         let draw = Draw::Backdrop {
             map: [
                 self.map.mul[0],

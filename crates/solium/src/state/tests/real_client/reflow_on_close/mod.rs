@@ -4937,6 +4937,8 @@ mod above {
 
 mod frames;
 
+mod styles;
+
 /// **#30: a window minimized, and shown again**, against a real
 /// client: the state, what is drawn, what a press and the keyboard
 /// reach, the client's own request, focusing, the shipped layouts,

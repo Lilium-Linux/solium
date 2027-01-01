@@ -66,6 +66,13 @@ render_elements! {
     /// popup, is a `Window`.
     Tiled = CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Chrome = MemoryRenderBufferRenderElement<GlesRenderer>,
+    /// A frame's layer without the titlebar an effect is drawn in place of.
+    /// See [`without_band`].
+    ChromeRound = crate::band::Round<MemoryRenderBufferRenderElement<GlesRenderer>>,
+    /// The same of a layer Qt drew on the GPU.
+    ScreenRound = crate::band::Round<
+        smithay::backend::renderer::element::texture::TextureRenderElement<GlesTexture>,
+    >,
     Warped = crate::warp::Warp,
     /// A surface drawn straight, with no rescale wrapper: the offscreen pass
     /// draws at real size, so there is nothing to scale.
@@ -1404,6 +1411,7 @@ pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
     state.publish_groups(now);
     crate::qml::tick(now);
     state.follow_growth(now);
+    state.follow_handovers(now);
     state.follow_corners();
     state.build_frames(now);
     now
@@ -1701,6 +1709,7 @@ impl Phases for Gpu<'_> {
             clock,
             memos,
             xrays,
+            moving_effects,
             ..
         } = &mut *state;
         let mut cx = RunCx {
@@ -1708,7 +1717,8 @@ impl Phases for Gpu<'_> {
             effects: &*effects,
             chains,
             masked: programs.masked_compiled().cloned(),
-            now: clock.now().as_secs_f32(),
+            now: effect_seconds(clock.now()),
+            moving: std::sync::Arc::clone(moving_effects),
             pass,
             memos,
             xrays: &*xrays,
@@ -1736,15 +1746,12 @@ impl Phases for Gpu<'_> {
             if Nest::of(&input.owner, crate::effect::rules::Tier::Own) != nest {
                 continue;
             }
-            let Some(source) = input.found.source() else {
-                continue;
-            };
             let Some(job) = crate::offscreen::part_job(
                 state,
                 renderer,
                 input.owner.clone(),
                 input.slot,
-                source,
+                input.found.source(),
                 input.scale,
                 input.pad,
                 slots,
@@ -1800,9 +1807,9 @@ impl Phases for Gpu<'_> {
             chains,
             programs,
             timer,
-            clock,
             memos,
             xrays,
+            moving_effects,
             ..
         } = &mut **state;
         let mut cx = RunCx {
@@ -1810,7 +1817,8 @@ impl Phases for Gpu<'_> {
             effects: &*effects,
             chains,
             masked: programs.masked_compiled().cloned(),
-            now: clock.now().as_secs_f32(),
+            now: effect_seconds(instant),
+            moving: std::sync::Arc::clone(moving_effects),
             pass: *pass,
             memos,
             xrays: &*xrays,
@@ -2463,6 +2471,7 @@ fn under(
             mask: mask.clone(),
             id: t2.id.clone(),
             commit: t2.under_commit(warp, screened.rerun),
+            seen: t2.drawn.clone(),
             opacity,
         });
     }
@@ -2517,9 +2526,10 @@ pub(crate) fn build_slots(state: &mut Solium) -> crate::effect::plan::Slots {
         && state
             .panes
             .iter()
-            .all(|pane| style_rules(pane.frame()).0.is_empty())
+            .all(|pane| style_rules(pane.frame()).0.is_empty() && pane.handover().is_none())
     {
-        // No rule is left to fade a slot either.
+        // No rule is left to fade a slot either, nor a frame on its way out
+        // whose style had one (#234).
         state.slot_fades.clear();
         return Slots::default();
     }
@@ -2578,6 +2588,10 @@ fn resolve_slots(
             continue;
         }
         let bare = left_alone.contains(&pane);
+        // While its frame gives way to another style's, a slot either
+        // style's rules fill comes and goes with it (#234).
+        // `state::tests::real_client::reflow_on_close::styles::a_styles_slot_goes_out_with_its_frame`.
+        let changing = held.handover().map(crate::handover::Handover::fade);
         let (style, generation) = style_rules(held.frame());
         let facts = state.window_facts(pane, state.rules.uses(style));
         slots.gathered();
@@ -2587,6 +2601,8 @@ fn resolve_slots(
             focused: facts.focused,
             fullscreen: facts.fullscreen,
             maximized: facts.maximized,
+            floating: held.floating(),
+            tiled: held.placed().is_some() && !facts.maximized && !facts.fullscreen,
             monitor: &facts.monitor,
             style: &facts.style,
             client_side: facts.client_side,
@@ -2605,10 +2621,13 @@ fn resolve_slots(
             } else {
                 state.rules.resolve(style, generation, part, &view)
             };
+            // A layer's own slots are drawn with their layer, at the frame's
+            // opacity, and need no fade of their own.
+            let changing = changing.filter(|_| !matches!(slot_of, PaneSlot::Layer(_)));
             want_resolved(
                 &mut slots,
                 state,
-                (&mut *fades, now),
+                (&mut *fades, now, changing),
                 &plan::Owner::Pane(pane, slot_of),
                 (style, resolved),
             );
@@ -2652,7 +2671,7 @@ fn resolve_slots(
                 want_resolved(
                     &mut slots,
                     state,
-                    (&mut *fades, now),
+                    (&mut *fades, now, None),
                     &plan::Owner::Surface(surface.id(), output.name()),
                     (&[], resolved),
                 );
@@ -2678,7 +2697,7 @@ fn resolve_slots(
             want_resolved(
                 &mut slots,
                 state,
-                (&mut *fades, now),
+                (&mut *fades, now, None),
                 &plan::Owner::LayerShell(layer.wl_surface().id()),
                 (&[], resolved),
             );
@@ -2702,7 +2721,11 @@ fn resolve_slots(
 fn want_resolved(
     slots: &mut crate::effect::plan::Slots,
     state: &Solium,
-    (fades, now): (&mut crate::effect::fade::Fades, std::time::Duration),
+    (fades, now, changing): (
+        &mut crate::effect::fade::Fades,
+        std::time::Duration,
+        Option<crate::effect::rules::Fade>,
+    ),
     owner: &crate::effect::plan::Owner,
     (style, resolved): (
         &[crate::effect::rules::Rule],
@@ -2716,7 +2739,11 @@ fn want_resolved(
             .get(slot)
             .filter(|key| state.chains.get(*key).is_some());
         let with_fade = bound.map(|key| {
-            let fade = state.rules.rule(style, key).and_then(|rule| rule.fade);
+            let fade = state
+                .rules
+                .rule(style, key)
+                .and_then(|rule| rule.fade)
+                .or(changing);
             (key, fade)
         });
         let Some(shown) = fades.step(
@@ -2824,9 +2851,21 @@ fn one_surface(window: &Window) -> bool {
     drawn <= 1
 }
 
+/// An instant as an effect's `sol_time`: seconds, starting again from 0 every
+/// hour. A session's own seconds are days of them, and a 32-bit float counts
+/// those in steps longer than a frame: an effect moving by them would stutter
+/// more the longer the session ran.
+/// `tests::an_effects_seconds_are_as_fine_after_a_week`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "seconds under an hour, to a quarter of a millisecond"
+)]
+pub(crate) fn effect_seconds(at: std::time::Duration) -> f32 {
+    (at.as_secs_f64() % 3600.0) as f32
+}
+
 /// What a slot's owner is captured from, owned so the state is free while
-/// its job is built: [`PartSource`]'s parts, and the titlebar, whose own
-/// pixels wait for P15 and which has a box but no capture.
+/// its job is built: [`PartSource`]'s parts.
 /// `state::tests::real_client::only_a_chain_reading_its_part_asks_for_a_capture`.
 #[derive(Clone, Debug)]
 pub(crate) enum Found {
@@ -2840,17 +2879,17 @@ pub(crate) enum Found {
 }
 
 impl Found {
-    /// What it is captured from; `None` for the titlebar.
-    pub(crate) fn source(&self) -> Option<PartSource<'_>> {
-        Some(match self {
+    /// What it is captured from.
+    pub(crate) fn source(&self) -> PartSource<'_> {
+        match self {
             Self::Client(window) => PartSource::Client(window),
             Self::Popups(window) => PartSource::Popups(window),
             Self::Layer(pane, index) => PartSource::Layer(*pane, *index),
             Self::Pane(window) => PartSource::Pane(window),
             Self::Surface(id, output) => PartSource::Surface(*id, output),
             Self::LayerShell(surface) => PartSource::LayerShell(surface),
-            Self::Titlebar(_) => return None,
-        })
+            Self::Titlebar(pane) => PartSource::Titlebar(*pane),
+        }
     }
 }
 
@@ -2922,6 +2961,8 @@ pub(crate) fn part_radii(state: &Solium, source: &PartSource<'_>, scale: f64) ->
     match source {
         PartSource::Client(window) => mask_radii(rounding(window), false, scale),
         PartSource::Pane(window) => mask_radii(rounding(window), true, scale),
+        PartSource::Titlebar(pane) => titlebar_band(state, *pane)
+            .map_or([0.0; 4], |(_, radii)| radii_of(corners_times(radii, scale))),
         PartSource::Popups(_)
         | PartSource::Layer(..)
         | PartSource::Surface(..)
@@ -2958,38 +2999,43 @@ fn radii_of(radii: Corners) -> [f32; 4] {
     ]
 }
 
-/// The titlebar's box ([`region_box`] over the insets' regions): it has no
-/// capture until P15, but a chain reading nothing of the frame still runs
-/// over its box.
-fn titlebar_box(
+/// A pane's titlebar at rest, in the pane, and its corners
+/// (`effect::mask::titlebar`); `None` for a style with no such band.
+/// `state::tests::real_client::a_titlebars_own_pixels_are_its_band_of_its_layer`.
+pub(crate) fn titlebar_band(
     state: &Solium,
     pane: crate::pane::PaneId,
-    scale: f64,
-    pad: i32,
-) -> Option<crate::effect::plan::PartBox> {
+) -> Option<(Rectangle<i32, Logical>, Corners)> {
     let held = state.panes.get(pane)?;
-    let regions = crate::effect::mask::FromInsets {
+    crate::effect::mask::FromInsets {
         insets: held.decoration()?.insets(),
         outer: state.pane_outer(held).size,
         radii: declared_rounding(state, pane).map_or(Corners::all(0.0), |effect| effect.radii()),
-    };
-    region_box(&regions, "titlebar", scale, pad)
+    }
+    .region("titlebar")
 }
 
-/// A named region's box: its band at `scale`, padded by `pad`, its corners
-/// as the region gives them. `None` for a region the source does not have.
-/// `tests::the_titlebars_box_is_its_band_padded_with_its_outer_corners`.
-pub(crate) fn region_box(
-    regions: &dyn crate::effect::mask::RegionSource,
-    name: &str,
+/// The layer a titlebar is captured from ([`titlebar_layer`]), and where its
+/// canvas's corner goes for the band's to be at `corner`.
+/// `state::tests::real_client::a_titlebars_own_pixels_are_its_band_of_its_layer`.
+pub(crate) fn titlebar_capture(
+    state: &Solium,
+    pane: crate::pane::PaneId,
+    corner: Point<i32, Physical>,
     scale: f64,
-    pad: i32,
-) -> Option<crate::effect::plan::PartBox> {
-    let (band, radii) = regions.region(name)?;
-    Some(crate::effect::plan::PartBox::around(
-        crate::offscreen::client_pixels(band.size, scale),
-        pad,
-        radii_of(corners_times(radii, scale)),
+) -> Option<(usize, Point<i32, Physical>)> {
+    let places: Vec<(usize, Depth, &str)> = state
+        .panes
+        .get(pane)?
+        .decoration()?
+        .layer_places()
+        .collect();
+    let index = titlebar_layer(&places)?;
+    let (band, _) = titlebar_band(state, pane)?;
+    let canvas = layer_canvas(state, pane, index)?;
+    Some((
+        index,
+        corner - (band.loc - canvas.loc).to_physical_precise_round(scale),
     ))
 }
 
@@ -3033,12 +3079,7 @@ fn record_box(
         return;
     };
     let pad = padding(extent, scale);
-    let part = match (&found, found.source()) {
-        (_, Some(source)) => crate::offscreen::part_box(state, &source, scale, pad),
-        (Found::Titlebar(pane), None) => titlebar_box(state, *pane, scale, pad),
-        (_, None) => None,
-    };
-    let Some(part) = part else {
+    let Some(part) = crate::offscreen::part_box(state, &found.source(), scale, pad) else {
         return;
     };
     // A T2 slot's places, one per monitor its padded box overlaps
@@ -3103,8 +3144,7 @@ pub(crate) struct SelfInput {
 /// The wanted slots whose chain reads its part's own pixels (T1, or beside
 /// the backdrop: `BoundChain::reads_own`), each with what its part is captured from, at its monitor's
 /// scale, padded by its chain's reach: what `prepare` captures. A chain
-/// reading nothing of the frame (T0) asks for no capture, and nor does the
-/// titlebar, whose self rules are refused until P15.
+/// reading nothing of the frame (T0) asks for no capture.
 /// `state::tests::real_client::only_a_chain_reading_its_part_asks_for_a_capture`.
 pub(crate) fn self_inputs(state: &Solium, slots: &Slots) -> Vec<SelfInput> {
     slots
@@ -3118,7 +3158,6 @@ pub(crate) fn self_inputs(state: &Solium, slots: &Slots) -> Vec<SelfInput> {
                 return None;
             }
             let (found, scale) = part_of(state, owner)?;
-            found.source()?;
             Some(SelfInput {
                 owner: owner.clone(),
                 slot,
@@ -3146,8 +3185,11 @@ pub(crate) struct RunCx<'a> {
     /// the top of `prepare` while a slot is wanted); with none, no slot is
     /// ready and the walk draws as if every chain had failed.
     pub(crate) masked: Option<GlesTexProgram>,
-    /// Seconds, from the one clock (#164).
+    /// Seconds, from the one clock (#164), as [`effect_seconds`] tells them.
     pub(crate) now: f32,
+    /// Raised by every result of a chain that moves on its own as it is
+    /// drawn (`effect::element::Seen`).
+    pub(crate) moving: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The store's pass, which a slot run in it is marked with.
     pub(crate) pass: u64,
     /// Every memo: what `run_xray` runs into and a T2 place reads.
@@ -3470,6 +3512,11 @@ pub(crate) fn run_slots(
         let (instant, hz) = cx.motion;
         let state = cx.store.slot_mut(&owner, slot, key);
         state.seen = cx.pass;
+        // A chain that moves on its own, and was seen where it last stood,
+        // counts as redrawn: it runs at this frame's time, whatever
+        // `motion_hz` says of parts that are only resized (#210).
+        let redrawn =
+            crate::effect::store::watch(&mut state.drawn, chain.animate, &cx.moving) || redrawn;
         // Run again only when its input was redrawn, its params changed or
         // its box changed size; a T0 chain whose box only changed size, run
         // already in this tick of `effects.motion_hz`, draws its last result
@@ -3639,6 +3686,9 @@ fn run_t2(
             upto,
         };
         let t2 = state.t2_mut(&place.monitor);
+        // As `run_slots`' own, for the monitors this pass draws.
+        let moves = drawing.draws(&place.monitor)
+            && crate::effect::store::watch(&mut t2.drawn, chain.animate, &cx.moving);
         let (texture, rerun, crop, used) = match &work {
             // No pass: the memo, cropped to the part's padded box, its
             // commit moved when the memo re-ran or the crop moved, and
@@ -3667,7 +3717,7 @@ fn run_t2(
                 );
                 (texture, rerun, Some(crop), None)
             }
-            T2Work::Suffix | T2Work::Whole if !t2.needs_run(now) => {
+            T2Work::Suffix | T2Work::Whole if !moves && !t2.needs_run(now) => {
                 let Some(texture) = t2.held.output().cloned() else {
                     continue;
                 };
@@ -3690,7 +3740,7 @@ fn run_t2(
                 (texture, false, None, t2.held.output_size())
             }
             T2Work::Suffix | T2Work::Whole
-                if t2.held.output().is_some() && t2.waits(now, instant, motion) =>
+                if !moves && t2.held.output().is_some() && t2.waits(now, instant, motion) =>
             {
                 let Some(texture) = t2.held.output().cloned() else {
                     continue;
@@ -3854,7 +3904,8 @@ fn t2_ready(
     let placement = crop.map_or(placement, |crop| placement.cropped(crop));
     let commit = t2.commit_for(placement, rerun);
     let element =
-        crate::effect::element::EffectElement::new(t2.id.clone(), commit, texture, program);
+        crate::effect::element::EffectElement::new(t2.id.clone(), commit, texture, program)
+            .watched(t2.drawn.clone());
     let element = match crop {
         Some(crop) => element.cropped(crop),
         None => element,
@@ -4135,15 +4186,8 @@ fn part_rect(state: &Solium, found: &Found) -> Option<Rectangle<i32, Logical>> {
             Some(Rectangle::new(outer.loc + canvas.loc, canvas.size))
         }
         Found::Titlebar(pane) => {
-            let held = state.panes.get(*pane)?;
-            let outer = state.pane_outer(held);
-            let regions = crate::effect::mask::FromInsets {
-                insets: held.decoration()?.insets(),
-                outer: outer.size,
-                radii: declared_rounding(state, *pane)
-                    .map_or(Corners::all(0.0), |effect| effect.radii()),
-            };
-            let (band, _) = regions.region("titlebar")?;
+            let outer = state.pane_outer_of(*pane)?;
+            let (band, _) = titlebar_band(state, *pane)?;
             Some(Rectangle::new(outer.loc + band.loc, band.size))
         }
         Found::Surface(id, output) => instance_area(state, *id, output),
@@ -4718,6 +4762,7 @@ fn ready_from(
     );
     let element =
         crate::effect::element::EffectElement::new(state.id.clone(), commit, texture, program)
+            .watched(state.drawn.clone())
             .in_corner(used);
     Some(crate::effect::plan::Ready {
         element,
@@ -5496,7 +5541,8 @@ fn onto_part(
 /// The ready slots around a pane's layers at `depth`, placed, each with its
 /// layer's place and where it goes ([`around_layer`]): what `chrome`'s hook
 /// pushes ([`place_around`]), made before the decoration is borrowed to draw
-/// them.
+/// them; and the band a titlebar's `replace` takes the place of, which is cut
+/// out of its layer ([`without_band`]).
 fn layer_slots(
     state: &Solium,
     slots: &Slots,
@@ -5504,13 +5550,14 @@ fn layer_slots(
     pane: crate::pane::PaneId,
     depth: Depth,
     drawing: crate::decoration::Drawing,
-) -> Vec<(usize, Around, Option<Element>)> {
+) -> (Vec<LayerSlot>, Option<Cut>) {
     let mut placed = Vec::new();
+    let mut cut = None;
     if slots.is_empty() {
-        return placed;
+        return (placed, cut);
     }
     let Some(decoration) = state.panes.get(pane).and_then(Pane::decoration) else {
-        return placed;
+        return (placed, cut);
     };
     let places: Vec<(usize, Depth, &str)> = decoration.layer_places().collect();
     let titlebar = titlebar_layer(&places);
@@ -5572,10 +5619,47 @@ fn layer_slots(
                 )
             }) {
                 placed.push((index, around, Some(element)));
+                if let (PaneSlot::Titlebar, Slot::Replace, Some(Mask::Rect { rect, radii })) =
+                    (part, slot, mask)
+                {
+                    cut = Some(Cut {
+                        index,
+                        band: rect.to_physical(drawing.scale).to_i32_round(),
+                        radii: corners_times(radii, drawing.scale),
+                    });
+                }
             }
         }
     }
-    placed
+    (placed, cut)
+}
+
+/// A ready slot of [`layer_slots`]: its layer's place, where it goes around
+/// it, and what is drawn there.
+type LayerSlot = (usize, Around, Option<Element>);
+
+/// The band of the layer at `index` an effect is drawn in place of, in
+/// physical pixels.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    index: usize,
+    band: Rectangle<i32, Physical>,
+    radii: Corners,
+}
+
+/// A layer's picture with `cut`'s band taken out of it (`band::Round`), so a
+/// titlebar's `replace` takes the band's place as every other part's does
+/// and does not lie over it. Anything else drawn for the layer is kept whole.
+fn without_band(element: Element, cut: Cut, scale: f64) -> Element {
+    match element {
+        Element::Chrome(chrome) => {
+            Element::ChromeRound(crate::band::Round::of(chrome, cut.band, cut.radii, scale))
+        }
+        Element::Screen(screen) => {
+            Element::ScreenRound(crate::band::Round::of(screen, cut.band, cut.radii, scale))
+        }
+        whole => whole,
+    }
 }
 
 /// The frame around a pane, at one depth.
@@ -5615,14 +5699,28 @@ fn chrome(
     let caret = state.caret_in(pane);
     // `decoration::tests::a_layer_is_told_its_window_and_its_state_and_told_again_when_it_changes`.
     let window = state.frame_window(pane);
-    let mut around = slots
+    // While its frame gives way to another style's, both are drawn, the one
+    // it has at this opacity and the one it is leaving at the other (#234).
+    // `state::tests::real_client::reflow_on_close::styles::a_window_changing_style_draws_both_frames_and_never_neither`.
+    let changing = state
+        .panes
+        .get(pane)
+        .and_then(Pane::handover)
+        .map(|handover| (handover.opacities(drawing.now), handover.on_top()));
+    let fading = drawing;
+    let drawing = crate::decoration::Drawing {
+        alpha: changing.map_or(fading.alpha, |((own, _), _)| fading.alpha * own),
+        ..fading
+    };
+    let (mut around, cut) = slots
         .map(|slots| layer_slots(state, slots, monitor, pane, depth, drawing))
         .unwrap_or_default();
     let mut animating = false;
-    if let Some((decoration, window_values)) = state
-        .panes
-        .get_mut(pane)
-        .and_then(Pane::decoration_with_values_mut)
+    if let Some(crate::pane::Frames {
+        decoration,
+        leaving,
+        values: window_values,
+    }) = state.panes.get_mut(pane).and_then(Pane::frames_mut)
     {
         let look = crate::decoration::Look {
             title: &title,
@@ -5645,9 +5743,41 @@ fn chrome(
         // See [`Drawn`].
         let mut mark = 0;
         let mut hook = |into: &mut Vec<Element>, index: usize, before: bool| {
+            if let Some(cut) = cut.filter(|cut| cut.index == index && !before) {
+                let drawn = into.split_off(mark.min(into.len()));
+                into.extend(
+                    drawn
+                        .into_iter()
+                        .map(|element| without_band(element, cut, drawing.scale)),
+                );
+            }
             place_around(&mut around, &mut mark, into, index, before);
         };
-        animating = decoration.layer_elements(renderer, depth, &look, drawing, elements, &mut hook);
+        // The one on top first, as everything here is listed.
+        let mut leaving = leaving
+            .zip(changing)
+            .map(|((frame, _), ((_, alpha), on_top))| {
+                (
+                    frame,
+                    crate::decoration::Drawing {
+                        alpha: fading.alpha * alpha,
+                        ..fading
+                    },
+                    on_top,
+                )
+            });
+        let mut draw_leaving = |renderer: &mut GlesRenderer, into: &mut Vec<Element>, beneath| {
+            leaving
+                .as_mut()
+                .filter(|(_, drawing, on_top)| *on_top == beneath && drawing.alpha > 0.0)
+                .is_some_and(|(frame, drawing, _)| {
+                    frame.layer_elements(renderer, depth, &look, *drawing, into, &mut |_, _, _| {})
+                })
+        };
+        animating |= draw_leaving(renderer, elements, false);
+        animating |=
+            decoration.layer_elements(renderer, depth, &look, drawing, elements, &mut hook);
+        animating |= draw_leaving(renderer, elements, true);
     }
     // Ask for another frame while the decoration is still moving. The client
     // has not damaged anything, so without this the next frame never comes and
@@ -5711,7 +5841,11 @@ pub(crate) fn one_layer(
     let pointer_inside = state.pointer_over(pane);
     let caret = state.caret_in(pane);
     let window = state.frame_window(pane);
-    let (decoration, window_values) = state.panes.get_mut(pane)?.decoration_with_values_mut()?;
+    let crate::pane::Frames {
+        decoration,
+        values: window_values,
+        ..
+    } = state.panes.get_mut(pane)?.frames_mut()?;
     let look = crate::decoration::Look {
         title: &title,
         app_id: &app_id,
@@ -9744,6 +9878,7 @@ pub(crate) mod tests {
             chains: &mut chains,
             masked: None,
             now: 0.0,
+            moving: std::sync::Arc::default(),
             pass: 1,
             memos: &mut memos,
             xrays: &xrays,
@@ -9839,6 +9974,7 @@ pub(crate) mod tests {
             chains: &mut chains,
             masked: None,
             now: 0.0,
+            moving: std::sync::Arc::default(),
             pass: 1,
             memos: &mut memos,
             xrays: &xrays,
@@ -12297,28 +12433,17 @@ pub(crate) mod tests {
         assert_eq!(super::mask_radii(None, true, 2.0), [0.0; 4]);
     }
 
-    /// **The titlebar's box is its band, padded, with its outer corners**:
-    /// `top`'s 32 pixels across the window, rounded at the top only.
+    /// **An effect's seconds are as fine after a week as at the start**
+    /// (#210): a frame of 300 Hz still moves them by what it is, and they
+    /// start again every hour.
     #[test]
-    fn the_titlebars_box_is_its_band_padded_with_its_outer_corners() {
-        use solium_effects::fragment::Corners;
-        let regions = crate::effect::mask::FromInsets {
-            insets: crate::decoration::Insets {
-                top: 32,
-                ..crate::decoration::Insets::default()
-            },
-            outer: (400, 300).into(),
-            radii: Corners::all(10.0),
-        };
-        assert_eq!(
-            super::region_box(&regions, "titlebar", 2.0, 4),
-            Some(crate::effect::plan::PartBox::around(
-                (800, 64).into(),
-                4,
-                [20.0, 20.0, 0.0, 0.0]
-            ))
-        );
-        assert_eq!(super::region_box(&regions, "shelf", 2.0, 4), None);
+    fn an_effects_seconds_are_as_fine_after_a_week() {
+        use std::time::Duration;
+        let week = Duration::from_secs(7 * 24 * 3600 + 3599);
+        let frame = Duration::from_micros(3333);
+        let step = super::effect_seconds(week + frame) - super::effect_seconds(week);
+        assert!((step - 0.003_333).abs() < 0.000_3, "{step}");
+        assert!(super::effect_seconds(Duration::from_secs(7200)).abs() < 1e-6);
     }
 
     /// **A pane drawn at the pad has its client inside it**: its frame's

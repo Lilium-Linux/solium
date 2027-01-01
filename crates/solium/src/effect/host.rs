@@ -223,6 +223,8 @@ pub(crate) struct Bound {
     pub(crate) bleed: f64,
     /// Its result hides what is under it inside its part's shape.
     pub(crate) opaque: bool,
+    /// It moves on its own, and is run again for every frame it is seen in.
+    pub(crate) animate: bool,
     /// Its input at this opacity is its whole result.
     pub(crate) opacity: Option<f64>,
     pub(crate) warnings: Vec<Problem>,
@@ -340,12 +342,14 @@ impl<P> Loaded<P> {
             .map(|message| Problem::warning(&self.name, file, message))
             .collect();
         let opaque = self.described.hides(self.spec.opaque, &params);
+        let animate = self.described.moves(self.spec.animate, &params);
         let opacity = self.described.fades(&params);
         Ok(Bound {
             params,
             reach,
             bleed,
             opaque,
+            animate,
             opacity,
             warnings,
             plans: Vec::new(),

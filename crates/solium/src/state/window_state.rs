@@ -162,7 +162,7 @@ fn answer_unchanged(window: &Window) {
 /// managed one is given a frame at its first frame (`show_if_new`, "a client
 /// that never negotiates still gets a frame"), so leaving fullscreen gives it
 /// one back.
-fn draws_its_own_frame(window: &Window) -> bool {
+pub(super) fn draws_its_own_frame(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_pending_state(|state| state.decoration_mode) == Some(Mode::ClientSide)
     })

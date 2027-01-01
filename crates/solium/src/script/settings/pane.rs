@@ -1,9 +1,11 @@
-//! `pane_build` and `loading`: how long a frame may spend building frames
-//! for a new pane style, and what a window shows before its application has.
+//! `pane_build`, `pane_change` and `loading`: how long a frame may spend
+//! building frames for a new pane style, how one window's frame gives way to
+//! another style's, and what a window shows before its application has.
 
 use std::time::Duration;
 
 use super::read;
+use crate::effect::rules::Fade;
 use crate::script::Loading;
 use crate::script::doc::Doc;
 
@@ -25,6 +27,26 @@ pub(crate) fn build_budget(millis: &Doc) -> Option<Duration> {
         );
     }
     budget
+}
+
+/// `pane_change`: `{ duration = <ms>, easing = "<curve>" }`, as an effect
+/// rule's `fade`, or `false` for at once. `None` when left out, or when it
+/// cannot be read, which the log names: what it was is kept.
+/// `script::tests::settings::sol_pane_change_hands_over_how_a_window_changes_style`.
+pub(crate) fn change(options: &Doc) -> Option<Option<Fade>> {
+    if matches!(options, Doc::Nil) {
+        return None;
+    }
+    match crate::effect::rules::read_fade(options) {
+        Ok(fade) => Some(fade.filter(|fade| !fade.duration.is_zero())),
+        Err(why) => {
+            tracing::warn!(
+                why,
+                "pane_change is read as a rule's `fade`; keeping what it was"
+            );
+            None
+        }
+    }
 }
 
 /// `loading`. A number or flag of the wrong kind refuses the section, in the

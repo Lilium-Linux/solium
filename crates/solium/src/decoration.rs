@@ -250,6 +250,9 @@ pub(crate) struct FrameWindow {
     /// No layout holds it in a tile: every window of a floating desktop, and
     /// one a tiling layout let float.
     pub(crate) floating: bool,
+    /// Drawn in a layout's tile now: not floating, and neither maximised nor
+    /// fullscreen over the tile it left (#234).
+    pub(crate) tiled: bool,
     pub(crate) minimized: bool,
     /// Kept above every window that is not (#424): `keep-above`.
     pub(crate) kept_above: bool,
@@ -589,6 +592,12 @@ pub(crate) struct Decoration {
     /// standing still since: a window held in a size is configured for it
     /// only once it has (`Self::take_grow_settled`).
     grow_settling: bool,
+    /// What the frame reserves beside that on each side, while it gives way
+    /// to or takes over from another style's (#234): the two reserve the same
+    /// on the way, so the window's content does not jump between them. Less
+    /// than nothing where this frame is the thicker one. Nothing otherwise.
+    /// [`Self::set_lead`].
+    lead: Insets,
     /// What the style runs on the client's own pixels, read once when it was
     /// built.
     ///
@@ -614,6 +623,10 @@ pub(crate) struct Decoration {
     /// Whether the radii changed, or their source was animating, when last
     /// read: a binding with a `Behavior` is followed frame by frame.
     corners_moving: bool,
+    /// The radii its client is cut to on the way from another style's, and
+    /// the effects that make them, in place of `corners` and `effects`
+    /// (#234). `None` otherwise. [`Self::set_cut`].
+    cut: Option<(Corners, Vec<solium_effects::fragment::Effect>)>,
     /// The effect rules the style's `effects.toml` gives this pane, and the
     /// generation they were read at, copied from the `Style` for the reason
     /// `effects` is: a frame resolves the pane's slots from here. Shared,
@@ -768,6 +781,7 @@ impl Decoration {
             insets,
             grow: 0,
             grow_settling: false,
+            lead: Insets::NONE,
             // A single QML file has no manifest either, and `client.radius` is
             // declared on `PaneStyle`. So a decoration that is one file runs
             // no effects and costs no pass, which is what it has always cost.
@@ -776,6 +790,7 @@ impl Decoration {
             corners_from: CornersFrom::Nothing,
             corners_unread: false,
             corners_moving: false,
+            cut: None,
             rules: std::sync::Arc::from(Vec::new()),
             rules_generation: 0,
             buffer_size: (0, 0),
@@ -810,6 +825,31 @@ impl Decoration {
     /// `from_style`, and of a frame built a layer a pass (#226). With the
     /// `PaneStyle` its client radii are read from: an inline layer's, or the
     /// pane's own manifest when every layer is a file ([`CornersFrom`]).
+    /// A frame that draws nothing and reserves nothing: what one window asked
+    /// for with the style `none` of its own (#234), so it can take over from
+    /// a frame that does and give way to one again as any other.
+    fn nothing(client_side: bool) -> Self {
+        Self {
+            layers: Vec::new(),
+            insets: Insets::NONE,
+            grow: 0,
+            grow_settling: false,
+            lead: Insets::NONE,
+            effects: Vec::new(),
+            corners: Corners::all(0.0),
+            corners_from: CornersFrom::Nothing,
+            corners_unread: false,
+            corners_moving: false,
+            cut: None,
+            rules: std::sync::Arc::from(Vec::new()),
+            rules_generation: 0,
+            buffer_size: (0, 0),
+            shown: Shown::default(),
+            built: Built::default(),
+            client_side,
+        }
+    }
+
     fn of_layers(style: &Style, layers: Vec<LayerScene>) -> Result<Self> {
         let corners_from = match style.layers.iter().position(|spec| spec.source.is_none()) {
             Some(inline) => CornersFrom::Layer(inline),
@@ -835,6 +875,7 @@ impl Decoration {
             insets: style.insets,
             grow: 0,
             grow_settling: false,
+            lead: Insets::NONE,
             // And the same, one line down, for the same reason: `client.radius`
             // is declared on `PaneStyle` once, and every layer is *told* it
             // rather than asked for it. See `LayerScene::build`.
@@ -843,6 +884,7 @@ impl Decoration {
             corners_from,
             corners_unread: false,
             corners_moving: false,
+            cut: None,
             rules: std::sync::Arc::clone(&style.rules),
             rules_generation: style.rules_generation,
             buffer_size: (0, 0),
@@ -882,8 +924,92 @@ impl Decoration {
     /// `state::tests::real_client::reflow_on_close::frames::a_floating_windows_frame_grows_and_its_client_moves_down_at_its_size`.
     pub(crate) const fn insets(&self) -> Insets {
         Insets {
+            top: self.insets.top + self.grow + self.lead.top,
+            right: self.insets.right + self.lead.right,
+            bottom: self.insets.bottom + self.lead.bottom,
+            left: self.insets.left + self.lead.left,
+        }
+    }
+
+    /// What this frame reserves by itself, with nothing of another style's:
+    /// [`Self::insets`] once it is alone.
+    pub(crate) const fn own_insets(&self) -> Insets {
+        Insets {
             top: self.insets.top + self.grow,
             ..self.insets
+        }
+    }
+
+    /// Reserve `wanted` in all, whatever this frame's own insets are, while
+    /// it changes place with another style's (#234); its own, once it is
+    /// alone. Whether that changed anything.
+    /// `state::tests::real_client::reflow_on_close::styles::a_tiled_windows_client_glides_to_the_new_frames_insets_and_is_told_once`.
+    pub(crate) fn set_lead(&mut self, wanted: Insets) -> bool {
+        let own = self.own_insets();
+        let lead = Insets {
+            top: wanted.top - own.top,
+            right: wanted.right - own.right,
+            bottom: wanted.bottom - own.bottom,
+            left: wanted.left - own.left,
+        };
+        if lead == self.lead {
+            return false;
+        }
+        self.lead = lead;
+        self.tell_insets();
+        true
+    }
+
+    /// Cut the client to `corners` rather than to this style's own, and tell
+    /// every layer, on the way from another style's (#234); `None` for its
+    /// own again. Whether that changed anything.
+    pub(crate) fn set_cut(&mut self, corners: Option<Corners>) -> bool {
+        if corners == self.cut.as_ref().map(|(cut, _)| *cut) {
+            return false;
+        }
+        self.cut = corners.map(|corners| (corners, crate::style::client_effects(corners)));
+        let told = corners.unwrap_or(self.corners);
+        for layer in &mut self.layers {
+            tell_radii(&mut layer.scene, told);
+        }
+        true
+    }
+
+    /// The client radii this style asks for now, whatever it is cut to on
+    /// the way to them.
+    pub(crate) const fn own_corners(&self) -> Corners {
+        self.corners
+    }
+
+    /// Whether it has been drawn at all: a frame nobody has seen has nothing
+    /// to give way from.
+    pub(crate) const fn drawn(&self) -> bool {
+        self.buffer_size.0 > 0
+    }
+
+    /// As it is once it has been drawn, for a test with no GPU to draw it.
+    #[cfg(test)]
+    pub(crate) fn mark_drawn(&mut self) {
+        self.buffer_size = (1, 1);
+    }
+
+    /// Tell every layer what the frame reserves now, its size again with it,
+    /// and have it drawn whole: a band that stopped being one has to stop
+    /// being drawn as one.
+    fn tell_insets(&mut self) {
+        let Insets {
+            top,
+            right,
+            bottom,
+            left,
+        } = self.insets();
+        for layer in &mut self.layers {
+            layer.scene.set_int("insetTop", top);
+            layer.scene.set_int("insetRight", right);
+            layer.scene.set_int("insetBottom", bottom);
+            layer.scene.set_int("insetLeft", left);
+            layer.told = (0, 0);
+            layer.buffer_size = (0, 0);
         }
     }
 
@@ -970,8 +1096,12 @@ impl Decoration {
         if moved {
             self.corners = corners;
             self.effects = crate::style::client_effects(corners);
-            for layer in &mut self.layers {
-                tell_radii(&mut layer.scene, corners);
+            // Not while it is cut on the way from another style's: it is
+            // told its own once it gets there ([`Self::set_cut`]).
+            if self.cut.is_none() {
+                for layer in &mut self.layers {
+                    tell_radii(&mut layer.scene, corners);
+                }
             }
         }
         self.corners_moving
@@ -989,7 +1119,9 @@ impl Decoration {
     /// window on a machine nobody has styled -- so it is a slice and not an
     /// `Option<Effect>`, and answering costs a pointer and a length.
     pub(crate) fn effects(&self) -> &[solium_effects::fragment::Effect] {
-        &self.effects
+        self.cut
+            .as_ref()
+            .map_or(self.effects.as_slice(), |(_, effects)| effects)
     }
 
     /// The effect rules this pane's style gives it, every one for this
@@ -1252,6 +1384,7 @@ impl Decoration {
                 scene.set_bool("maximized", window.maximized);
                 scene.set_bool("fullscreen", window.fullscreen);
                 scene.set_bool("floating", window.floating);
+                scene.set_bool("tiled", window.tiled);
                 scene.set_bool("minimized", window.minimized);
                 scene.set_bool("keptAbove", window.kept_above);
             }
@@ -2249,6 +2382,16 @@ pub(crate) struct Decorations {
     /// How long a pass may spend building them, `config.pane_build`; the
     /// default until the configuration says.
     budget: Option<std::time::Duration>,
+    /// The windows whose style was changed by itself (#234) and whose new
+    /// frame is not in place yet.
+    alone: BTreeSet<PaneId>,
+    /// And those whose is, for the state to hand over from the frame each had
+    /// ([`Self::take_handed`]).
+    handed: Vec<PaneId>,
+    /// How one window's frame gives way to another style's,
+    /// `config.pane_change`: `None` until the configuration says, `Some(None)`
+    /// at once.
+    change: Option<Option<crate::effect::rules::Fade>>,
 }
 
 /// How long a pass spends building frames for a new style when the
@@ -2280,6 +2423,8 @@ impl Restyle {
 #[derive(Debug)]
 struct Building {
     pane: PaneId,
+    /// What it is a frame of.
+    target: Built,
     work: Work,
 }
 
@@ -2498,7 +2643,20 @@ impl Decorations {
     /// Put every frame in the style now in charge: unframed for `none`,
     /// otherwise what [`Self::begin`] says.
     fn restyle(&mut self, panes: &mut Panes) -> Restyle {
-        self.building.clear();
+        // What was being built for a style nothing wants any more is dropped;
+        // one window changing style leaves the others' as they were.
+        let building = std::mem::take(&mut self.building);
+        self.building = building
+            .into_iter()
+            .filter(|each| {
+                panes.get(each.pane).is_some_and(|pane| {
+                    self.target_of(pane) == each.target
+                        && pane
+                            .decoration()
+                            .is_some_and(|frame| frame.built != each.target)
+                })
+            })
+            .collect();
         if bare(self.style.as_deref()) {
             // Every frame goes, and the clients are resized to the room they
             // now have -- which the caller does, because it is the one holding
@@ -2525,7 +2683,10 @@ impl Decorations {
             // changes is that they no longer sit under an empty strip meanwhile.
             let framed: Vec<PaneId> = panes
                 .iter()
+                // One with a style of its own keeps it, and one that has just
+                // lost its own gives way to no frame as to any other (#234).
                 .filter(|pane| pane.decoration().is_some())
+                .filter(|pane| pane.own_style().is_none() && !self.alone.contains(&pane.id()))
                 .map(Pane::id)
                 .collect();
             for id in framed {
@@ -2533,7 +2694,6 @@ impl Decorations {
                     pane.set_frame(Frame::None);
                 }
             }
-            return Restyle::Swapped;
         }
         self.begin(panes)
     }
@@ -2542,7 +2702,6 @@ impl Decorations {
     /// frame is not one, unless its spare is; swap at once if nothing has to
     /// be built. What [`Self::set_style`] and [`Self::reload`] share.
     fn begin(&mut self, panes: &mut Panes) -> Restyle {
-        let target = self.target();
         // Measured first and rebuilt after, because each new frame is sized
         // from the one it replaces. Collected for the same reason the
         // `frames.iter()` this replaces was: the walk cannot be holding the
@@ -2558,7 +2717,9 @@ impl Decorations {
             let Some(decoration) = pane.decoration() else {
                 continue;
             };
-            if decoration.built == target {
+            let target = self.target_of(pane);
+            if decoration.built == target || self.building.iter().any(|each| each.pane == pane.id())
+            {
                 continue;
             }
             if pane.spare().is_none_or(|spare| spare.built != target) {
@@ -2566,20 +2727,98 @@ impl Decorations {
                     pane.id(),
                     decoration.client_size(),
                     decoration.client_side(),
+                    target,
                 ));
             }
         }
         // A window whose application draws its own titlebar is framed so in
         // the new style too.
-        for (pane, (width, height), client_side) in to_build {
-            let work = self.plan(width, height, client_side);
-            self.building.push(Building { pane, work });
+        for (pane, (width, height), client_side, target) in to_build {
+            let work = self.plan(target.style.as_deref(), width, height, client_side);
+            self.building.push(Building { pane, target, work });
         }
-        if self.building.iter().all(Building::finished) {
+        if self.building.iter().all(Building::finished) && !self.waiting(panes) {
             self.swap(panes);
             return Restyle::Swapped;
         }
         Restyle::Building
+    }
+
+    /// Frame one window with a style of its own, or, with `None`, with the
+    /// one every other window has (#234). Its frame alone is built again,
+    /// and as [`Self::set_style`] says: in the passes to come, while the one
+    /// it has goes on being drawn. One nobody has seen yet, a window rule's as
+    /// its window opens, is built now: there is nothing to show meanwhile.
+    ///
+    /// A pane with no frame, or none yet, only remembers it:
+    /// [`Self::insert_drawn`] reads it, whenever it is framed.
+    /// `tests::one_window_changes_style_and_no_other_frame_is_built_again`.
+    pub(crate) fn set_own_style(
+        &mut self,
+        panes: &mut Panes,
+        id: PaneId,
+        style: Option<String>,
+    ) -> Restyle {
+        let Some(pane) = panes
+            .get_mut(id)
+            .filter(|pane| pane.own_style() != style.as_deref())
+        else {
+            return Restyle::Unchanged;
+        };
+        pane.set_own_style(style);
+        let Some(unseen) = pane.decoration().map(|frame| !frame.drawn()) else {
+            return Restyle::Unchanged;
+        };
+        self.alone.insert(id);
+        let restyle = self.restyle(panes);
+        if restyle == Restyle::Building && unseen {
+            for each in self.building.iter_mut().filter(|each| each.pane == id) {
+                while !each.finished() {
+                    each.work.advance();
+                }
+            }
+            if self.building.iter().all(Building::finished) && !self.waiting(panes) {
+                self.swap(panes);
+                return Restyle::Swapped;
+            }
+        }
+        restyle
+    }
+
+    /// The windows whose own style is in place since this was last asked, for
+    /// the state to hand each over from the frame it had. Spends them.
+    pub(crate) fn take_handed(&mut self) -> Vec<PaneId> {
+        std::mem::take(&mut self.handed)
+    }
+
+    /// Whether this window's style is being changed by itself.
+    pub(crate) fn changing_alone(&self, id: PaneId) -> bool {
+        self.alone.contains(&id)
+    }
+
+    /// How one window's frame gives way to another style's; `None` at once.
+    pub(crate) fn change(&self) -> Option<crate::effect::rules::Fade> {
+        self.change.unwrap_or(Some(crate::handover::CHANGE))
+    }
+
+    /// `config.pane_change`.
+    pub(crate) fn set_change(&mut self, change: Option<crate::effect::rules::Fade>) {
+        self.change = Some(change);
+    }
+
+    /// Whether a window is part of the way from one style to another and now
+    /// wants a third. Two frames are kept and two are drawn, so the third
+    /// waits for the first change to arrive rather than cutting it off.
+    /// `state::tests::real_client::reflow_on_close::styles::a_third_style_waits_for_the_change_it_interrupts`.
+    pub(crate) fn waiting(&self, panes: &Panes) -> bool {
+        panes
+            .iter()
+            .filter(|pane| pane.handover().is_some())
+            .any(|pane| {
+                let target = self.target_of(pane);
+                pane.decoration().is_some_and(|frame| frame.built != target)
+                    && pane.spare().is_none_or(|spare| spare.built != target)
+            })
     }
 
     /// Build this pane's frame, unless it has one or the style says not to.
@@ -2614,14 +2853,25 @@ impl Decorations {
             Some(_) => {
                 pane.set_frame(Frame::Pending);
                 pane.set_spare(None);
+                pane.set_handover(None);
             }
             None => {}
         }
-        if bare(self.style.as_deref())
+        let own = pane.own_style().is_some();
+        let target = self.target_of(pane);
+        if bare(target.style.as_deref())
             || (client_side
-                && bundle(Some(self.style.as_deref().unwrap_or(DEFAULT_STYLE))).is_none())
+                && bundle(Some(target.style.as_deref().unwrap_or(DEFAULT_STYLE))).is_none())
         {
-            pane.set_frame(Frame::None);
+            // A window that asked for no frame itself has one that draws
+            // nothing, which another can take over from (#234).
+            pane.set_frame(if own {
+                let mut nothing = Decoration::nothing(client_side);
+                nothing.built = target;
+                Frame::Styled(Box::new(nothing))
+            } else {
+                Frame::None
+            });
             return;
         }
         // Both arms below write the frame, so whatever the pane held before --
@@ -2630,7 +2880,7 @@ impl Decorations {
         // written here first, where `self.bare.remove(&id)` had stood, and the
         // failure arm wrote nothing, so that `Pending` was where a pane whose
         // frame would not build was left.
-        match self.build(width, height, client_side) {
+        match self.build(target, width, height, client_side) {
             Ok(decoration) => pane.set_frame(Frame::Styled(Box::new(decoration))),
             Err(err) => {
                 // An undecorated window is worse than a decorated one and much
@@ -2663,6 +2913,7 @@ impl Decorations {
             pane.set_frame(Frame::None);
             // Nor a frame to swap back to: it would only take up memory.
             pane.set_spare(None);
+            pane.set_handover(None);
         }
     }
 
@@ -2693,6 +2944,7 @@ impl Decorations {
         {
             pane.set_frame(Frame::Pending);
             pane.set_spare(None);
+            pane.set_handover(None);
             tracing::debug!("dropped a window frame");
         }
     }
@@ -2715,24 +2967,32 @@ impl Decorations {
 /// The two are the same thing at different sizes, which is why there is one
 /// entry point and not two: a decoration is a style with one `frame` layer.
 impl Decorations {
-    /// What a frame of the style in charge is built from.
-    fn target(&self) -> Built {
+    /// What `pane`'s frame is built from: the style it has of its own, or the
+    /// one in charge.
+    fn target_of(&self, pane: &Pane) -> Built {
         Built {
-            style: self.style.clone(),
+            style: pane
+                .own_style()
+                .map(ToOwned::to_owned)
+                .or_else(|| self.style.clone()),
             generation: self.generation,
         }
     }
 
-    /// How a frame of the style in charge is built, at a client of `width`
-    /// by `height`: a folder's layers, a single file, or why neither.
+    /// How a frame of `style` is built, at a client of `width` by `height`: a
+    /// folder's layers, a single file, nothing at all for `none`, or why
+    /// neither.
     ///
     /// Nothing named at all -- no script has run, or one set the style back
     /// to nothing -- draws the default rather than failing. It is named here
     /// rather than left to `qml_path`, which used to answer this with
     /// `shipped_decoration("top")`: that file is a folder now, so the default
     /// has to be a *name* looked up where bundles are.
-    fn plan(&mut self, width: i32, height: i32, client_side: bool) -> Work {
-        let style = Some(self.style.as_deref().unwrap_or(DEFAULT_STYLE));
+    fn plan(&mut self, style: Option<&str>, width: i32, height: i32, client_side: bool) -> Work {
+        if bare(style) {
+            return Work::Done(Ok(Decoration::nothing(client_side)));
+        }
+        let style = Some(style.unwrap_or(DEFAULT_STYLE));
         let Some(dir) = bundle(style) else {
             // Not a bundle, so a single QML file -- and if it is not one of
             // those either, say so here, naming the name that was typed and
@@ -2782,10 +3042,18 @@ impl Decorations {
         Ok(declared)
     }
 
-    /// A frame of the style in charge, built now.
-    fn build(&mut self, width: i32, height: i32, client_side: bool) -> Result<Decoration> {
-        let mut decoration = self.plan(width, height, client_side).run()?;
-        decoration.built = self.target();
+    /// A frame of what `target` names, built now.
+    fn build(
+        &mut self,
+        target: Built,
+        width: i32,
+        height: i32,
+        client_side: bool,
+    ) -> Result<Decoration> {
+        let mut decoration = self
+            .plan(target.style.as_deref(), width, height, client_side)
+            .run()?;
+        decoration.built = target;
         Ok(decoration)
     }
 
@@ -2839,8 +3107,10 @@ impl Decorations {
     /// press it was given, the pointer over it: each is that scene's, and a
     /// spare that kept one would be holding the keyboard or waiting for a
     /// release from behind the frame that is drawn.
+    ///
+    /// A window that changed style by itself ([`Self::set_own_style`]) is
+    /// kept a note of, for [`Self::take_handed`].
     pub(crate) fn swap(&mut self, panes: &mut Panes) {
-        let target = self.target();
         let mut built: std::collections::HashMap<PaneId, Result<Decoration>> = self
             .building
             .drain(..)
@@ -2851,6 +3121,7 @@ impl Decorations {
             .collect();
         for pane in panes.iter_mut() {
             let id = pane.id();
+            let target = self.target_of(pane);
             let Some(grow) = pane
                 .decoration()
                 .filter(|current| current.built != target)
@@ -2873,6 +3144,8 @@ impl Decorations {
                     tracing::error!(?err, "could not load the new decoration, leaving it bare");
                     pane.set_frame(Frame::None);
                     pane.set_spare(None);
+                    pane.set_handover(None);
+                    self.alone.remove(&id);
                     self.let_go_of(id);
                     continue;
                 }
@@ -2892,8 +3165,13 @@ impl Decorations {
                     pane.set_spare(Some(gone));
                 }
             }
+            if self.alone.remove(&id) {
+                self.handed.push(id);
+            }
             self.let_go_of(id);
         }
+        // Changed back before its frame was built: it has the one it asks for.
+        self.alone.clear();
     }
 
     /// Forget that pane `id`'s frame holds a grab or was pressed: that frame
@@ -2917,8 +3195,10 @@ impl Decorations {
         self.generation += 1;
         self.loaded.clear();
         self.building.clear();
+        self.alone.clear();
         for pane in panes.iter_mut() {
             pane.set_spare(None);
+            pane.set_handover(None);
         }
         self.style = style;
         if self.restyle(panes) == Restyle::Building {
@@ -4377,7 +4657,7 @@ mod tests {
 
                         PaneStyle {
                             readonly property string said: windowId + " " + pid + " "
-                                + maximized + " " + fullscreen + " " + floating + " " + minimized
+                                + maximized + " " + fullscreen + " " + floating + " " + tiled + " " + minimized
 
                             Layer { depth: "frame"; name: "bar"; source: "Frame.qml" }
                             Layer { depth: "above"; name: "inline"; Item {} }
@@ -4395,9 +4675,10 @@ mod tests {
                             property bool maximized: false
                             property bool fullscreen: false
                             property bool floating: false
+                            property bool tiled: false
                             property bool minimized: false
                             readonly property string said: windowId + " " + pid + " "
-                                + maximized + " " + fullscreen + " " + floating + " " + minimized
+                                + maximized + " " + fullscreen + " " + floating + " " + tiled + " " + minimized
                         }
                         "#,
                     ),
@@ -4437,7 +4718,21 @@ mod tests {
                 ..FrameWindow::default()
             };
             tell(&mut decoration, Some(window));
-            assert_eq!(read(&decoration), ["7 4242 false false true false"; 2]);
+            assert_eq!(
+                read(&decoration),
+                ["7 4242 false false true false false"; 2]
+            );
+
+            let tiled = FrameWindow {
+                tiled: true,
+                floating: false,
+                ..window
+            };
+            tell(&mut decoration, Some(tiled));
+            assert_eq!(
+                read(&decoration),
+                ["7 4242 false false false true false"; 2]
+            );
 
             let maximized = FrameWindow {
                 maximized: true,
@@ -4448,14 +4743,14 @@ mod tests {
             tell(&mut decoration, Some(maximized));
             assert_eq!(
                 read(&decoration),
-                ["7 -1 true false false false"; 2],
+                ["7 -1 true false false false false"; 2],
                 "changed, with nothing else told"
             );
 
             tell(&mut decoration, None);
             assert_eq!(
                 read(&decoration),
-                ["7 -1 true false false false"; 2],
+                ["7 -1 true false false false false"; 2],
                 "a window that went keeps what it was told"
             );
 
@@ -5814,7 +6109,11 @@ mod tests {
             style: style.map(ToOwned::to_owned),
             ..Decorations::default()
         };
-        decorations.build(width, height, false)
+        let target = super::Built {
+            style: decorations.style.clone(),
+            generation: decorations.generation,
+        };
+        decorations.build(target, width, height, false)
     }
 
     /// Whether this session has already decided which decoration to use.
@@ -6142,6 +6441,62 @@ mod tests {
                     "the frame each had is kept, to switch back to"
                 );
             }
+        });
+    }
+
+    /// **One window changes style and no other frame is built again** (#234):
+    /// its own is built over the passes to come, the one it has staying up
+    /// meanwhile, and it alone is then handed over; the style every window
+    /// has changing afterwards leaves it its own.
+    #[test]
+    fn one_window_changes_style_and_no_other_frame_is_built_again() {
+        if the_environment_has_already_chosen() {
+            return;
+        }
+        on_the_qt_thread(|| {
+            let mut decorations = Decorations::default();
+            let (mut panes, first, second) = two_framed_in_top(&mut decorations);
+            for id in [first, second] {
+                if let Some(frame) = panes.get_mut(id).and_then(Pane::decoration_mut) {
+                    frame.mark_drawn();
+                    frame.shown.title = "kept".to_owned();
+                }
+            }
+            let (top, border) = (Some("top".to_owned()), Some("border".to_owned()));
+            assert_eq!(
+                decorations.set_own_style(&mut panes, first, border.clone()),
+                Restyle::Building
+            );
+            assert_eq!(decorations.building.len(), 1, "one frame, and not two");
+            while !decorations.build_some(std::time::Duration::ZERO) {
+                assert_eq!(
+                    styles_drawn(&panes, &[first, second]),
+                    [top.clone(), top.clone()]
+                );
+            }
+            decorations.swap(&mut panes);
+            assert_eq!(
+                styles_drawn(&panes, &[first, second]),
+                [border.clone(), top]
+            );
+            assert_eq!(decorations.take_handed(), [first]);
+            assert_eq!(
+                panes
+                    .get(second)
+                    .and_then(Pane::decoration)
+                    .map(|frame| frame.shown.title.as_str()),
+                Some("kept"),
+                "the very frame it had"
+            );
+
+            decorations.set_style(&mut panes, Some("rounded".to_owned()));
+            decorations.build_some(std::time::Duration::MAX);
+            decorations.swap(&mut panes);
+            assert_eq!(
+                styles_drawn(&panes, &[first, second]),
+                [border, Some("rounded".to_owned())]
+            );
+            assert!(decorations.take_handed().is_empty(), "nobody by itself");
         });
     }
 

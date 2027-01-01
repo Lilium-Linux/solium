@@ -747,8 +747,8 @@ function sol.problems() end
 ---which part, for which windows or surfaces. A later rule for the same part
 ---and slot wins over an earlier one, and yours over a pane style's.
 ---@class sol.Rule
----@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen` and `maximized` as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's. No Lua patterns.
----@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `surface:<name>` or `layer_shell:<namespace>`. Other regions, and the titlebar's own pixels as a chain's input, wait for `Solium.region`, and `output` for X4.2.
+---@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen`, `maximized`, `floating` (no layout holds it in a tile) and `tiled` (one does, and it is neither maximised nor fullscreen) as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's. No Lua patterns.
+---@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `surface:<name>` or `layer_shell:<namespace>`. Other regions wait for `Solium.region`, and `output` for X4.2.
 ---@field slot "behind"|"front"|"replace" Below the part, above it, or in its place. The part itself is always drawn: a `replace` whose effect fails draws the part.
 ---@field effect string|table|false An effect's name; a link, `{ "blur", passes = 3 }`, its params beside the name, with `reach` and `bleed` overriding the effect's own; a chain of links in order, `{ { "blur" }, { "tint" } }`; or `false`, which empties the slot.
 ---@field source? "self"|"xray"|"live"|"auto" What the chain's first input reads in place of its own: `"self"`, the part's own pixels, or `"xray"`, the backdrop from xray, which is what a chain reading the backdrop reads anyway. On the rule or in its first link. The live backdrop (`"live"`, `"auto"`) waits for X4.1 and is refused when the rules are applied.
@@ -1367,9 +1367,26 @@ function sol.release_pointer() end
 ---a few of its scenes a frame, within `sol.pane_build`, and then every window
 ---changes at once. A window's frame from the style before is kept, so a switch
 ---back to it changes at once with nothing built.
+---
+---With a window's id first, that window alone: the style it is framed in from
+---now on, whatever the rest have, and with no name after the id, the rest's
+---again. Its frame gives way to the new one over `config.pane_change`, both
+---drawn while it lasts; its client keeps its size if it floats, and is fitted
+---to the new frame if something holds the window at a size. No other window's
+---frame is built again. An id that is no window's changes nothing. A reload
+---starts it afresh, as it does `sol.frame`'s values: with `lua/rules.lua`, in
+---what `windows.rules` says of the window now.
 ---@param name? string
 ---@return nil
+---@overload fun(id: integer, name?: string)
 function sol.pane(name) end
+
+---How one window's frame gives way to another style's, `config.pane_change`:
+---over `duration` milliseconds on `easing`, or `false` for at once. Left out,
+---it stays what it was, 200 ms on `outCubic` to begin with.
+---@param fade? { duration: number, easing?: string }|false
+---@return nil
+function sol.pane_change(fade) end
 
 ---How long a frame may spend building the windows' frames when the pane style
 ---changes, in milliseconds: `config.pane_build`. At least one scene is built a

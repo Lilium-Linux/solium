@@ -67,6 +67,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::Grab(_)
         | C::Status(_)
         | C::Decoration(_)
+        | C::WindowDecoration(_)
         | C::PaneValues(_)
         // What a frame shows, which is nothing over a lock.
         | C::FrameValues(_)

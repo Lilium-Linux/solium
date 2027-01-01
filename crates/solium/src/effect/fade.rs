@@ -270,6 +270,25 @@ impl Fades {
         }
     }
 
+    /// `(owner, slot)` shows `key`'s result whole, whether or not that rule
+    /// has a fade: what the next rule in the slot crossfades from, and this
+    /// one fades out from over `fade`, when the window's frame is changing
+    /// style (#234).
+    /// Nothing for a slot already on its way.
+    /// `tests::a_slot_shown_whole_is_crossfaded_from_though_its_rule_has_no_fade`.
+    pub(crate) fn shows(&mut self, owner: &Owner, slot: Slot, key: RuleKey, fade: Fade) {
+        self.by_slot.entry((owner.clone(), slot)).or_insert(Fading {
+            key,
+            shown: Leg {
+                from: 1.0,
+                to: 1.0,
+                since: Duration::ZERO,
+                fade,
+            },
+            mix: None,
+        });
+    }
+
     /// Whether a slot is still on its way in or out, or crossfading, at
     /// `now`: the frames that show it are owed, since nothing else on screen
     /// may change to draw them.
@@ -389,6 +408,35 @@ mod tests {
             .map(|at| opacity(fades.step(&pane, Slot::Front, shade, bound, ms(at))))
             .collect();
         assert_eq!(back, [Some(0.25), Some(0.5)]);
+    }
+
+    /// **A slot shown whole is crossfaded from though its rule has no fade**
+    /// (#234): a window's frame changing style says what was in its slots, so
+    /// the new style's rule mixes in from there, and one that only goes fades
+    /// out, where a rule without a fade comes and goes at once.
+    #[test]
+    fn a_slot_shown_whole_is_crossfaded_from_though_its_rule_has_no_fade() {
+        let mut fades = Fades::default();
+        let pane = owner(1);
+        fades.shows(&pane, Slot::Behind, key(0, 1), linear(200));
+        fades.shows(&pane, Slot::Front, key(1, 1), linear(200));
+        let now = Some((key(0, 2), Some(linear(200))));
+        let _ = fades.step(&pane, Slot::Behind, now, |_| true, ms(0));
+        let half = fades
+            .step(&pane, Slot::Behind, now, |_| true, ms(100))
+            .expect("still shown");
+        assert_eq!(half.key, key(0, 2));
+        let (from, _) = half.from.expect("mixed with the rule before");
+        assert_eq!(from, key(0, 1));
+        let _ = fades.step(&pane, Slot::Front, None, |_| true, ms(0));
+        assert_eq!(
+            opacity(fades.step(&pane, Slot::Front, None, |_| true, ms(100))),
+            Some(0.5)
+        );
+        assert_eq!(
+            fades.step(&pane, Slot::Front, None, |_| true, ms(200)),
+            None
+        );
     }
 
     /// **A rule without a fade comes and goes at once**, as every rule did

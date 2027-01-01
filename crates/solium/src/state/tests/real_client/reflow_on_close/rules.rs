@@ -424,6 +424,84 @@ fn a_later_rule_wins_key_by_key() {
     assert!(desk.state.panes.get(editor).is_some_and(Pane::above));
 }
 
+/// What the window asks to be framed in, and one of its own values.
+fn look(desk: &Desk, pane: crate::pane::PaneId, key: &str) -> (Option<String>, Option<String>) {
+    let held = desk.state.panes.get(pane).expect("the pane");
+    let crate::json::Json::Object(values) = held.frame_values().object() else {
+        panic!("values that are no object");
+    };
+    (
+        held.own_style().map(ToOwned::to_owned),
+        values.get(key).map(|value| format!("{value:?}")),
+    )
+}
+
+/// **A rule gives a window a pane style and values of its own** (#234): the
+/// last style wins and every rule's values are merged by key; a window no
+/// rule names follows the rest.
+#[test]
+fn a_rule_gives_a_window_a_pane_style_and_values_of_its_own() {
+    let mut desk = desk_with(
+        "{ match = { app_id = 'ed*' }, pane = 'top', values = { accent = 'red', line = 1 } },\n\
+         { match = { app_id = 'editor' }, pane = 'none', values = { line = 2 } }",
+        "floating",
+    );
+    let editor = open(&mut desk, "editor", "notes");
+    let plain = open(&mut desk, "other", "other");
+    assert_eq!(look(&desk, editor, "line").0.as_deref(), Some("none"));
+    assert!(
+        look(&desk, editor, "line")
+            .1
+            .is_some_and(|line| line.contains('2')),
+        "the last rule's line"
+    );
+    assert!(
+        look(&desk, editor, "accent")
+            .1
+            .is_some_and(|accent| accent.contains("red")),
+        "beside the first one's accent"
+    );
+    assert_eq!(look(&desk, plain, "line"), (None, None));
+}
+
+/// **A reload asks the rules for every window's look again** (#234), so a
+/// style and its parameters are worked on with the windows open: an edited
+/// rule's are in place, and a window no rule names any more follows the rest.
+#[test]
+fn a_reload_asks_the_rules_for_every_windows_look_again() {
+    let mut desk = desk_with(
+        "{ match = { app_id = 'editor' }, pane = 'none', values = { line = 2 } }",
+        "floating",
+    );
+    let editor = open(&mut desk, "editor", "notes");
+    assert_eq!(look(&desk, editor, "line").0.as_deref(), Some("none"));
+    let entry = desk
+        .state
+        .scripts
+        .as_ref()
+        .and_then(|scripts| scripts.source().map(ToOwned::to_owned))
+        .expect("the configuration's file");
+    let mut edit = |from: &str, to: &str| {
+        let text = std::fs::read_to_string(&entry).expect("reading it");
+        assert!(text.contains(from), "the premise: it says {from}");
+        std::fs::write(&entry, text.replace(from, to)).expect("editing it");
+        desk.state.reload_from(&entry);
+        frame(&mut desk);
+        look(&desk, editor, "line")
+    };
+    let (style, line) = edit("line = 2", "line = 5");
+    assert_eq!(style.as_deref(), Some("none"));
+    assert!(
+        line.is_some_and(|line| line.contains('5')),
+        "the edited rule's"
+    );
+    assert_eq!(
+        edit("app_id = 'editor'", "app_id = 'other'"),
+        (None, None),
+        "no rule names it now"
+    );
+}
+
 /// **A launched window has no name until its application arrives, and the
 /// rules reach it then**, before its first frame.
 #[test]

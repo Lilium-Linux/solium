@@ -218,9 +218,10 @@ pub(crate) const VOCABULARY: [&str; 24] = [
 
 /// The prelude names a pass run once over a whole monitor cannot know,
 /// because they are a part's (its box, its shape, its own pixels, its
-/// transition): a step whose `.frag` reads one is never memoised (Ruling F30).
+/// transition), or move while nothing behind the part does (`sol_time`): a
+/// step whose `.frag` reads one is never memoised (Ruling F30).
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const PER_PART: [&str; 15] = [
+pub const PER_PART: [&str; 16] = [
     "sol_content",
     "sol_part",
     "sol_to_pane",
@@ -236,13 +237,14 @@ pub const PER_PART: [&str; 15] = [
     "sol_clamped",
     "sol_direction",
     "sol_seed",
+    "sol_time",
 ];
 
 /// The prelude names a pass over a whole monitor may read: in a memo
 /// `sol_size` and `uv` are the monitor's, not a part's padded box. Every
 /// prelude name is in exactly one of the two lists.
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const MONITOR_WIDE: [&str; 11] = [
+pub const MONITOR_WIDE: [&str; 10] = [
     "sol_effect",
     "sol_tex",
     "sol_tex_sampler",
@@ -250,7 +252,6 @@ pub const MONITOR_WIDE: [&str; 11] = [
     "sol_tex_clamp",
     "sol_texel",
     "sol_size",
-    "sol_time",
     "sol_sdf_rrect",
     "sol_hash",
     "sol_noise",

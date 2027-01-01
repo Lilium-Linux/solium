@@ -701,6 +701,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     .cadence
                     .flipped(flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at));
                 state.send_frames();
+                state.solium.follow_moving_effects();
                 // `owed` as well as the usual two: this screen may have been
                 // skipped while it was busy, and nothing else is going to ask
                 // on its behalf. Not one that rests: the end of its rest asks.
@@ -2462,6 +2463,7 @@ impl State {
             crate::virtual_monitors::pass(&mut self.solium, renderer, self.animating)
         {
             self.animating = animating;
+            self.solium.follow_moving_effects();
         }
         let Some(wait) = self.solium.virtual_wait(self.animating) else {
             return;

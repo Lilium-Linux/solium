@@ -1,6 +1,6 @@
 //! The settings sections, each read from a document in `script/settings/`.
 
-use mlua::{Lua, Table, Value};
+use mlua::{FromLua, Lua, Table, Value};
 
 use crate::*;
 
@@ -193,12 +193,34 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `sol.pane(name)` is every window's style, and `sol.pane(id, name)` one
+    // window's, whose name left out is every other window's again (#234). A
+    // window's id is a number, which is what tells the two apart.
+    // `tests::sol_pane_frames_every_window_or_one`.
     sol.set(
         "pane",
-        lua.create_function(|lua, name: Option<String>| {
-            with_pending(lua, |pending| {
-                pending.push(solium_wm_protocol::Command::Decoration(name));
-            })
+        lua.create_function(|lua, (first, name): (Value, Option<String>)| {
+            let command = match first {
+                Value::Nil => solium_wm_protocol::Command::Decoration(None),
+                Value::String(every) => {
+                    solium_wm_protocol::Command::Decoration(Some(every.to_string_lossy()))
+                }
+                Value::Integer(_) | Value::Number(_) => {
+                    solium_wm_protocol::Command::WindowDecoration(
+                        solium_wm_protocol::WindowDecoration {
+                            id: u64::from_lua(first, lua)?,
+                            name,
+                        },
+                    )
+                }
+                other => {
+                    return Err(mlua::Error::runtime(format!(
+                        "sol.pane takes a style's name, or a window's id and a style's name, not {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            with_pending(lua, |pending| pending.push(command))
         })?,
     )?;
 
@@ -210,6 +232,16 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         "pane_build",
         lua.create_function(|lua, millis: Value| {
             configure(lua, "pane_build", convert::wire_doc_of(&millis)?)
+        })?,
+    )?;
+
+    // How one window's frame gives way to another style's (#234), as an
+    // effect rule's `fade`: `config.pane_change`.
+    // `tests::sol_pane_change_hands_over_how_a_window_changes_style`.
+    sol.set(
+        "pane_change",
+        lua.create_function(|lua, fade: Value| {
+            configure(lua, "pane_change", convert::wire_doc_of(&fade)?)
         })?,
     )?;
 

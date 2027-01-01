@@ -10,7 +10,7 @@ use solium_effects::stage::{Plan, Split};
 use super::element::EffectElement;
 use super::host::{Host, Problem};
 use super::memo::MemoKey;
-use super::rules::{CutChoice, Fill, Origin, Part, Rule, RuleKey, Slot, Tier, tier};
+use super::rules::{CutChoice, Fill, Origin, Rule, RuleKey, Slot, Tier, tier};
 use super::run::BoxMap;
 use super::xray::Cut;
 use crate::pane::PaneId;
@@ -31,6 +31,11 @@ pub(crate) struct BoundChain {
     /// links does (`opacity` in their `effect.toml`).
     /// `state::tests::real_client::a_plain_opacity_captures_no_window`.
     pub(crate) opacity: Option<f32>,
+    /// Whether any of its links moves on its own (`animate` in its
+    /// `effect.toml`), so the chain is run again for every frame its result
+    /// is seen in (#210).
+    /// `state::tests::real_client::an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other`.
+    pub(crate) animate: bool,
     pub(crate) tier: Tier,
     /// A hash of every link's name and bound params: a chain whose params
     /// changed runs again (`store::SlotState::needs_run`).
@@ -168,6 +173,7 @@ impl BoundChain {
             bleed: 0.0,
             opaque: false,
             opacity: None,
+            animate: false,
             tier: Tier::Xray,
             params_hash,
             split_by: Split::Resize,
@@ -234,6 +240,7 @@ impl Chains {
         let mut plans = Vec::with_capacity(links.len());
         let (mut reach, mut bleed, mut opaque) = (0.0_f64, 0.0_f64, false);
         let mut opacity = Some(1.0_f64);
+        let mut animate = false;
         let mut hashed: Vec<u8> = Vec::new();
         for (index, link) in links.iter().enumerate() {
             let bound = host.bind(&link.effect, &link.params)?;
@@ -246,6 +253,7 @@ impl Chains {
             bleed += link.extents.bleed.unwrap_or(bound.bleed);
             // The last link's result is the chain's.
             opaque = bound.opaque;
+            animate |= bound.animate;
             opacity = opacity.zip(bound.opacity).map(|(all, link)| all * link);
             hashed.extend(format!("{}{:?}", link.effect, bound.params).bytes());
             // The configured plan: the ladder that steps along the fallback
@@ -258,14 +266,6 @@ impl Chains {
         }
         let plan = solium_effects::stage::chain(plans);
         let tier = tier(plan.reads, rule.source);
-        // A region's own pixels are a crop of the layer that draws it, which
-        // waits for P15's published regions.
-        // `tests::a_region_self_rule_is_refused_until_p15`.
-        if matches!(rule.part, Part::Region(_)) && (tier == Tier::Own || plan.reads.own) {
-            return Err(plain(
-                "a region's own pixels arrive with P15's Solium.region".to_owned(),
-            ));
-        }
         #[expect(
             clippy::cast_possible_truncation,
             reason = "an opacity, from 0 to 1, drawn as a float"
@@ -277,6 +277,7 @@ impl Chains {
             bleed,
             opaque,
             opacity,
+            animate,
             tier,
             params_hash: solium_effects::glsl::content_hash(&[&hashed]),
             split_by: if rule.memo {
@@ -332,10 +333,17 @@ impl Chains {
     /// Drop an origin's chains of an older generation (a set replaced whole).
     /// `state::tests::a_replaced_rule_set_holds_only_its_own_programs`.
     pub(crate) fn retain_generation(&mut self, origin: Origin, generation: u32) {
+        self.retain_generations(origin, &[generation]);
+    }
+
+    /// The same, of an origin with several sets at once: a style's rules for
+    /// each style some window is framed in (#234).
+    /// `state::tests::two_windows_of_two_styles_each_have_their_styles_rules`.
+    pub(crate) fn retain_generations(&mut self, origin: Origin, generations: &[u32]) {
         self.by_key
-            .retain(|key, _| key.origin != origin || key.generation == generation);
+            .retain(|key, _| key.origin != origin || generations.contains(&key.generation));
         self.refused
-            .retain(|key| key.origin != origin || key.generation == generation);
+            .retain(|key| key.origin != origin || generations.contains(&key.generation));
     }
 
     /// The program of every step every chain runs, its states' included: what
@@ -369,6 +377,15 @@ impl Chains {
             .filter(|(key, _)| key.origin == origin)
             .max_by_key(|(key, _)| (key.generation, std::cmp::Reverse(key.index)))
             .map(|(_, chain)| chain)
+    }
+
+    /// How many chains of `origin` are bound, of every generation.
+    #[cfg(test)]
+    pub(crate) fn bound_for_test(&self, origin: Origin) -> usize {
+        self.by_key
+            .keys()
+            .filter(|key| key.origin == origin)
+            .count()
     }
 
     /// Every bound chain of `origin`'s newest generation, by its place in
@@ -1068,11 +1085,10 @@ mod tests {
         assert_eq!(chains.refused.len(), 1, "the old set's latches stayed");
     }
 
-    /// **A region's own pixels wait for P15**: a titlebar rule whose chain
-    /// reads `self` is refused at bind, naming it; one reading nothing of the
-    /// frame binds.
+    /// **A titlebar rule may read the titlebar's own pixels**, as any other
+    /// part's rule may read its part's.
     #[test]
-    fn a_region_self_rule_is_refused_until_p15() {
+    fn a_titlebars_rule_may_read_its_own_pixels() {
         let place = scratch("plan-region-self");
         folder(
             &place,
@@ -1083,43 +1099,21 @@ mod tests {
                 "vec4 sol_effect(vec2 uv) { return sol_tex(uv); }\n",
             )],
         );
-        folder(
-            &place,
-            "ring",
-            "api = 2\ninputs = [\"shape\"]\nfrag = \"effect.frag\"\n",
-            &[(
-                "effect.frag",
-                "vec4 sol_effect(vec2 uv) { return vec4(sol_shape(uv)); }\n",
-            )],
-        );
         let mut host = crate::effect::host::Host::new(crate::effect::host::Library::with(
             Some(place.clone()),
             place.join("none"),
         ));
-        host.want("rules", ["tint".to_owned(), "ring".to_owned()]);
-        let refused = Chains::bind(
-            &mut host,
-            &rules(r#"{ { match = "*", part = "region:titlebar", slot = "behind", effect = "tint" } }"#)[0],
-        )
-        .expect_err("a region's self rule bound");
-        assert!(refused.message.contains("P15"), "{}", refused.message);
-        assert!(
-            Chains::bind(
+        host.want("rules", ["tint".to_owned()]);
+        for slot in ["behind", "replace", "front"] {
+            let chain = Chains::bind(
                 &mut host,
-                &rules(r#"{ { match = "*", part = "client", slot = "behind", effect = "tint" } }"#)
-                    [0],
+                &rules(&format!(
+                    r#"{{ {{ match = "*", part = "region:titlebar", slot = "{slot}", effect = "tint" }} }}"#
+                ))[0],
             )
-            .is_ok(),
-            "a client's self rule was refused"
-        );
-        assert!(
-            Chains::bind(
-                &mut host,
-                &rules(r#"{ { match = "*", part = "region:titlebar", slot = "behind", effect = "ring" } }"#)[0],
-            )
-            .is_ok(),
-            "a titlebar rule reading nothing of the frame was refused"
-        );
+            .expect("it binds");
+            assert!(chain.reads_own(), "{slot}: it reads the bar");
+        }
         let _ = std::fs::remove_dir_all(place);
     }
 

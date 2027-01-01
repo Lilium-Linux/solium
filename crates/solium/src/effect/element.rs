@@ -201,6 +201,38 @@ pub(crate) fn mask_uniforms(placement: Placement, texture: (i32, i32)) -> Option
     })
 }
 
+/// Whether the result of an effect that moves on its own (#210) has been
+/// drawn since it was last run. An element the damage tracker finds hidden,
+/// or on no monitor, is not drawn, so its effect is not run again and asks
+/// for no frame; drawn, it asks for the next (`any`, which the state reads
+/// once the frame is up, `Solium::follow_moving_effects`).
+/// `tests::a_moving_effect_is_due_once_for_each_time_it_was_drawn`.
+#[derive(Clone, Debug)]
+pub(crate) struct Seen {
+    slot: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    any: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Seen {
+    pub(crate) fn new(any: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            slot: std::sync::Arc::default(),
+            any,
+        }
+    }
+
+    pub(crate) fn mark(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.slot.store(true, Relaxed);
+        self.any.store(true, Relaxed);
+    }
+
+    /// Whether it was drawn since this was last asked. Spends the answer.
+    pub(crate) fn take(&self) -> bool {
+        self.slot.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// A result texture placed in its slot, drawn through the masked program.
 #[derive(Clone, Debug)]
 pub(crate) struct EffectElement {
@@ -217,6 +249,8 @@ pub(crate) struct EffectElement {
     /// Where it hides what is under it, in `dst`'s physical pixels from its
     /// corner: nowhere, unless its effect says it is opaque ([`inside`]).
     opaque: std::sync::Arc<[Rectangle<i32, Physical>]>,
+    /// Marked as it is drawn, for an effect that moves on its own.
+    seen: Option<Seen>,
 }
 
 /// Each damaged rectangle cut to `region`'s rectangles: what a result whose
@@ -252,6 +286,20 @@ impl EffectElement {
             placement: Placement::of(Rectangle::default(), None, 1.0),
             region: None,
             opaque: std::sync::Arc::default(),
+            seen: None,
+        }
+    }
+
+    /// The same result, marking `seen` as it is drawn.
+    pub(crate) fn watched(self, seen: Option<Seen>) -> Self {
+        Self { seen, ..self }
+    }
+
+    /// Mark it drawn: what a crossfade, which draws its pictures itself,
+    /// says of each.
+    pub(crate) fn mark_seen(&self) {
+        if let Some(seen) = &self.seen {
+            seen.mark();
         }
     }
 
@@ -374,6 +422,7 @@ impl RenderElement<GlesRenderer> for EffectElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        self.mark_seen();
         let alpha = self.placement.alpha;
         let size = self.texture.size();
         let inside;
@@ -428,6 +477,25 @@ mod region_tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// **A moving effect is due once for each time it was drawn** (#210):
+    /// not before, not twice, and what draws it raises the one flag the next
+    /// frame is asked by.
+    #[test]
+    fn a_moving_effect_is_due_once_for_each_time_it_was_drawn() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let any = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, hidden) = (
+            super::Seen::new(std::sync::Arc::clone(&any)),
+            super::Seen::new(std::sync::Arc::clone(&any)),
+        );
+        assert!(!shown.take() && !any.load(Relaxed));
+        shown.clone().mark();
+        assert!(any.load(Relaxed), "a frame is asked for");
+        assert!(shown.take(), "the element drawn is the slot's own");
+        assert!(!shown.take(), "spent");
+        assert!(!hidden.take(), "another slot's says nothing of this one");
     }
 
     #[test]

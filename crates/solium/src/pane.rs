@@ -291,6 +291,17 @@ pub(crate) enum Frame {
     Styled(Box<crate::decoration::Decoration>),
 }
 
+/// [`Pane::frames_mut`]'s answer.
+pub(crate) struct Frames<'a> {
+    pub(crate) decoration: &'a mut crate::decoration::Decoration,
+    /// The frame of the style before, while it gives way to this one.
+    pub(crate) leaving: Option<(
+        &'a mut crate::decoration::Decoration,
+        &'a crate::handover::Handover,
+    )>,
+    pub(crate) values: &'a crate::decoration::Values,
+}
+
 /// The two tiles a pane can hold -- the one it is in and the one it left for a
 /// maximise -- as [`Pane::take_let_go`] takes them out together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,6 +489,13 @@ pub(crate) struct Pane {
     /// back is a swap rather than a build (#226). Only `Decorations` writes
     /// it, and it leaves with the pane as `frame` does.
     spare: Option<Box<crate::decoration::Decoration>>,
+    /// The style this window's frame is in whatever every other window's is:
+    /// `window-decoration(id, name)` (#234). `None` follows the rest. Kept
+    /// through a fullscreen, which has no frame, and a reload.
+    own_style: Option<String>,
+    /// The frame giving way to another style's, while it does (#234): the two
+    /// are `frame` and `spare`. See [`crate::handover`].
+    handover: Option<crate::handover::Handover>,
     /// When this pane's close request goes out, once it has finished leaving.
     ///
     /// A *deadline*, not a start: `Solium::close_pane` animates the window
@@ -717,6 +735,8 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            own_style: None,
+            handover: None,
             closing_at: None,
             asked_at: None,
             answered: false,
@@ -761,6 +781,8 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            own_style: None,
+            handover: None,
             closing_at: None,
             asked_at: None,
             answered: false,
@@ -1128,19 +1150,49 @@ impl Pane {
         }
     }
 
-    /// The decoration to draw, with what the configuration handed it alone
-    /// (`frame_values`), at once: the frame is told the one as it draws the
-    /// other.
-    pub(crate) fn decoration_with_values_mut(
-        &mut self,
-    ) -> Option<(
-        &mut crate::decoration::Decoration,
-        &crate::decoration::Values,
-    )> {
-        match &mut self.frame {
-            Frame::Styled(decoration) => Some((decoration.as_mut(), &self.frame_values)),
-            Frame::Pending | Frame::None => None,
-        }
+    /// Whether no layout holds it: in no tile, nor out of one for a while, as
+    /// a maximised or fullscreen window is that keeps the tile it left.
+    pub(crate) const fn floating(&self) -> bool {
+        self.placed().is_none() && self.left_tile().is_none()
+    }
+
+    /// The style this window has of its own, if any. See the field.
+    pub(crate) fn own_style(&self) -> Option<&str> {
+        self.own_style.as_deref()
+    }
+
+    /// Give this window a style of its own, or none. Written by
+    /// `Decorations` alone, which builds the frame it asks for.
+    pub(crate) fn set_own_style(&mut self, style: Option<String>) {
+        self.own_style = style;
+    }
+
+    /// The frame giving way to another style's, if it is. See the field.
+    pub(crate) const fn handover(&self) -> Option<&crate::handover::Handover> {
+        self.handover.as_ref()
+    }
+
+    /// The same, to turn it round.
+    pub(crate) const fn handover_mut(&mut self) -> Option<&mut crate::handover::Handover> {
+        self.handover.as_mut()
+    }
+
+    /// Begin one frame giving way to another, or end it.
+    pub(crate) fn set_handover(&mut self, handover: Option<crate::handover::Handover>) {
+        self.handover = handover;
+    }
+
+    /// What draws this pane's frame: the decoration, the one it is taking
+    /// over from with how far that has got, and the window's own values.
+    pub(crate) fn frames_mut(&mut self) -> Option<Frames<'_>> {
+        let Frame::Styled(decoration) = &mut self.frame else {
+            return None;
+        };
+        Some(Frames {
+            decoration: decoration.as_mut(),
+            leaving: self.spare.as_deref_mut().zip(self.handover.as_ref()),
+            values: &self.frame_values,
+        })
     }
 
     /// The pooled targets this pane's captures are drawn into. See the field
@@ -1171,7 +1223,7 @@ impl Pane {
 
     /// What the configuration handed this window's frame, to merge into or
     /// clear. See the field; it is read with the frame it is drawn by,
-    /// [`Self::decoration_with_values_mut`].
+    /// [`Self::frames_mut`].
     pub(crate) const fn frame_values_mut(&mut self) -> &mut crate::decoration::Values {
         &mut self.frame_values
     }

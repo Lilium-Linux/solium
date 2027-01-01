@@ -103,6 +103,7 @@ mod close;
 mod commands;
 mod frames;
 mod handlers;
+mod handover;
 mod held;
 mod hit_test;
 mod hosted;
@@ -974,6 +975,9 @@ pub(crate) struct Solium {
     /// `effect::fade::tests::a_slot_fades_in_as_its_rule_comes_and_out_as_it_goes`,
     /// `tests::real_client::a_rule_with_a_fade_eases_its_slot_in_and_out_with_the_focus`.
     pub(crate) slot_fades: crate::effect::fade::Fades,
+    /// Raised as the result of an effect that moves on its own is drawn
+    /// (#210), and lowered by [`Self::follow_moving_effects`].
+    pub(crate) moving_effects: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The user's rules' generation: a set taken is a new one, so a key of
     /// the set it replaced finds nothing.
     pub(crate) rules_generation: u32,
@@ -1698,6 +1702,7 @@ impl Solium {
             rules: crate::effect::rules::Rules::default(),
             chains: crate::effect::plan::Chains::default(),
             slot_fades: crate::effect::fade::Fades::default(),
+            moving_effects: std::sync::Arc::default(),
             rules_generation: 0,
             rebind: false,
             timer: None,
@@ -2297,12 +2302,24 @@ impl Solium {
             pid: window.and_then(|window| self.window_pid(window)),
             maximized: states.maximized,
             fullscreen: states.fullscreen,
-            // Held in no tile, nor out of one for a while: a maximised or
-            // fullscreen window keeps the tile it left.
-            floating: pane.placed().is_none() && pane.left_tile().is_none(),
+            floating: pane.floating(),
+            tiled: pane.placed().is_some() && !states.maximized && !states.fullscreen,
             minimized: pane.minimized(),
             kept_above: pane.above(),
         })
+    }
+
+    /// A frame is up: if an effect that moves on its own was drawn in it, the
+    /// next is asked for, which runs it again. With none on screen, or none
+    /// seen under what covers it, nothing is asked and the desktop sleeps.
+    /// `tests::real_client::an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other`.
+    pub(crate) fn follow_moving_effects(&mut self) {
+        if self
+            .moving_effects
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.redraw = true;
+        }
     }
 
     /// A pane's facts, which rules match a window against: the costly ones

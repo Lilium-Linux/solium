@@ -96,9 +96,7 @@ pub(crate) fn client_pixels(outer: Size<i32, Logical>, scale: f64) -> Size<i32, 
     (rounded.w.max(1), rounded.h.max(1)).into()
 }
 
-/// What a slot's self input is a capture of. `Region` is not here: a
-/// region's own pixels are a crop of the layer that draws it, which waits
-/// for P15 (`effect::plan::tests::a_region_self_rule_is_refused_until_p15`).
+/// What a slot's self input is a capture of.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PartSource<'a> {
     /// The client's own surface tree, no popups, no frame.
@@ -108,6 +106,10 @@ pub(crate) enum PartSource<'a> {
     /// One of a pane style's layers, at its canvas: the pane grown by its
     /// bleed.
     Layer(PaneId, usize),
+    /// A pane's titlebar: the band of the layer that draws it
+    /// (`render::titlebar_layer`), with what that layer draws round it.
+    /// `state::tests::real_client::a_titlebars_own_pixels_are_its_band_of_its_layer`.
+    Titlebar(PaneId),
     /// The whole pane, frame and client, no popups.
     Pane(&'a Window),
     /// A scripted surface's instance on one monitor.
@@ -166,6 +168,14 @@ pub(crate) fn part_job(
         PartSource::Layer(pane, index) => {
             vec![crate::render::one_layer(
                 state, renderer, pane, index, corner, scale,
+            )?]
+        }
+        PartSource::Titlebar(pane) => {
+            // The layer placed so its band's corner is at the pad: what it
+            // draws past the band within the pad is what is really there.
+            let (index, at) = crate::render::titlebar_capture(state, pane, corner, scale)?;
+            vec![crate::render::one_layer(
+                state, renderer, pane, index, at, scale,
             )?]
         }
         PartSource::Pane(window) => {
@@ -256,6 +266,9 @@ fn part_pixels(state: &Solium, source: &PartSource<'_>, scale: f64) -> Option<Si
             crate::render::layer_canvas(state, *pane, *index)?.size,
             scale,
         ),
+        PartSource::Titlebar(pane) => {
+            client_pixels(crate::render::titlebar_band(state, *pane)?.0.size, scale)
+        }
         PartSource::Surface(id, output) => client_pixels(
             crate::render::instance_area(state, *id, output)?.size,
             scale,
@@ -326,7 +339,10 @@ where
         PartSource::LayerShell(surface) => {
             AsRenderElements::render_elements(*surface, renderer, corner, output_scale, 1.0)
         }
-        PartSource::Layer(..) | PartSource::Pane(_) | PartSource::Surface(..) => Vec::new(),
+        PartSource::Layer(..)
+        | PartSource::Titlebar(_)
+        | PartSource::Pane(_)
+        | PartSource::Surface(..) => Vec::new(),
     }
 }
 
