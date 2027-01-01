@@ -147,6 +147,65 @@ then all change together, so the windows go on moving meanwhile; each keeps
 the frame it had, so switching back is immediate. `pane_build` is how many
 milliseconds a frame may spend building them, 2 unless you say.
 
+### One window's own frame
+
+A window can be framed in another style than the rest, by a
+[window rule](#window-rules) or from Lua at any time:
+
+```lua
+return {
+    windows = { rules = {
+        { match = { app_id = "kitty" }, pane = "border" },
+        { match = { app_id = "mpv" }, pane = "none" },
+    } },
+}
+```
+
+```lua
+sol.pane(id, "top")     -- this window's, whatever the others have
+sol.pane(id)            -- the others' again
+```
+
+Only that window's frame is built, a few of its scenes a frame as above. When
+it is ready the two are drawn over each other, the old one fading, while the
+window's content glides to where the new frame puts it: a floating window
+keeps its content's size, a tiled or maximised one its own outer size.
+`pane_change = { duration = 200, easing = "outCubic" }` is how, and `false` is
+at once. A change asked for on the way is carried on from, not started over.
+
+### A style's parameters
+
+A style can read its colours, widths and the like from your configuration, for
+every window and for one. They reach its QML as two objects, `values` and
+`windowValues`, and a binding reads the nearer first:
+
+```qml
+readonly property color accent: windowValues.accent ?? values.accent ?? "#7aa2f7"
+```
+
+```lua
+return {
+    pane = "slate",
+    pane_values = { accent = "#8be9fd", thickness = 2 },
+    windows = { rules = {
+        { match = { app_id = "org.telegram.*" }, values = { accent = "#ff79c6" } },
+    } },
+}
+```
+
+`sol.pane_values{ accent = "#50fa7b" }` and `sol.frame(id, { thickness = 4 })`
+change them while the session runs: nothing is built again, so a `Behavior` in
+the style animates the change, and an effect rule matches a window by its own
+(`match = { values = { ... } }`). What a style reserves from the client is
+read as its frame is built, and is not a parameter.
+
+A style is told its window's state too, `tiled`, `floating`, `maximized`,
+`fullscreen` and `focused`, so one style can have several looks and animate
+between them. [`slate`](showcase/examples/panes/slate/Pane.qml) is a small
+one that does all of this: a card with a bar whose accent, thickness and
+corners are parameters, and which squares its corners in a tile. Copy its
+folder to `~/.config/solium/qml/panes/`.
+
 ### No frame at all
 
 ```lua
@@ -375,8 +434,8 @@ once per monitor and shared by every window it is behind
 ```
 
 A window's `match` takes `app_id`, `title`, `monitor` and `style` as words,
-`focused`, `fullscreen` and `maximized` as booleans, and `values`: what your
-Lua handed the window with `sol.frame(id, { ... })`, each key given equal to
+`focused`, `fullscreen`, `maximized`, `floating` and `tiled` as booleans, and
+`values`: what your Lua handed the window with `sol.frame(id, { ... })`, each key given equal to
 the value given. So the configuration can tag a window and have rules follow
 the tag, with nothing in the compositor knowing what the tag means; `false`
 also matches a key never handed:
@@ -430,6 +489,23 @@ rule named it. An effect that reads nothing of the window, only its shape (a
 border, a glow behind it), is drawn too, with no capture of the window at
 all: it runs once, and again only when the window changes size or the rule's
 params change, however much the window draws.
+
+An effect can move by itself: `animate = true` in its `effect.toml`, and
+`sol_time` in its shader, seconds that go on. It is then drawn anew for every
+frame of the monitor it is on, whatever its rate, and only while some of it is
+seen: hidden under another window, on another workspace or with no window
+matching, it asks for nothing and the desktop sleeps.
+[`current`](showcase/examples/effects/current/current.frag) runs a light
+round a window's frame, here round the one with the keyboard:
+
+```lua
+{ match = { focused = true }, part = "pane", slot = "front",
+  effect = { "current", width = 2, speed = 0.25 }, fade = { duration = 200 } }
+```
+
+A still desktop with one on screen is no longer a still desktop: the monitor
+draws at its full rate for as long as it is seen.
+
 [The effects reference](../crates/solium/effects/README.md#tiers) says what
 each kind of effect costs, and [its rules](../crates/solium/effects/README.md#rules)
 every key a rule takes and how to write an effect of your own.
@@ -2988,12 +3064,15 @@ return {
 | `above` | kept above the others |
 | `focus` | `false`: without the keyboard, until you go to it, also when the window that had it closes. `true`: with it, and the view goes to its workspace |
 | `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
+| `pane` | framed in that [style](#one-windows-own-frame), `"none"` for no frame |
+| `values` | its style's [parameters](#a-styles-parameters), a table; every matching rule's are merged |
 | `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
 | `client_size` | `false`: its own least and largest size are not believed |
 
 Every rule that matches counts, and the last to say a key wins. They are read
 once, as the window opens (a launched one, once its application has said its
-name); after that the window is yours to move. `frame` and `client_size` are
+name); after that the window is yours to move. `pane` and `values` are asked
+again when the configuration is reloaded. `frame` and `client_size` are
 settled before there is a window to ask about, so they want a rule whose
 `match` is `app_id` alone. A key or a match that cannot be read is left out,
 and `solium --check` names it: `windows.rules[2].flaot`, did you mean

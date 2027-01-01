@@ -1,0 +1,24 @@
+# Current: a light that runs round a window's edge for as long as it is seen.
+# Copy this folder to ~/.config/solium/effects/current/ and, in user.lua:
+#
+#     effects = { rules = {
+#         { match = { focused = true }, part = "pane", slot = "front",
+#           effect = { "current", width = 2, speed = 0.25 },
+#           fade = { duration = 200 } },
+#     } },
+#
+# `animate` is what makes it move: it is run for every frame of its monitor
+# while any of it shows, at the time in `sol_time`, and not at all otherwise.
+# At `speed = 0` it stands still and costs nothing.
+api = 2
+inputs = ["shape"]
+frag = "current.frag"
+animate = "speed"
+bleed = "glow"
+
+[params]
+width = { default = 2, min = 0, max = 16 }     # the line's, inside the edge
+glow = { default = 10, min = 0, max = 64 }     # how far the light falls outside it
+speed = { default = 0.25, min = -4, max = 4 }  # turns a second
+trail = { default = 0.35, min = 0.02, max = 1 } # how much of a turn it lights
+color = { default = [0.55, 0.85, 1.0, 1.0] }
