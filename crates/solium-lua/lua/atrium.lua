@@ -158,8 +158,8 @@ end
 -- monitor.
 local function desk_of(window)
     local workspaces = package.loaded["workspaces"]
-    local index = workspaces and workspaces.at(window.id, window.monitor) or 1
-    return index .. "@" .. window.monitor
+    local index = workspaces and workspaces.at(window.id, monitors.on(window)) or 1
+    return index .. "@" .. monitors.on(window)
 end
 
 -- The desk a monitor is showing.

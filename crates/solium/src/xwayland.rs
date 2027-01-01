@@ -715,11 +715,11 @@ impl XwmHandler for Solium {
             // `CreateNotify` -- as good a spot as any for a window nothing
             // will ever tile, and the one `configure_notify` already follows
             // for an unmanaged pane if the client moves itself later.
-            self.space.map_element(element.clone(), asked_for, true);
+            self.space.map_element(element.clone(), asked_for, false);
             self.take_unmanaged_pane(element);
             return;
         }
-        self.map_stacked(element.clone(), (0, 0), true);
+        self.map_stacked(element.clone(), (0, 0), false);
         self.take_pane(element.clone());
         // Fullscreen from the start, before anything has placed or framed it,
         // so the game is never told a tile's size on its way to the monitor.
@@ -892,7 +892,7 @@ impl XwmHandler for Solium {
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let location = window.geometry().loc;
         let element = Window::new_x11_window(window);
-        self.space.map_element(element.clone(), location, true);
+        self.space.map_element(element.clone(), location, false);
         // A pane even for these -- they are on screen and under the pointer,
         // and every path that asks what is on screen asks for panes -- but an
         // *unmanaged* one. "Never laid out" was the intent and not the

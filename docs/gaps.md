@@ -59,9 +59,8 @@ screen share ([#47](https://github.com/Lilium-Linux/solium/issues/47)) and have 
 
 | Limitation | Impact | Tracking |
 |---|---|---|
-| Window rules | There is no general declarative rule system for placing or sizing applications by identity. | [#56](https://github.com/Lilium-Linux/solium/issues/56) |
 | Close confirmation | An application asking for confirmation can disappear during close grace and return afterward. | [#231](https://github.com/Lilium-Linux/solium/issues/231) |
-| Focus policy | Focus-stealing prevention and related correctness follow-ups remain open. | [#136](https://github.com/Lilium-Linux/solium/issues/136), [#258](https://github.com/Lilium-Linux/solium/issues/258) |
+| Focus policy | A window an application opens by itself still takes the keyboard, unless a window rule says `focus = false`, and an X11 window asking to be activated is not answered; related correctness follow-ups remain open. | [#258](https://github.com/Lilium-Linux/solium/issues/258) |
 | Frame styles | Per-window style selection and individual frame input problems remain tracked. | [#234](https://github.com/Lilium-Linux/solium/issues/234), [#158](https://github.com/Lilium-Linux/solium/issues/158) |
 | User QML overrides | The shipped Solium module can win over user QML; do not assume a user Theme.qml will override it. | [#88](https://github.com/Lilium-Linux/solium/issues/88) |
 | Live effect tuning | Effect files and shipped effects exist; schema-driven live tuning and presets remain planned. | [#259](https://github.com/Lilium-Linux/solium/issues/259) |

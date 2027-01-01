@@ -249,9 +249,9 @@ impl XdgShellHandler for Solium {
     }
 
     fn new_toplevel(&mut self, surface: smithay::wayland::shell::xdg::ToplevelSurface) {
-        surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Activated);
-        });
+        // Activated from its first configure, since a new window is given the
+        // keyboard at its first frame; one that is not is told so then.
+        self.opens_activated(&surface);
 
         // Every commit of the window passes a round first: one answering a
         // size a layout's drag told it together with its neighbours is held
@@ -262,7 +262,7 @@ impl XdgShellHandler for Solium {
         );
 
         let window = Window::new_wayland_window(surface.clone());
-        self.map_stacked(window.clone(), (0, 0), true);
+        self.map_stacked(window.clone(), (0, 0), false);
         // On the same line as the map, so nothing can observe a mapped window
         // that has no pane -- `trigger_open` is about to ask for its id.
         self.adopt_or_open(window);
@@ -480,6 +480,18 @@ impl XdgShellHandler for Solium {
                 surface.send_popup_done();
             }
             tracing::debug!("refused a popup grab: the session is locked");
+            return;
+        }
+
+        // And a grab takes the keyboard from whoever has it, so a window that
+        // has not got it may take it only with the user's hand (#136).
+        if !self.grab_by_hand(&root, serial) {
+            if let PopupKind::Xdg(surface) = &popup {
+                surface.send_popup_done();
+            }
+            tracing::debug!(
+                "refused a popup grab: its window has neither the keyboard nor a press"
+            );
             return;
         }
 
@@ -1213,14 +1225,14 @@ impl XdgActivationHandler for Solium {
         }
 
         // Anyone else's: a window asking for focus, which is what the protocol
-        // is for, and honoured whoever minted the token. **That is not focus-
-        // stealing prevention, and there is none.** This comment used to say a
-        // client could not mint a token for itself; it can. `token_created` is
-        // not overridden, and smithay's default keeps every token a client asks
-        // for -- with no input serial and no surface -- so any client can make
-        // one and bring itself forward:
-        // `a_client_can_mint_itself_an_activation_token_and_take_the_keyboard_with_it`
-        // pins that as it stands.
+        // is for. **Any client can make a token**, so one counts only with the
+        // user's hand behind it, which `activation.rs` tells: Solium's own,
+        // made for a notification's action or a tray item, or a client's with
+        // the serial of a press it was just given (#136). Any other leaves the
+        // keyboard where it is and the window urgent, and the scripts are told
+        // `refused`, so that none follows it:
+        // `asking::a_token_a_client_mints_itself_does_not_take_the_keyboard`.
+        // So does a window that waits for the hand itself (`focus-by-hand`).
         //
         // **A window on a workspace nobody is looking at is refused before it
         // is focused**, and it is refused rather than focused and handed back.
@@ -1263,12 +1275,15 @@ impl XdgActivationHandler for Solium {
         // `workspaces.lua` shows the window's workspace and focuses it, as a
         // dock does for a running application
         // (`relaunch::relaunching_an_application_whose_window_is_on_another_workspace_keeps_it_there_and_brings_it_into_view`).
-        // For any other token it does nothing more, since any client can make
-        // one: a click on a notification for a window on a hidden desk still
-        // changes nothing on screen, and the typing does not go with it
+        // For any other token it does nothing more: a click on a notification
+        // for a window on a hidden desk still changes nothing on screen, and
+        // the typing does not go with it
         // (`relaunch::a_genuine_activation_is_told_as_a_request_and_the_view_stays_where_it_is`).
         if let Some(window) = self.window_for(&surface) {
             let pane = self.panes.id_of(&window);
+            let refused = claimed == Claimed::Ordinary
+                && (!self.asked_by_hand(&data)
+                    || pane.is_some_and(|pane| self.by_hand.contains(&pane.get())));
             if pane
                 .and_then(|pane| self.panes.get(pane))
                 .is_some_and(Pane::leaving)
@@ -1276,6 +1291,16 @@ impl XdgActivationHandler for Solium {
                 tracing::debug!(
                     "a window being closed asked to be brought forward, and the keyboard stayed \
                      where it was"
+                );
+            } else if refused {
+                // A window that has the keyboard already wants nothing more.
+                if let Some(pane) = pane.filter(|_| !self.is_focused(&window)) {
+                    self.urgent.insert(pane.get());
+                    self.redraw = true;
+                }
+                tracing::debug!(
+                    "a window asked to be brought forward with no press of the user's behind \
+                     it, and the keyboard stayed where it was"
                 );
             } else if pane.is_some_and(|pane| self.carried_by_a_selection(pane)) {
                 // That refusal is this window wanting you: it is urgent until
@@ -1314,7 +1339,7 @@ impl XdgActivationHandler for Solium {
                 }
             }
             if let Some(pane) = pane {
-                self.trigger_activate(pane, claimed);
+                self.trigger_activate(pane, if refused { "refused" } else { claimed.why() });
             }
         }
         self.activation_state.remove_token(&token);

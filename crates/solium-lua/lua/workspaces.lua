@@ -40,6 +40,7 @@ local config = require("config")
 local monitors = require("monitors")
 local wallpaper = require("wallpaper")
 local follow = require("follow")
+local rules = require("rules")
 
 -- The key every monitor shares when workspaces are not per monitor. A name no
 -- connector can have, so it cannot collide with a real one.
@@ -155,7 +156,7 @@ end
 function workspaces.visible(windows, minimized)
     local out = {}
     for _, window in ipairs(windows or sol.windows()) do
-        if workspaces.on_active(window.id, window.monitor)
+        if workspaces.on_active(window.id, monitors.on(window))
             and (minimized or not window.minimized)
         then
             out[#out + 1] = window
@@ -196,9 +197,10 @@ function workspaces.regroup()
     -- lookup per window either way.
     local on = {}
     for _, window in ipairs(sol.windows()) do
-        local mine = on[window.monitor] or {}
-        on[window.monitor] = mine
-        local index = workspaces.at(window.id, window.monitor)
+        local monitor = monitors.on(window)
+        local mine = on[monitor] or {}
+        on[monitor] = mine
+        local index = workspaces.at(window.id, monitor)
         local list = mine[index] or {}
         mine[index] = list
         list[#list + 1] = window.id
@@ -303,11 +305,15 @@ function workspaces.go(index, monitor)
     -- left monitor must not take focus off the right one's window if there is
     -- nothing on the left to take it.
     local switched = workspaces.settings.per_monitor and held or nil
-    -- Not a minimized window, which focusing would show again (#30).
+    -- Not a minimized window, which focusing would show again (#30), nor one
+    -- a rule keeps waiting for your hand (#56): you went to the workspace.
+    -- `a_window_told_to_wait_for_the_hand_is_not_settled_on`.
     for _, window in ipairs(sol.windows()) do
-        if (not switched or window.monitor == switched)
-            and workspaces.on_active(window.id, window.monitor)
+        local monitor = monitors.on(window)
+        if (not switched or monitor == switched)
+            and workspaces.on_active(window.id, monitor)
             and not window.minimized
+            and not rules.unfocused(window.id)
         then
             sol.focus(window.id)
             -- A window that kept the keyboard while out of view -- one on no
@@ -433,6 +439,20 @@ function workspaces.move(id, index, why, x, y)
     workspaces.apply()
 end
 
+-- Put window `id` on workspace `index` of the monitor it belongs to now,
+-- which may not be the one it was on: a rule's, once a launched application
+-- has a name (`opening.lua`). Every layout is told even where the number is
+-- the same, since the desk is not.
+function workspaces.rehome(id, index)
+    index = math.max(1, math.min(index, workspaces.count()))
+    local from = workspaces.at(id)
+    workspaces.of[id] = index
+    for _, fn in ipairs(listeners) do
+        fn(id, from, index, "sent")
+    end
+    workspaces.apply()
+end
+
 -- Send the focused window to another workspace. It stays on its own monitor:
 -- a workspace is a screenful, and sending a window sideways through the
 -- workspaces should not also throw it at the other screen. The keyboard is the
@@ -528,7 +548,7 @@ function workspaces.declare(moved)
     end
     local windows = {}
     for _, window in ipairs(sol.windows()) do
-        local monitor = moved and moved[window.id] or window.monitor
+        local monitor = moved and moved[window.id] or monitors.on(window)
         windows[window.id] = { tostring(workspaces.at(window.id, monitor)) }
     end
     sol.workspaces({
@@ -550,6 +570,7 @@ end
 -- `a_window_moved_onto_the_other_monitor_is_declared_on_the_workspace_it_shows`
 -- and `a_window_on_no_workspace_moved_across_is_declared_on_what_that_monitor_shows`.
 function workspaces.carry(id, monitor)
+    monitors.send(id, nil)
     if workspaces.of[id] ~= nil then
         workspaces.of[id] = workspaces.on(monitor)
     end
@@ -630,7 +651,17 @@ end
 -- reading the *published* `Workspaces`/`WindowList` was, since publishing is
 -- this call's job and nobody else's.
 -- `a_window_that_opens_while_floating_is_declared_with_no_relayout_to_ask_for_it`.
+--
+-- Or to the one a rule names (#56), and the desks are regrouped with it there
+-- at once, since it may be one nobody is looking at.
+-- `a_rule_opens_a_window_on_its_workspace_and_leaves_the_view_and_the_keyboard`.
 sol.on("open", function(id)
+    local index = rules.workspace(id)
+    if index then
+        workspaces.of[id] = math.min(index, workspaces.count())
+        workspaces.apply()
+        return
+    end
     if workspaces.settings.follow_new_windows then
         workspaces.of[id] = workspaces.on(monitors.of(id))
     end

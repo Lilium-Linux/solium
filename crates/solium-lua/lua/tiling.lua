@@ -20,6 +20,7 @@ local monitors = require("monitors")
 local dialogs = require("dialogs")
 local sizes = require("sizes")
 local direction = require("direction")
+local rules = require("rules")
 local dwindle = require("layouts.dwindle")
 
 -- `exiled` is the ids this layout has taken out of its trees because they are
@@ -588,7 +589,7 @@ end
 -- a window placed again.
 local function settle_open(id, monitor, target, cursor)
     local elsewhere = open_in(id, monitor, target, cursor)
-    local follows = follows_overflow()
+    local follows = follows_overflow() and not rules.unfocused(id)
     if elsewhere and follows then
         -- The view goes with it, as `super+<n>` would take it. Focused by name
         -- afterwards as well: `go` hands the keyboard to the first window it
@@ -624,6 +625,18 @@ local function settle_open(id, monitor, target, cursor)
     end
 end
 
+-- The tree a window belongs in now, and its key: its own workspace's, on the
+-- monitor it is on. Not `tree_for`, which answers for the workspace that
+-- monitor is showing -- the user may have switched away during the close.
+local function home_of(id)
+    local monitor = monitors.of(id)
+    local key = monitors.key(workspaces.at(id, monitor), monitor)
+    if not tiling.trees[key] then
+        tiling.trees[key] = dwindle.new()
+    end
+    return tiling.trees[key], key, monitor
+end
+
 sol.on("open", function(id)
     -- A dialog joins no tree. `apply` places it over its parent and records it
     -- as exiled, so there is nothing to do here but let that happen.
@@ -632,6 +645,17 @@ sol.on("open", function(id)
         return
     end
     local monitor = monitors.of(id)
+    -- One a rule opened on a workspace that is not in view (#56) joins the
+    -- grid there, and nothing here moves for it.
+    -- `a_rule_opens_a_window_on_its_workspace_and_leaves_the_view_and_the_keyboard`.
+    if not workspaces.on_active(id, monitor) then
+        local tree, key = home_of(id)
+        rejoin(tree, id, nil, nil, nil, options(monitor))
+        if tiling.active then
+            arrange_hidden(key)
+        end
+        return
+    end
     local cursor = sol.cursor()
     -- Skip the window being opened: it is already mapped and under the
     -- pointer, so asking without skipping names it as its own split target.
@@ -787,18 +811,6 @@ sol.on("close_landed", function(id)
         take_out(id)
     end
 end)
-
--- The tree a window belongs in now, and its key: its own workspace's, on the
--- monitor it is on. Not `tree_for`, which answers for the workspace that
--- monitor is showing -- the user may have switched away during the close.
-local function home_of(id)
-    local monitor = monitors.of(id)
-    local key = monitors.key(workspaces.at(id, monitor), monitor)
-    if not tiling.trees[key] then
-        tiling.trees[key] = dwindle.new()
-    end
-    return tiling.trees[key], key, monitor
-end
 
 -- The application declined -- "save your changes?" -- and the window is back.
 -- It goes back into the tree it left, split off whichever window now covers the

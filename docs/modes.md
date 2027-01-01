@@ -250,7 +250,7 @@ sol.on("minimize", function(id) end)               -- it was minimized: take it 
 sol.on("unminimize", function(id) end)             -- it is shown again: take it back, play it back
 sol.on("close",  function(id) end)                 -- it is gone
 sol.on("focus",  function(id, source, changed) end) -- the keyboard moved, what moved it, and from another window?
-sol.on("activate", function(id, why) end)          -- a window asked to come forward: "launch" or "request"
+sol.on("activate", function(id, why) end)          -- a window asked to come forward: "launch", "request" or "refused"
 sol.on("drag",   function(id, phase, x, y) end)    -- a window being moved: "begin", "move" (once a frame) or "end"
 sol.on("drop",   function(id, x, y) end)           -- a drag finished
 sol.on("resize", function(id, edge_x, edge_y, horizontal_side, vertical_side) end)
@@ -568,7 +568,13 @@ come back or open a window there
 
 **`activate` says a window asked to be brought forward**, with an activation
 token such as a notification you clicked hands it, and it comes after the
-compositor has answered. That answer is the same whatever the token: a window
+compositor has answered. Any client can make a token, so one counts only with
+your hand behind it (#136): Solium's own, for a program it started, a
+notification's action or a tray item, or a client's made with the serial of a
+key or a press it was given, no older than `focus.activation_timeout`, with
+nothing pressed in another application since. Any other leaves the keyboard
+where it is, marks the window `urgent`, and you hear why `"refused"`. For one
+that counts the answer is the same whoever made it: a window
 on a workspace nobody is looking at, or one being closed, is refused outright
 -- it is not focused, you hear no `focus`, and the keyboard stays where it was.
 Anywhere else it is focused first and asked afterwards: you hear `focus`, and
@@ -580,7 +586,8 @@ screen. Then you hear `activate(id, why)`, and `why` says who asked:
 | `why` | sent when | the shipped scripts |
 |---|---|---|
 | `"launch"` | you launched an application that was already running, and it answered by bringing forward a window it had | show the window's workspace on its own monitor, and focus it |
-| `"request"` | anything else | do nothing more |
+| `"request"` | anything else with your hand behind it | do nothing more |
+| `"refused"` | nothing you pressed was behind it, or the window waits for your hand (`sol.focus_by_hand`) | do nothing more |
 
 `"launch"` is Firefox, Telegram, any GTK or Qt application that keeps one
 instance: `sol.spawn` opens a window for the launch, the program passes the
@@ -597,9 +604,10 @@ is on another workspace shows nothing at all. A window the application opens
 launch arriving as before: it appears in the window that was opened for it, and
 there is no `activate`.
 
-`"request"` is followed by nothing in the shipped scripts because nothing checks
-where a token came from: any client can make one for itself, and a view that
-followed every request would be one any application could pull away from you.
+`"request"` is followed by nothing in the shipped scripts: the window is
+`urgent` if it is on another workspace, and the view stays where you are.
+Never follow a `"refused"`: any client can ask that at any moment, and a view
+that went would be one any application could pull away from you.
 
 **`resize` gives you where the dragged edge should go, not where the pointer
 is and not a delta.** `edge_x` and `edge_y` are in the same coordinates
@@ -1442,7 +1450,7 @@ in `config.tiling` are yours:
 |---|---|---|
 | `client_minimum` | `"respect"` | lay each window out at least as large as its application's minimum, wherever there is room, taking the room from the windows beside it down to their own minimums and `minimum`; `"ignore"` lays out as though no application had one, as before #115 |
 | `client_maximum` | `"center"` | a window whose tile is larger than its maximum is its maximum size, in the middle of the tile; `"ignore"` leaves it in the tile's corner at the size it chose, as before |
-| `client_size_ignore` | `{}` | applications, by `app_id`, whose sizes are not believed at all -- for one that claims a size it does not mean |
+| `client_size_ignore` | `{}` | applications, by `app_id` (a trailing `*` is a prefix), whose sizes are not believed at all -- for one that claims a size it does not mean; a window rule's `client_size = false` is the same |
 
 Anything but `"ignore"` is read as the default. Respecting a minimum means:
 

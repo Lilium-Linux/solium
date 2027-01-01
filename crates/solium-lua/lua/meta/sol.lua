@@ -568,6 +568,7 @@
 ---@field follow? boolean Whether moving the pointer over a window focuses it.
 ---@field after_close? sol.AfterClose|sol.AfterClose[] Where the keyboard goes when the window that has it closes, tried in order until one finds a window on screen; `{}` leaves it on nothing. Left out: `{ "pointer", "topmost" }`. An unknown word is logged and skipped.
 ---@field clear_on_empty_click? boolean Whether a press on empty desktop or the wallpaper clears keyboard focus. A press on an external layer-shell bar or panel is outside this flag; if it declines keyboard focus, the previous window stays focused.
+---@field activation_timeout? number Milliseconds after a key or a press in an application that it may still bring a window forward for it (#136); 0 is never. Left out: 10000.
 
 ---One word of `sol.FocusModeOptions.after_close` (#128).
 ---@alias sol.AfterClose
@@ -605,7 +606,7 @@
 ---@alias sol.Event
 ---| "open" # A window's life began: `(id)`.
 ---| "focus" # The keyboard moved to a window: `(id, source, changed)`, `source` what moved it, a `sol.FocusSource`, and `changed` whether it came from another window or none -- `false` for the window that had it focused again. `lua/follow.lua` takes the pointer along by them.
----| "activate" # A window asked to be brought forward, after the compositor answered: `(id, why)`. `why` is `"launch"` when an application already running answered a launch with a window it had, and `"request"` for anything else.
+---| "activate" # A window asked to be brought forward, after the compositor answered: `(id, why)`. `why` is `"launch"` when an application already running answered a launch with a window it had, `"refused"` when nothing the user pressed was behind it, so the keyboard stayed where it was and the window is urgent, and `"request"` for anything else.
 ---| "closing" # A close was asked for and the window is fading: `(id)`.
 ---| "close_landed" # A close the compositor asked for has played its animation: the window has faded out of sight where it stood, and its application has just been asked to go -- or, an X11 one that let the last request go unanswered, been ended: `(id)`. Told after `closing` and before the `close` or `refused` that follows; not told for a window that went, or answered with a dialog, before its close landed, nor for one whose application never came, which is told `close` there and then.
 ---| "refused" # Its application declined, and the window is back: `(id)`.
@@ -1704,6 +1705,14 @@ function sol.focus_direction(dir) end
 ---@return nil
 function sol.move_direction(dir) end
 
+---Say that window `id` is being moved to another monitor: until this event is
+---over, a placement that puts it on one takes it there fullscreen or maximised
+---as it is, as `sol.move_direction` does for the window it moves. Any other
+---placement leaves such a window where it covers.
+---@param id integer
+---@return nil
+function sol.carry(id) end
+
 ---Put a window where it lives: the layout's call.
 ---
 ---The client is told the size and asked to redraw. The rect is a tile unless
@@ -1805,6 +1814,43 @@ function sol.show_minimized(id, shown) end
 ---@param on? boolean|"toggle" `true` when left out.
 ---@return nil
 function sol.keep_above(id, on) end
+
+---Give a window the keyboard only by the user's hand, or, with `false`, as any
+---other: it is not given it as it opens, and when it asks to be brought
+---forward it is only urgent, and it is not picked when the window that had the
+---keyboard goes. A click on it, a binding and `sol.focus` still give it. Forgotten with the window. What a window rule's `focus = false` is.
+---@param id integer
+---@param on? boolean `true` when left out.
+---@return nil
+function sol.focus_by_hand(id, on) end
+
+---Read a rule's `match` and answer with a function that says whether a row of
+---`sol.windows()` is what it asks for. `"*"` is any window. Otherwise every key
+---given has to match: a word exact, `"*"`, or a prefix ending in `*`, and a flag
+---equal. They are an effect rule's keys for a window, but for `values`, and a
+---few only a window rule has a use for. A `match` that cannot be read is an
+---error that says why.
+---@param match "*"|sol.WindowMatch
+---@return fun(window: sol.Window): boolean
+function sol.matcher(match) end
+
+---What `sol.matcher` reads, each key as `sol.windows()` has it.
+---@class sol.WindowMatch
+---@field app_id? string
+---@field title? string
+---@field monitor? string
+---@field style? string
+---@field class? string
+---@field instance? string
+---@field x11_type? string
+---@field content_type? string
+---@field focused? boolean
+---@field fullscreen? boolean
+---@field maximized? boolean
+---@field client_side? boolean
+---@field blur_region? boolean
+---@field modal? boolean
+---@field accepts_input? boolean
 
 ---Perform an action of the vocabulary: the same names a scene sends with
 ---`Solium.send`, `windows.focus`, `windows.close`, `windows.fullscreen`,
@@ -2113,7 +2159,7 @@ function sol.unknown(key, meant) end
 ---@overload fun(event: "open"|"closing"|"close_landed"|"refused"|"close"|"minimize"|"unminimize"|"rename", handler: fun(id: integer))
 ---@overload fun(event: "size", handler: fun(id: integer, w: integer, h: integer))
 ---@overload fun(event: "focus", handler: fun(id: integer, source: sol.FocusSource, changed: boolean))
----@overload fun(event: "activate", handler: fun(id: integer, why: "launch"|"request"))
+---@overload fun(event: "activate", handler: fun(id: integer, why: "launch"|"request"|"refused"))
 ---@overload fun(event: "drag", handler: fun(id: integer, phase: "begin"|"move"|"end", x: number, y: number))
 ---@overload fun(event: "resizing", handler: fun(id: integer, phase: "begin"|"end", x: number, y: number))
 ---@overload fun(event: "drop", handler: fun(id: integer, x: number, y: number))

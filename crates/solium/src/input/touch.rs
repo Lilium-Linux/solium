@@ -336,6 +336,8 @@ pub(crate) fn down(
     match &target {
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
+            // Its serial may bring a window forward, as a press's may (#136).
+            state.note_hand(under.as_ref().map(|(surface, _)| surface), serial, true);
             if let Some(touch) = state.seat.get_touch() {
                 touch.down(
                     state,
@@ -404,15 +406,11 @@ pub(crate) fn up(state: &mut Solium, slot: TouchSlot, time: u32, time_us: u64) {
     contact.tracker.at(time_us);
     match &contact.target {
         TouchTarget::Client | TouchTarget::Lock => {
+            let serial = SERIAL_COUNTER.next_serial();
+            let under = state.touch_under(contact.location);
+            state.note_hand(under.as_ref().map(|(surface, _)| surface), serial, false);
             if let Some(touch) = state.seat.get_touch() {
-                touch.up(
-                    state,
-                    &UpEvent {
-                        slot,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time,
-                    },
-                );
+                touch.up(state, &UpEvent { slot, serial, time });
                 state.touch_frame_pending = true;
             }
         }

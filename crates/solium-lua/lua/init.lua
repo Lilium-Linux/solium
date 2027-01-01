@@ -84,7 +84,8 @@ sol.output_management(config.output_management ~= false)
 require("output_management")
 -- Who draws a window's frame, Solium or the application (#462). See
 -- `config.lua`.
-sol.frames(config.frames)
+-- With the window rules' own after them: `lua/rules.lua`.
+sol.frames(require("rules").frames(config.frames))
 -- Which client layer surfaces below the windows take the pointer and touch
 -- (#461). See `config.lua`.
 sol.layer_shell(config.layer_shell)
@@ -120,6 +121,9 @@ require("modes")
 -- The pointer follows the keyboard, by what moved it: `focus.cursor` in
 -- config.lua (#220). `workspaces` and `direction` require it too.
 require("follow")
+-- What `windows.rules` says of a window as it opens (#56), ahead of every
+-- file below that puts one somewhere.
+require("rules")
 require("open")
 -- How a window goes fullscreen or maximised, and back: `fullscreen` and
 -- `maximize` in config.lua.
@@ -141,6 +145,8 @@ require("touch")
 -- Minimize (#30): `super+m`, and the genie into a slot at the bottom of the
 -- monitor and back out. `minimize` in config.lua.
 require("minimize")
+-- And what is left of a rule once they have: after all of them.
+require("opening")
 
 -- Programs. `sol.spawn` starts them as clients of this compositor, whatever
 -- session the compositor itself happens to be nested in.

@@ -148,6 +148,14 @@ impl Solium {
     /// This is also why it is not a z-index: a modal belongs above its own
     /// parent, not above everybody, and a second window's prompt has no claim
     /// over the first window's.
+    ///
+    /// **`activate` is `false` wherever the compositor calls it** (#136). It
+    /// tells this window it is activated and every other that it is not, and
+    /// a window is mapped for a dozen reasons that move no keyboard: one that
+    /// opened on a hidden workspace took the title bar's colour from the one
+    /// being typed in. `Solium::settle_activated` tells them instead, and
+    /// `xwayland::activate` an X11 one.
+    /// `tests::real_client::reflow_on_close::keyboard_at_open::asking::a_window_that_opens_without_the_keyboard_is_not_told_it_is_activated`.
     pub(crate) fn map_stacked(
         &mut self,
         window: Window,
@@ -1408,7 +1416,7 @@ impl Solium {
             if let Some(pane) = self.panes.get_mut(id) {
                 pane.set_slot(back);
             }
-            self.map_stacked(window.clone(), back.loc, true);
+            self.map_stacked(window.clone(), back.loc, false);
         }
         // Back in a tile, and the layout says where that is now: a sweep while
         // the window was maximised kept the tile it gave, which need not be the

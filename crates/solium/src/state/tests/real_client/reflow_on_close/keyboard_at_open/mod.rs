@@ -863,58 +863,6 @@ fn a_genuine_activation_of_a_window_its_own_frame_hides_does_not_keep_the_keyboa
     );
 }
 
-/// **Any client can mint itself a token, and take the keyboard
-/// with it.** Pinned as it stands, not as it ought to be: this
-/// compositor does not override `token_created`, smithay's
-/// default keeps every token a client asks for -- with no input
-/// serial and no surface, as here -- and `request_activation`
-/// honours whatever token comes back. There is no focus-stealing
-/// prevention yet, and the comment there said a client could not
-/// do this until #134's third review. When there is, this test
-/// is the one that has to change.
-#[test]
-fn a_client_can_mint_itself_an_activation_token_and_take_the_keyboard_with_it() {
-    let (mut desk, working) = working_in(SHIPPED_HEARING_FOCUS, None);
-    let asking = desk.open_surface();
-    desk.state.focus_window(
-        &working,
-        SERIAL_COUNTER.next_serial(),
-        crate::script::FocusSource::Script,
-    );
-    typed_into(
-        &mut desk,
-        &working,
-        "the premise: typing reaches the window before",
-    );
-
-    let activation = desk
-        .client
-        .activation
-        .clone()
-        .expect("xdg_activation_v1 bound");
-    // Nothing set on it: no serial from any input event, and no
-    // surface asking.
-    activation.get_activation_token(&desk.qh, ()).commit();
-    frame(&mut desk);
-    let token = desk
-        .client
-        .tokens
-        .last()
-        .cloned()
-        .expect("the compositor handed the client the token it asked for");
-    activates(&mut desk, &asking.surface, &token);
-
-    let asking = window_of(&desk, asking.pane);
-    assert_eq!(
-        desk.state.focused_window(),
-        Some(asking.clone()),
-        "a token a client minted for itself was refused: focus-stealing \
-         prevention exists now, and `request_activation`'s comment and this test \
-         both say otherwise"
-    );
-    typed_into(&mut desk, &asking, "a key typed after it did not reach it");
-}
-
 /// **A genuine activation of a window on a workspace nobody is
 /// looking at leaves the keyboard on screen.** Before #134's
 /// second review `focus_window` gave it the keyboard there and
@@ -2832,4 +2780,5 @@ fn on_two_monitors_tiling_splits_and_both_layouts_drop_onto_what_the_left_monito
     );
 }
 
+mod asking;
 mod relaunch;

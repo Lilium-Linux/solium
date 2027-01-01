@@ -291,8 +291,8 @@ told `clientSide`, so they leave the bar to the application and still draw the
 border, the shadow, the corners and the focus. No window has two titlebars, and
 both kinds look like one family. That is the default, `"prefer"`; `"force"`
 gives every window the whole frame, and `"allow"` the client-side one unless an
-application asks. `frames.rules` gives one application a policy of its own by
-`app_id`, and a change reframes the windows already open. Applications ask
+application asks. `frames.rules`, or a [window rule](ricing.md#window-rules)'s
+`frame`, gives one application a policy of its own by `app_id`, and a change reframes the windows already open. Applications ask
 through xdg-decoration, and GTK3 ones through KDE's server-decoration protocol,
 offered beside it. An effect rule matches a window framed client-side with
 `client_side = true`.

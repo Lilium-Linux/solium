@@ -427,6 +427,44 @@ fn sol_focus_mode_leaves_a_key_out_to_the_machine() {
     );
 }
 
+/// `activation_timeout` is milliseconds, and what is not a length of time is
+/// left to the compositor's own (#136).
+#[test]
+fn sol_focus_mode_reads_the_activation_timeout() {
+    let (directory, mut scripts) = loaded(
+        "solium-script-test-activation-timeout",
+        r#"
+        for _, given in ipairs({ 2500, 0, -1, 0 / 0, "soon" }) do
+            sol.focus_mode({ activation_timeout = given })
+        end
+        sol.focus_mode({})
+        "#,
+    );
+    let read: Vec<Option<std::time::Duration>> = scripts
+        .startup()
+        .commands
+        .into_iter()
+        .filter_map(|command| match command {
+            Command::FocusMode {
+                activation_timeout, ..
+            } => Some(activation_timeout),
+            _ => None,
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(
+        read,
+        [
+            Some(std::time::Duration::from_millis(2500)),
+            Some(std::time::Duration::ZERO),
+            None,
+            None,
+            None,
+            None,
+        ]
+    );
+}
+
 /// `sol.qml` is answered straight after the configuration is read, before
 /// `startup` hands anything it asked for to the compositor.
 #[test]

@@ -525,6 +525,22 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Whether window `id` gets the keyboard only by the user's hand (#56).
+    // `real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
+    sol.set(
+        "focus_by_hand",
+        lua.create_function(|lua, (id, on): (u64, Option<bool>)| {
+            with_pending(lua, |pending| {
+                pending.push(solium_wm_protocol::Command::FocusByHand(
+                    solium_wm_protocol::WindowFlag {
+                        id,
+                        on: on.unwrap_or(true),
+                    },
+                ));
+            })
+        })?,
+    )?;
+
     sol.set(
         "toggle_maximize",
         lua.create_function(|lua, id: Option<u64>| {
@@ -715,6 +731,15 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 ));
             })
         })?,
+    )?;
+
+    // A window on its way to another monitor by something other than a key: a
+    // window rule's `monitor` (#56). What `sol.move_direction` does for the
+    // window it moves, for every placement left in this dispatch.
+    // `real_client::reflow_on_close::rules::a_rule_sends_a_window_that_opens_fullscreen_or_maximised_to_its_monitor`.
+    sol.set(
+        "carry",
+        lua.create_function(|lua, id: u64| with_pending(lua, |pending| pending.moving = Some(id)))?,
     )?;
 
     // The other half of a tile: let a window go from one. Without it the

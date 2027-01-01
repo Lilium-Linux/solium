@@ -23,6 +23,7 @@ local dialogs = require("dialogs")
 local sizes = require("sizes")
 local direction = require("direction")
 local follow = require("follow")
+local rules = require("rules")
 local scroller = require("layouts.scroller")
 
 -- `views` is the arrangement, one strip per desk (see `view_for`), and
@@ -301,6 +302,31 @@ sol.on("layout", function()
     scrolling.apply()
 end)
 
+-- The strip a window belongs in now, its key and its monitor: its own
+-- workspace's, on the monitor it is on. See `tiling.lua`'s `home_of`.
+local function home_of(id)
+    local monitor = monitors.of(id)
+    local key = monitors.key(workspaces.at(id, monitor), monitor)
+    if not scrolling.views[key] then
+        scrolling.views[key] = scroller.new(config.scrolling, once)
+    end
+    return scrolling.views[key], key, monitor
+end
+
+-- Lay out the strip kept under `key`, a desk that is not in view, as
+-- `tiling.lua`'s `arrange_hidden` does a tree: `apply` walks only the desks
+-- in view. Nothing for a desk in view.
+local function arrange_hidden(key)
+    local monitor = monitors.of_key(key)
+    local view = scrolling.views[key]
+    if not view or not monitor or key == monitors.key(workspaces.on(monitor), monitor) then
+        return
+    end
+    for _, slot in ipairs(view:layout(options(monitor))) do
+        sol.place(slot.id, slot)
+    end
+end
+
 sol.on("open", function(id)
     -- A dialog joins no strip. `apply` places it over its parent and records
     -- it as exiled, so there is nothing to insert.
@@ -316,7 +342,29 @@ sol.on("open", function(id)
         return
     end
     local view, monitor = view_of(id)
+    -- One a rule opened on a workspace that is not in view (#56) joins the
+    -- strip there, and the keyboard stays with the one in front of you.
+    if not workspaces.on_active(id, monitor) then
+        local key
+        view, key = home_of(id)
+        view:insert(id, options(monitor))
+        if scrolling.active then
+            arrange_hidden(key)
+        end
+        return
+    end
+    local was = view:focused()
     view:insert(id, options(monitor))
+    -- And one that is not to have the keyboard is a column beside the one
+    -- that has it, which stays where it is.
+    -- `a_rule_opens_a_column_without_the_keyboard`.
+    if rules.unfocused(id) then
+        if was then
+            view:focus_window(was, options(monitor))
+        end
+        scrolling.apply(config.scrolling.snap)
+        return
+    end
     settle(config.scrolling.snap)
 end)
 
@@ -375,17 +423,6 @@ sol.on("close_landed", function(id)
         take_out(id)
     end
 end)
-
--- The strip a window belongs in now, its key and its monitor: its own
--- workspace's, on the monitor it is on. See `tiling.lua`'s `home_of`.
-local function home_of(id)
-    local monitor = monitors.of(id)
-    local key = monitors.key(workspaces.at(id, monitor), monitor)
-    if not scrolling.views[key] then
-        scrolling.views[key] = scroller.new(config.scrolling, once)
-    end
-    return scrolling.views[key], key, monitor
-end
 
 -- The application declined, and the window is back: in the strip it left, in a
 -- column after the window that came before it there -- the one on its left, or
@@ -478,20 +515,6 @@ sol.on("close", function(id)
     dialogs.forget(id)
     scrolling.apply(config.scrolling.snap)
 end)
-
--- Lay out the strip kept under `key`, a desk that is not in view, as
--- `tiling.lua`'s `arrange_hidden` does a tree: `apply` walks only the desks
--- in view. Nothing for a desk in view.
-local function arrange_hidden(key)
-    local monitor = monitors.of_key(key)
-    local view = scrolling.views[key]
-    if not view or not monitor or key == monitors.key(workspaces.on(monitor), monitor) then
-        return
-    end
-    for _, slot in ipairs(view:layout(options(monitor))) do
-        sol.place(slot.id, slot)
-    end
-end
 
 -- A window moved to another workspace (#400, #401) leaves the strip of the
 -- desk it was on for its new workspace's strip on the monitor it is on, in a
