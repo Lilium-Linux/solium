@@ -349,8 +349,10 @@ pub(crate) struct Files {
     heard: Vec<Heard>,
     /// One instance for every watch, made with the first.
     inotify: Option<inotify::Inotify>,
-    /// [`Self::take_watched`] has given its descriptor away.
-    watched_given: bool,
+    /// How many instances there have been, which tells one from the next.
+    instances: u64,
+    /// The instance whose descriptor [`Self::take_watched`] last gave away.
+    watched_given: Option<u64>,
     /// Each watched directory's watches.
     directories: HashMap<inotify::WatchDescriptor, Vec<u64>>,
     watches: HashMap<u64, Watch>,
@@ -377,7 +379,8 @@ impl Default for Files {
             reads_waiting: VecDeque::new(),
             heard: Vec::new(),
             inotify: None,
-            watched_given: false,
+            instances: 0,
+            watched_given: None,
             directories: HashMap::new(),
             watches: HashMap::new(),
             stored: HashMap::new(),
@@ -572,7 +575,10 @@ impl Files {
         };
         if self.inotify.is_none() {
             match inotify::Inotify::init() {
-                Ok(inotify) => self.inotify = Some(inotify),
+                Ok(inotify) => {
+                    self.inotify = Some(inotify);
+                    self.instances += 1;
+                }
                 Err(err) => {
                     tracing::warn!(%err, "cannot watch files: inotify refused");
                     return;
@@ -710,14 +716,27 @@ impl Files {
         std::mem::take(&mut self.heard)
     }
 
-    /// The watches' own descriptor, the first time it is asked for once there
-    /// is one: readable when a watched file changed, so a loop that has it
+    /// The watches' own descriptor when it is not the one last given, and
+    /// `Some(None)` when that one's watches have ended and there are no
+    /// others: readable when a watched file changed, so a loop that has it
     /// hears of the change as it happens. Only ever polled through this copy.
-    /// `tests::the_watches_descriptor_is_given_once_and_wakes_on_a_change`.
-    pub(crate) fn take_watched(&mut self) -> Option<OwnedFd> {
-        let inotify = self.inotify.as_ref().filter(|_| !self.watched_given)?;
-        self.watched_given = true;
-        inotify.as_fd().try_clone_to_owned().ok()
+    ///
+    /// The one given before has to go from the loop then. A reload starts a
+    /// new instance and nothing reads the old one again, so the next change
+    /// it heard of would wake the loop for ever.
+    /// `tests::the_watches_descriptor_is_given_once_and_wakes_on_a_change`,
+    /// `tests::a_reload_takes_the_watches_descriptor_back`.
+    pub(crate) fn take_watched(&mut self) -> Option<Option<OwnedFd>> {
+        let now = self.inotify.as_ref().map(|_| self.instances);
+        if now == self.watched_given {
+            return None;
+        }
+        self.watched_given = now;
+        Some(
+            self.inotify
+                .as_ref()
+                .and_then(|inotify| inotify.as_fd().try_clone_to_owned().ok()),
+        )
     }
 
     /// What inotify has buffered, for the watches it concerns.
@@ -1150,7 +1169,10 @@ pub(crate) mod tests {
         let mut files = Files::default();
         assert!(files.take_watched().is_none(), "nothing is watched");
         files.watch(1, &path, "watched".to_owned());
-        let watched = files.take_watched().expect("the watches' descriptor");
+        let watched = files
+            .take_watched()
+            .flatten()
+            .expect("the watches' descriptor");
         assert!(files.take_watched().is_none(), "given twice");
         let readable = || {
             let mut asked = [PollFd::new(&watched, PollFlags::IN)];
@@ -1165,6 +1187,31 @@ pub(crate) mod tests {
         assert!(readable(), "a change that wakes nobody");
         assert!(!files.pump().is_empty());
         assert!(!readable(), "heard, and still waking");
+    }
+
+    /// **A reload takes the watches' descriptor back**: the loop is told to
+    /// drop it when nothing is watched any more, and is given the new one
+    /// once something is. Nobody reads the old one after a reload, so left in
+    /// the loop it would wake it without end at the next change.
+    #[test]
+    fn a_reload_takes_the_watches_descriptor_back() {
+        let dir = scratch("watch-reload");
+        let path = dir.join("watched");
+        let mut files = Files::default();
+        files.watch(1, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))));
+        files.reload();
+        assert!(
+            matches!(files.take_watched(), Some(None)),
+            "the old one stays in the loop"
+        );
+        assert!(files.take_watched().is_none(), "said twice");
+        files.watch(2, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))), "the new one");
+        // And with the new watches made before the loop asks.
+        files.reload();
+        files.watch(3, &path, "watched".to_owned());
+        assert!(matches!(files.take_watched(), Some(Some(_))), "replaced");
     }
 
     /// **A file replaced by a rename is still watched** (#473): the watch is

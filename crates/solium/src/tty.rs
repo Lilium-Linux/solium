@@ -553,6 +553,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         look: None,
         looking: false,
         woken: Duration::ZERO,
+        watched: None,
     };
 
     // Whether the seat has been handed over yet.
@@ -1215,23 +1216,43 @@ pub(crate) struct State {
     looking: bool,
     /// When the loop was last woken by anything else.
     woken: Duration,
+    /// The configuration's file watches in the loop ([`State::hear_files`]).
+    watched: Option<RegistrationToken>,
 }
 
 impl State {
+    /// Have the loop wake for a change of a watched file, by the descriptor of
+    /// the watches there are now: a reload ends the old ones, and theirs goes
+    /// from the loop with them, since nothing reads it any more
+    /// (`files::tests::a_reload_takes_the_watches_descriptor_back`).
+    fn hear_files(&mut self) {
+        let Some(watched) = self.solium.files.take_watched() else {
+            return;
+        };
+        if let Some(old) = self.watched.take() {
+            self.handle.remove(old);
+        }
+        let Some(watched) = watched else {
+            return;
+        };
+        let heard = self.handle.insert_source(
+            Generic::new(watched, Interest::READ, Polled::Level),
+            // Read by `files::settle`, in this same pass.
+            |_, _, _| Ok(PostAction::Continue),
+        );
+        match heard {
+            Ok(token) => self.watched = Some(token),
+            Err(err) => {
+                tracing::warn!(err = %err.error, "file changes are heard once a second");
+            }
+        }
+    }
+
     /// Before the loop waits again: leave a timer for the next look at what
     /// does not wake it by itself. How long is `stillness::sleep`'s and
     /// `stillness::tests`'; the timer needs a session, and no test reaches it.
     fn sleep(&mut self) {
-        if let Some(watched) = self.solium.files.take_watched() {
-            let heard = self.handle.insert_source(
-                Generic::new(watched, Interest::READ, Polled::Level),
-                // Read by `files::settle`, in this same pass.
-                |_, _, _| Ok(PostAction::Continue),
-            );
-            if let Err(err) = heard {
-                tracing::warn!(err = %err.error, "file changes are heard once a second");
-            }
-        }
+        self.hear_files();
         let now = crate::pacing::monotonic_now();
         if !std::mem::take(&mut self.looking) {
             self.woken = now;
