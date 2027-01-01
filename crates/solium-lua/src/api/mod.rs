@@ -34,6 +34,8 @@ pub fn build_api(lua: &Lua) -> mlua::Result<Table> {
     // function of the old configuration runs into the new one.
     sol.set("_runs", lua.create_table()?)?;
     sol.set("_timers", lua.create_table()?)?;
+    // Each `sol.ipc`'s function, by the name `solium msg` calls it by (#476).
+    sol.set("_calls", lua.create_table()?)?;
     // Each `sol.read`'s and `sol.write`'s function, by id, until it is
     // told; each watch's, by id, until it is cancelled; and each store's
     // table, by name (#473). A reload starts with none of the functions, so

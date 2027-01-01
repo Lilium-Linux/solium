@@ -274,6 +274,12 @@ pub(crate) enum Command {
     /// Take the pointer back from the window holding it: `release-pointer`
     /// (#427). See `state::pointer_hold`.
     ReleasePointer,
+    /// `answer-call`: what a program's `solium msg` came to, as JSON text, or
+    /// why it came to nothing. See `crate::calls`.
+    AnswerCall {
+        id: u64,
+        outcome: Result<Option<String>, String>,
+    },
     /// Lock the session, as `lock.*` says: `lock-now`. Only ever locks.
     LockNow,
     /// Pull Solium's own lock scenes this far down over the unlocked

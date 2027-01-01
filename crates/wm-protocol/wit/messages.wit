@@ -252,6 +252,17 @@ interface messages {
         dy: f64,
     }
 
+    /// A program outside the session's own asked something of the window
+    /// manager by name, with `solium msg`.
+    record call {
+        /// The call's id, which the `answer-call` names.
+        id: u64,
+        /// The name it called; none to be told the names there are.
+        name: option<string>,
+        /// What it passed, as it was typed.
+        arguments: list<string>,
+    }
+
     /// Something that happened, in the order it happened. A window manager
     /// is sent the ones it named in its `listen` command, and a few that
     /// need no listening, which that command lists.
@@ -422,6 +433,11 @@ interface messages {
         /// compositor's loop, and only the latest when the window manager is
         /// behind. Not told at the lock screen.
         pointer-moved(point),
+        /// `solium msg` called the window manager, which answers with
+        /// `answer-call`, in this batch's answer or later: the program waits
+        /// until it does. With no window manager listening, the program is
+        /// told that nothing answers. Told at the lock screen too.
+        called(call),
     }
 
     /// What an application asked of its own window.

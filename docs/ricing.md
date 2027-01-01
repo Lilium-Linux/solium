@@ -2066,6 +2066,50 @@ Reloading the configuration kills every command a `sol.run{}` started and
 cancels every timer, so nothing the old configuration set going calls into
 the new one.
 
+### Answering a script
+
+`solium msg` calls into the running session from a script, a terminal or
+another program. It can call the names you give it, and nothing else:
+
+```lua
+sol.ipc("monitor.off", function(name)
+    sol.monitor_power(name or "all", "off")
+end)
+
+sol.ipc("focused", function()
+    for _, window in ipairs(sol.windows()) do
+        if window.focused then
+            return { title = window.title, monitor = window.monitor }
+        end
+    end
+end)
+```
+
+```sh
+$ solium msg monitor.off DP-2
+$ solium msg focused
+{"monitor":"DP-1","title":"notes"}
+$ solium msg --list
+focused
+monitor.off
+virtual-monitor.add
+virtual-monitor.remove
+```
+
+The words after the name reach the function as strings. A string it returns is
+printed as it is, anything else as JSON, and nothing as nothing. When it raises
+an error the command prints it and exits with 1; `error("why", 0)` leaves out
+the file and line. What the function did, a monitor added or a window moved,
+has been applied when the command returns.
+
+The command asks the session in `WAYLAND_DISPLAY`, through the socket
+`solium-<WAYLAND_DISPLAY>.sock` in `XDG_RUNTIME_DIR`, which only you can open.
+Any program you run outside a sandbox can call these names, **at the lock
+screen as well**: do not give it one that should need your password. A program
+can use the socket itself: one line of JSON, `{"call":"focused","args":[]}` or
+`{"list":true}`, answered by one line, `{"ok":true,"value":...}` or
+`{"ok":false,"error":"why"}`.
+
 ### Files, and settings that survive a restart
 
 Lua's own `io.open` reads on the compositor's thread, so a slow disk holds

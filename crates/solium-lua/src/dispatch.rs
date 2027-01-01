@@ -378,6 +378,7 @@ fn run(
             }
             Ok(true)
         }
+        E::Called(call) => crate::ipc::answer(lua, sol, call),
         E::Files(heard) => {
             let files: Table = sol.get("_files")?;
             let watches: Table = sol.get("_watches")?;

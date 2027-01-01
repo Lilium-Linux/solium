@@ -425,6 +425,26 @@ impl Scripts {
         )
     }
 
+    /// A program called with `solium msg` (#476): call `id`, of the name it
+    /// gave, or of none to be told the names there are. Answered by
+    /// `answer-call`, in time or not.
+    pub(crate) fn called(
+        &mut self,
+        id: u64,
+        name: Option<String>,
+        arguments: Vec<String>,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        self.notice(
+            snapshot,
+            wire::Event::Called(wire::Call {
+                id,
+                name,
+                arguments,
+            }),
+        )
+    }
+
     /// What the configuration's reads, writes and watches came to (#473),
     /// in the order heard.
     pub(crate) fn files_heard(

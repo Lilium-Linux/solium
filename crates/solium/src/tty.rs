@@ -546,6 +546,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         active: true,
         chain: None,
     };
+    crate::calls::listen(&event_loop.handle(), &mut state, |state| &mut state.solium);
 
     // Whether the seat has been handed over yet.
     //

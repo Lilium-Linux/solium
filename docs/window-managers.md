@@ -323,6 +323,19 @@ The compositor may already have sent the next batch when it reads the
 question, so other messages can arrive before the reply. Keep them, and handle
 them after the batch you are in.
 
+### Calls from outside
+
+`solium msg <name> [<argument>...]` calls into the running window manager from
+a script (#476). Listen to `called`, and each is told with an `id`, the `name`
+and the `arguments`; one with no `name` asks which names there are. Answer with
+the command `answer-call`, with the same `id`, in this answer or any later one:
+a `value`, as JSON text, or an `error`, which the program is told. What came
+before it in the same answer has been applied when the program reads it. The
+compositor knows no names of its own, and a window manager that does not listen
+is not asked: the program is told that nothing answers. It is told at the lock
+screen too, where the commands a lock refuses are refused as always. A call
+that is never answered waits until the window manager goes or loads again.
+
 ### 9. Moving and resizing with the pointer
 
 By default the compositor moves and resizes windows itself, and tells of it

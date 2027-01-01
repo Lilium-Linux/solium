@@ -1092,6 +1092,16 @@ message SetFullscreen {
   optional string monitor = 3;
 }
 
+// What a `called` came to.
+message CallAnswer {
+  // The call's id.
+  uint64 id = 1;
+  // What the program is handed, as JSON text; none for nothing.
+  optional string value = 2;
+  // Why the call came to nothing, when it did.
+  optional string error = 3;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1275,6 +1285,8 @@ message Command {
     // Take the keyboard from the window that has it, and give it to
     // none.
     Unit unfocus = 61;
+    // Answer a program's call, which the `called` event told.
+    CallAnswer answer_call = 62;
   }
 }
 
@@ -1530,6 +1542,17 @@ message Dropped {
 message Scrolled {
   double dx = 1;
   double dy = 2;
+}
+
+// A program outside the session's own asked something of the window
+// manager by name, with `solium msg`.
+message Call {
+  // The call's id, which the `answer-call` names.
+  uint64 id = 1;
+  // The name it called; none to be told the names there are.
+  optional string name = 2;
+  // What it passed, as it was typed.
+  repeated string arguments = 3;
 }
 
 // The things an application may ask of its own window.
@@ -1791,6 +1814,11 @@ message Event {
     // compositor's loop, and only the latest when the window manager is
     // behind. Not told at the lock screen.
     Point pointer_moved = 49;
+    // `solium msg` called the window manager, which answers with
+    // `answer-call`, in this batch's answer or later: the program waits
+    // until it does. With no window manager listening, the program is
+    // told that nothing answers. Told at the lock screen too.
+    Call called = 50;
   }
 }
 

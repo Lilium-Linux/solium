@@ -1003,6 +1003,13 @@ impl Solium {
                 Command::Reload => self.request = Some(Request::Reload),
                 Command::TakeShortcutsBack => self.take_shortcuts_back(),
                 Command::ReleasePointer => self.release_pointer(),
+                Command::AnswerCall { id, outcome } => self.calls.answer(
+                    id,
+                    outcome
+                        .as_ref()
+                        .map(Option::as_deref)
+                        .map_err(String::as_str),
+                ),
                 Command::LockNow => {
                     self.lock_now();
                 }
@@ -1495,6 +1502,8 @@ impl Solium {
             // Nothing took its place: what it started is still its own.
             self.runs.stop_all();
             self.timers.clear();
+            self.calls
+                .refuse_all("the window manager that was asked has gone");
             self.files.reload();
             // And what it held over the windows is nobody's: a window it
             // listed would never be raised by a click again.
@@ -1601,6 +1610,8 @@ impl Solium {
                 // its own (#472): `tests::a_reload_kills_the_runs_and_cancels_the_timers`.
                 self.runs.stop_all();
                 self.timers.clear();
+                self.calls
+                    .refuse_all("the window manager that was asked has gone");
                 // And its watches, and what its reads and writes come to
                 // (#473): `tests::a_reload_ends_the_watches_and_keeps_the_store`.
                 self.files.reload();

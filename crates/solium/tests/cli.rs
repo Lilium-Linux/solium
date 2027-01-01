@@ -386,3 +386,13 @@ fn pin_without_a_terminal_is_refused_and_writes_nothing() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("pin show"), "{err}");
 }
+
+/// `solium msg` starts nothing and waits for nothing when there is no session
+/// to ask: it says so, and a script sees it failed.
+#[test]
+fn msg_with_no_session_says_so_and_fails() {
+    let (status, out, err) = run_args(&["msg", "--list"], "msg");
+    assert_eq!(status, 1, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("no Solium session answers"), "{err}");
+}

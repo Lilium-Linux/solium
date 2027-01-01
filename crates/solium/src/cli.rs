@@ -7,6 +7,8 @@
 //! One word is not a flag: `pin`, followed by `set` or `clear`, which sets or
 //! clears the lock screen's PIN from a terminal (`pin_cli.rs`). Any other word
 //! is refused as before. `tests::pin_set_and_pin_clear_are_the_only_words`.
+//! And `msg`, which takes the rest of the line as it is: what it passes on may
+//! look like a flag. `tests::msg_takes_the_rest_of_the_line_as_it_is`.
 
 use std::path::PathBuf;
 
@@ -24,6 +26,8 @@ pub(crate) enum Command {
     Tty,
     /// `solium pin set` or `solium pin clear`.
     Pin(PinAction),
+    /// `solium msg`: call into the running session's configuration.
+    Msg(crate::calls::Request),
     /// Nested when there is a display to nest in, on the hardware otherwise.
     Start,
 }
@@ -121,6 +125,22 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Comma
                     });
                 }
             },
+            "msg" => {
+                let request = match arguments.next() {
+                    None => {
+                        return Err(Refused::Missing {
+                            flag: "msg",
+                            what: "a name to call, or --list",
+                        });
+                    }
+                    Some(list) if list == "--list" => crate::calls::Request::List,
+                    Some(name) => crate::calls::Request::Call {
+                        name,
+                        args: arguments.by_ref().collect(),
+                    },
+                };
+                Some(("msg", Command::Msg(request)))
+            }
             other => return Err(Refused::Unknown(other.to_owned())),
         };
         if let Some((name, command)) = backend {
@@ -145,11 +165,14 @@ pub(crate) fn help() -> String {
         "solium: a configurable Wayland compositor\n\n\
          Usage: solium [--tty [--session]] [--debug-mode] [--qml <mode>]\n       \
          solium --check [<file.qml> | <effect folder>] | --probe | --help | --version\n       \
-         solium pin set | solium pin clear\n\n\
+         solium pin set | solium pin clear\n       \
+         solium msg --list | solium msg <name> [<argument>...]\n\n\
          Nested when WAYLAND_DISPLAY or DISPLAY is set, on the hardware otherwise.\n\n\
          pin set     set the lock screen's PIN, from a terminal: asks for your\n             \
          password, then the new PIN twice (lock.pin, docs/ricing.md)\n\
-         pin clear   remove it: asks for your password\n",
+         pin clear   remove it: asks for your password\n\
+         msg         call a name the running session's configuration answers\n             \
+         (docs/ricing.md), and print what it says; --list prints the names\n",
     );
     let mut wanted = false;
     for line in include_str!("../environment.txt").lines() {
@@ -199,6 +222,29 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|each| (*each).to_owned()).collect()
+    }
+
+    #[test]
+    fn msg_takes_the_rest_of_the_line_as_it_is() {
+        use crate::calls::Request;
+        assert_eq!(
+            parse(args(&["msg", "monitor.add", "--tty", "a b"])),
+            Ok(Command::Msg(Request::Call {
+                name: "monitor.add".to_owned(),
+                args: args(&["--tty", "a b"]),
+            }))
+        );
+        assert_eq!(
+            parse(args(&["msg", "--list"])),
+            Ok(Command::Msg(Request::List))
+        );
+        assert_eq!(
+            parse(args(&["msg"])),
+            Err(Refused::Missing {
+                flag: "msg",
+                what: "a name to call, or --list",
+            })
+        );
     }
 
     #[test]

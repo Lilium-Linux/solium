@@ -16,6 +16,7 @@ mod auth;
 mod autoreload;
 mod background_effect;
 mod cadence;
+mod calls;
 mod capture;
 mod check;
 mod cli;
@@ -268,7 +269,7 @@ fn main() -> Result<std::process::ExitCode> {
             return Ok(std::process::ExitCode::from(cli::USAGE_ERROR));
         }
     };
-    match command {
+    match &command {
         cli::Command::Help => {
             print!("{}", cli::help());
             return Ok(std::process::ExitCode::SUCCESS);
@@ -281,7 +282,10 @@ fn main() -> Result<std::process::ExitCode> {
         cli::Command::ProbeQmlGpu => qml::renderer::probe_child(),
         // Before logging starts too: nothing it reads is logged, and it
         // starts nothing but the helper.
-        cli::Command::Pin(action) => return Ok(pin_cli::run(action)),
+        cli::Command::Pin(action) => return Ok(pin_cli::run(*action)),
+        // Nor does this: it asks the session that is running and prints what
+        // it answers.
+        cli::Command::Msg(request) => return Ok(calls::run(request)),
         _ => {}
     }
     // On the hardware the screen belongs to the compositor, so anything printed

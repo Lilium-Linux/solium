@@ -99,6 +99,7 @@ pub(crate) fn run() -> Result<()> {
     let loop_handle = event_loop.handle();
     state.explicit_sync.sender = Some(crate::explicit_sync::install(&loop_handle, |state| state)?);
     let x11_coming = crate::xwayland::start(&loop_handle, &display_handle);
+    crate::calls::listen(&loop_handle, &mut state, |state| state);
 
     event_loop
         .handle()
