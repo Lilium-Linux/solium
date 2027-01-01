@@ -94,9 +94,9 @@ fn source_of(event: &wire::Event) -> solium_wm_protocol::FocusCause {
         wire::Event::Click(_) => solium_wm_protocol::FocusCause::Click,
         wire::Event::Touch(_) => solium_wm_protocol::FocusCause::Touch,
         wire::Event::Activated(_) => solium_wm_protocol::FocusCause::Activate,
-        wire::Event::FrameAction(_) | wire::Event::SurfaceAction(_) => {
-            solium_wm_protocol::FocusCause::Surface
-        }
+        wire::Event::FrameAction(_)
+        | wire::Event::SurfaceAction(_)
+        | wire::Event::SceneAsked(_) => solium_wm_protocol::FocusCause::Surface,
         wire::Event::Dragged(_) | wire::Event::Dropped(_) => solium_wm_protocol::FocusCause::Drop,
         wire::Event::Scrolled(_) => solium_wm_protocol::FocusCause::Scroll,
         _ => solium_wm_protocol::FocusCause::Script,
@@ -393,6 +393,7 @@ fn run(
             Ok(true)
         }
         E::Called(call) => crate::ipc::answer(lua, sol, call),
+        E::SceneAsked(ask) => crate::scenes::answer(lua, sol, ask),
         E::Files(heard) => {
             let files: Table = sol.get("_files")?;
             let watches: Table = sol.get("_watches")?;

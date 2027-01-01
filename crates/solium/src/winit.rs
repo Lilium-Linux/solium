@@ -75,6 +75,7 @@ pub(crate) fn run() -> Result<()> {
     let display_handle = display.handle();
 
     let mut state = Solium::new(display_handle.clone());
+    state.compose.read();
     // Slowed for a capture, before anything has started to move (#501).
     let rate = dev::clock_rate();
     if rate != 1.0 {
@@ -910,6 +911,9 @@ pub(crate) fn run() -> Result<()> {
         // configuration once, so a pill it moves to the caret is in this
         // frame: `text_input::tests::text_input_is_told_when_the_caret_moves_once_a_pass`.
         state.settle_text_input();
+        // The clipboard and the drags scenes and applications share.
+        crate::exchange::settle(&mut state, &loop_handle);
+        crate::window_scene::settle(&mut state, &loop_handle, |state| state);
         // **Out to the clients now, not after the frame.** A drag's new size was
         // decided just above and sat in the clients' buffers until the frame was
         // drawn, so every configure carried a pointer position that much older

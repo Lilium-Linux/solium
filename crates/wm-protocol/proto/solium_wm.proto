@@ -1293,6 +1293,51 @@ message FrameClock {
   bool on = 2;
 }
 
+// A value every scene reads as `Solium.data.<name>`.
+message Published {
+  // A plain identifier: letters, digits and `_`, and no digit first.
+  string name = 1;
+  // The value, as JSON text; none takes the name away.
+  optional string value = 2;
+}
+
+// What a `scene-asked` came to.
+message SceneAnswer {
+  // The request's id.
+  uint64 id = 1;
+  // What the scene is handed, as JSON text; none for nothing.
+  optional string value = 2;
+  // Why the request came to nothing, when it did.
+  optional string error = 3;
+}
+
+// A QML scene that is an ordinary window: placed, tiled, focused and
+// closed as an application's is, in the frame of its style.
+message SceneWindow {
+  // Its name, which is how it is changed and closed, and what the
+  // `surface-action` events of its scene say as the surface.
+  string name = 1;
+  // The QML file it is.
+  string scene = 2;
+  string title = 3;
+  string app_id = 4;
+  // How large it opens, in logical pixels, when nothing else says.
+  uint32 width = 5;
+  uint32 height = 6;
+  // Its properties, as a JSON object: what the scene reads.
+  string properties = 7;
+  // The thing it is an end of, as `window-morph` names one.
+  optional string morph = 8;
+}
+
+// The thing a window is an end of.
+message WindowMorph {
+  uint64 id = 1;
+  // The name an item of a scene has as its `Solium.morph.name`; none
+  // for a window that opens and closes as any other.
+  optional string name = 2;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1505,6 +1550,27 @@ message Command {
     // that only needs a window moved has no use for it: a motion or a
     // body is the compositor's to draw.
     FrameClock frame_clock = 70;
+    // Publish a value to every scene, as `Solium.data.<name>`. Only
+    // what changed is told to the scenes, in the next frame, and a
+    // value equal to the one before it changes nothing. Forgotten when
+    // the window manager loads again, unless it is published again as
+    // it does.
+    Published publish = 71;
+    // Answer a scene's request, which the `scene-asked` event told.
+    SceneAnswer answer_scene = 72;
+    // Keep a window out of every thumbnail a scene shows, of itself, of
+    // its monitor and of its workspace, or let it in again. Forgotten
+    // with the window.
+    WindowFlag private = 73;
+    // Open a scene as a window, or, when one of that name is open, give
+    // its scene the properties that changed and the keyboard.
+    SceneWindow scene_window = 74;
+    // Close the scene's window of that name.
+    string scene_window_gone = 75;
+    // Say which thing a window is an end of: it opens out of the item
+    // of that name on its monitor as one body, and goes back into it as
+    // it closes or is minimized. Forgotten with the window.
+    WindowMorph window_morph = 76;
   }
 }
 
@@ -1781,6 +1847,19 @@ message Call {
   optional string name = 2;
   // What it passed, as it was typed.
   repeated string arguments = 3;
+}
+
+// A scene asked something of the window manager by name, with
+// `Solium.request`, and waits to be answered.
+message SceneAsk {
+  // The request's id, which the `answer-scene` names.
+  uint64 id = 1;
+  // The monitor the scene that asked is on.
+  string monitor = 2;
+  // What it asked for.
+  string action = 3;
+  // What it passed, as JSON text.
+  string data = 4;
 }
 
 // What a body met.
@@ -2177,6 +2256,9 @@ message Event {
     // Something changed in one of the machine's own services, or an
     // action on it was refused: which, and what, as JSON text.
     ServiceEvent service = 54;
+    // A scene asked for something and waits for `answer-scene`. With no
+    // window manager listening, the scene is told that nothing answers.
+    SceneAsk scene_asked = 55;
   }
 }
 

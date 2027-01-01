@@ -683,6 +683,9 @@ pub(crate) enum Hit {
 pub(crate) enum Asking {
     Hover,
     Press,
+    /// Something dragged: what answers is a `DropArea`, not a claim.
+    /// `qml::exchange::tests::a_drop_area_is_what_takes_a_drop`.
+    Drop,
 }
 
 impl Hit {

@@ -114,6 +114,9 @@ pub(crate) enum PartSource<'a> {
     Pane(&'a Window),
     /// A scripted surface's instance on one monitor.
     Surface(crate::scripted::SurfaceId, &'a smithay::output::Output),
+    /// One item of a scripted surface's instance (#199): its rectangle out of
+    /// the scene that draws it.
+    Region(crate::scripted::SurfaceId, &'a smithay::output::Output, u32),
     /// A client's layer surface.
     LayerShell(&'a smithay::desktop::LayerSurface),
     /// What a drag and drop carries: its icon, or the scene in its place.
@@ -137,6 +140,8 @@ pub(crate) enum HeldIn {
     Drag(String),
     /// A menu or a layer surface that stands bent (`crate::bend::draw`).
     Part(crate::bend::Key),
+    /// What a thumbnail shows ([`thumbnail_job`]).
+    Thumbnail(crate::thumbnail::Subject),
 }
 
 /// One part, padded by `pad` physical pixels on every side, for a slot's
@@ -198,6 +203,13 @@ pub(crate) fn part_job(
             let rect = Rectangle::new((at, at).into(), crate::drag::draw::own_size(&placed));
             crate::drag::draw::body(state, renderer, rect, scale, 1.0)
         }
+        // The item's rectangle out of its scene, with what the scene draws
+        // round it within the pad.
+        PartSource::Region(id, output, item) => {
+            vec![crate::render::scripted_region(
+                state, renderer, id, output, item, corner, scale,
+            )?]
+        }
     };
     if elements.is_empty() {
         // Debug and not warn: a client with nothing mapped yet is ordinary.
@@ -230,7 +242,7 @@ pub(crate) fn scene_job(
 ) -> Option<Job> {
     let area = crate::render::instance_area(state, id, output)?;
     let size = client_pixels(area.size, scale);
-    let elements = vec![crate::render::scripted_instance(
+    let mut elements = vec![crate::render::scripted_instance(
         state,
         renderer,
         id,
@@ -238,6 +250,21 @@ pub(crate) fn scene_job(
         (0, 0).into(),
         scale,
     )?];
+    // What its thumbnails show, beneath it here as it is on the desktop.
+    if let Some((drawn, alpha)) = crate::render::surface_drawn_at(state, id, output)
+        && let Some(corner) = state.on_a_pixel(output, drawn.loc)
+    {
+        let plain = if alpha > 0.0 { 1.0 / alpha } else { 0.0 };
+        crate::render::picture_elements(
+            state,
+            id,
+            output,
+            (corner, scale),
+            plain,
+            true,
+            &mut elements,
+        );
+    }
     let inputs = crate::keyed::Inputs::of(crate::keyed::Kind::Scene, size, scale, &elements);
     Some(Job {
         into: HeldIn::Scene(id, output.name()),
@@ -285,6 +312,11 @@ fn part_pixels(state: &Solium, source: &PartSource<'_>, scale: f64) -> Option<Si
             crate::render::instance_area(state, *id, output)?.size,
             scale,
         ),
+        PartSource::Region(id, output, item) => state
+            .region_at(*id, output, *item)?
+            .bounds
+            .size
+            .to_physical_precise_round(scale),
         PartSource::LayerShell(surface) => client_pixels(
             crate::render::layer_shell_geometry(state, surface)?.size,
             scale,
@@ -356,6 +388,7 @@ where
         | PartSource::Titlebar(_)
         | PartSource::Pane(_)
         | PartSource::Surface(..)
+        | PartSource::Region(..)
         | PartSource::Drag => Vec::new(),
     }
 }
@@ -699,6 +732,10 @@ pub(crate) fn xray_job(
     let none = crate::render::Prepared::default();
     let mut elements: Vec<crate::render::Element> = Vec::new();
     for each in source.entries(state, output, cut) {
+        let scene = match &each {
+            crate::render::Stacked::Surface(id, ..) => Some(*id),
+            _ => None,
+        };
         crate::render::stacked_elements(
             state,
             renderer,
@@ -710,6 +747,10 @@ pub(crate) fn xray_job(
             raster,
             &mut elements,
         );
+        if let Some(id) = scene {
+            let from = (screen.loc.to_f64(), scale);
+            crate::render::picture_elements(state, id, output, from, 1.0, false, &mut elements);
+        }
     }
     let inputs = crate::keyed::Inputs::of(crate::keyed::Kind::Xray, size, scale, &elements);
     Some(Job {
@@ -719,6 +760,162 @@ pub(crate) fn xray_job(
         elements,
         inputs,
     })
+}
+
+/// What a thumbnail shows, at its own size (`crate::thumbnail`): a window flat
+/// with its frame and no popups, as it is captured for a warp; a monitor as it
+/// is drawn, less the scenes that picture one and the windows kept private; or
+/// a workspace, its windows where their layout has them over its monitors'
+/// background, in view or not. At its monitor's own scale, so every scene and
+/// frame in it is the picture already drawn. `None` with nothing to draw.
+pub(crate) fn thumbnail_job(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    prepared: &crate::render::Prepared,
+    subject: &crate::thumbnail::Subject,
+) -> Option<Job> {
+    use crate::thumbnail::Subject;
+    let of = state.pictured(subject)?;
+    let (elements, size, scale) = match subject {
+        Subject::Window(id) => {
+            let pane = state.panes.by_script_id(*id)?;
+            let (id, window) = (pane.id(), pane.client()?.clone());
+            let scale = state.scale_of(state.pane_outer_of(id)?);
+            let elements = crate::render::flat_window_elements_at(
+                state,
+                renderer,
+                &window,
+                scale,
+                (0, 0).into(),
+                &prepared.slots,
+            );
+            (elements, pixels(of, scale), scale)
+        }
+        Subject::Monitor(name) => {
+            let output = state
+                .space
+                .outputs()
+                .find(|output| output.name() == *name)?
+                .clone();
+            let screen = state.space.output_geometry(&output)?;
+            let scale = output.current_scale().fractional_scale();
+            let elements =
+                desktop_elements(state, renderer, prepared, &output, (screen, scale), true);
+            (elements, client_pixels(of, scale), scale)
+        }
+        Subject::Workspace(id) => {
+            let outputs = state.workspace_outputs(id);
+            let spans = state.workspace_spans(id)?;
+            let scale = outputs
+                .iter()
+                .map(|output| output.current_scale().fractional_scale())
+                .fold(0.0, f64::max);
+            let mut elements = Vec::new();
+            for pane in state.workspace_panes(id) {
+                let (Some(outer), Some(window)) = (
+                    state.pane_outer_of(pane),
+                    state
+                        .panes
+                        .get(pane)
+                        .and_then(crate::pane::Pane::client)
+                        .cloned(),
+                ) else {
+                    continue;
+                };
+                elements.extend(crate::render::flat_window_elements_at(
+                    state,
+                    renderer,
+                    &window,
+                    scale,
+                    (outer.loc - spans.loc).to_physical_precise_round(scale),
+                    &prepared.slots,
+                ));
+            }
+            for output in &outputs {
+                elements.extend(desktop_elements(
+                    state,
+                    renderer,
+                    prepared,
+                    output,
+                    (spans, scale),
+                    false,
+                ));
+            }
+            (elements, client_pixels(of, scale), scale)
+        }
+    };
+    if elements.is_empty() {
+        return None;
+    }
+    let inputs = crate::keyed::Inputs::of(crate::keyed::Kind::Thumbnail, size, scale, &elements);
+    Some(Job {
+        into: HeldIn::Thumbnail(subject.clone()),
+        size,
+        scale,
+        elements,
+        inputs,
+    })
+}
+
+/// What `output` draws, for a picture of it, topmost first, `area` of the
+/// desktop's corner at the target's; `windows` false for what is below the
+/// windows alone.
+fn desktop_elements(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    prepared: &crate::render::Prepared,
+    output: &smithay::output::Output,
+    (area, scale): (Rectangle<i32, Logical>, f64),
+    windows: bool,
+) -> Vec<crate::render::Element> {
+    use crate::render::Stacked;
+    use crate::{scripted::Layer, stack::Band};
+    let Some(screen) = state.space.output_geometry(output) else {
+        return Vec::new();
+    };
+    let now = state.clock.now();
+    let mut elements = Vec::new();
+    for mut each in crate::render::on_screen(state, screen, now) {
+        let scene = match &mut each {
+            Stacked::Surface(id, ..) if state.pictures_a_monitor(*id, output) => continue,
+            Stacked::Surface(id, ..) => Some(*id),
+            Stacked::Panes(nodes) => {
+                nodes.retain(|((pane, ..), _)| !state.private.contains(&pane.get()));
+                None
+            }
+            Stacked::Layer(..) => None,
+        };
+        let below = matches!(
+            crate::render::band_of(state, &each),
+            Band::Layer(Layer::Background | Layer::Bottom, _)
+        );
+        if !windows && !below {
+            continue;
+        }
+        crate::render::stacked_elements(
+            state,
+            renderer,
+            prepared,
+            Some(output),
+            each,
+            area,
+            now,
+            crate::surface::Raster::at(scale),
+            &mut elements,
+        );
+        if let Some(id) = scene {
+            crate::render::picture_elements(
+                state,
+                id,
+                output,
+                (area.loc.to_f64(), scale),
+                1.0,
+                false,
+                &mut elements,
+            );
+        }
+    }
+    elements
 }
 
 /// How an xray cut is drawn: at its monitor's scale times `xray.scale`, a
@@ -809,13 +1006,14 @@ pub(crate) fn draw<T>(
                     for (mut job, then) in jobs {
                         job.elements = state.colour.described(job.elements);
                         let target = {
-                            let (panes, store, xrays, scenes, drag, parts, pool) = (
+                            let (panes, store, xrays, scenes, drag, parts, thumbnails, pool) = (
                                 &mut state.panes,
                                 &mut state.store,
                                 &mut state.xrays,
                                 &mut state.scene_captures,
                                 &mut state.drag.captures,
                                 &mut state.parts,
+                                &mut state.thumbnails,
                                 &mut state.pool,
                             );
                             // A slot's self input changes size with its part on
@@ -824,15 +1022,18 @@ pub(crate) fn draw<T>(
                             // read through that corner (#428). A warp's capture
                             // and a monitor's xray cut are read whole.
                             let room = matches!(job.into, HeldIn::Slot(..));
-                            capture_in((panes, store, xrays, scenes, drag, parts), &job.into)
-                                .and_then(|capture| {
-                                    let alloc = &mut crate::pool::Gl(renderer);
-                                    if room {
-                                        capture.target_with_room(pool, alloc, job.size)
-                                    } else {
-                                        capture.target_for(pool, alloc, job.size)
-                                    }
-                                })
+                            capture_in(
+                                (panes, store, xrays, scenes, drag, parts, thumbnails),
+                                &job.into,
+                            )
+                            .and_then(|capture| {
+                                let alloc = &mut crate::pool::Gl(renderer);
+                                if room {
+                                    capture.target_with_room(pool, alloc, job.size)
+                                } else {
+                                    capture.target_for(pool, alloc, job.size)
+                                }
+                            })
                         };
                         let Some(target) = target else {
                             tracing::warn!(size = ?job.size, "no target for a capture");
@@ -929,7 +1130,7 @@ pub(crate) fn release(state: &mut Solium, pane: PaneId) {
 /// `tests::a_slots_capture_is_held_in_the_store`,
 /// `tests::an_xrays_capture_is_held_in_xrays`.
 fn capture_in<'s>(
-    (panes, store, xrays, scenes, drag, parts): Held<'s>,
+    (panes, store, xrays, scenes, drag, parts, thumbnails): Held<'s>,
     into: &HeldIn,
 ) -> Option<&'s mut crate::keyed::Capture> {
     match into {
@@ -941,6 +1142,7 @@ fn capture_in<'s>(
         HeldIn::Scene(id, monitor) => scenes.capture_mut(*id, monitor),
         HeldIn::Drag(monitor) => drag.capture_mut(monitor),
         HeldIn::Part(key) => parts.capture_mut(key),
+        HeldIn::Thumbnail(subject) => thumbnails.capture_mut(subject),
     }
 }
 
@@ -952,6 +1154,7 @@ type Held<'s> = (
     &'s mut crate::keyed::Scenes,
     &'s mut crate::drag::draw::Captures,
     &'s mut crate::bend::Parts,
+    &'s mut crate::thumbnail::Thumbnails,
 );
 
 /// [`Held`], from the state.
@@ -963,6 +1166,7 @@ fn held(state: &mut Solium) -> Held<'_> {
         &mut state.scene_captures,
         &mut state.drag.captures,
         &mut state.parts,
+        &mut state.thumbnails,
     )
 }
 
@@ -1349,6 +1553,7 @@ mod tests {
             index: 0,
             generation: 1,
         };
+        let mut thumbnails = crate::thumbnail::Thumbnails::default();
         let (mut panes, mut store, mut xrays, mut scenes) = (
             crate::pane::Panes::default(),
             Store::default(),
@@ -1365,6 +1570,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &into
             )
@@ -1384,6 +1590,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &into
             )
@@ -1400,6 +1607,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &pane
             )
@@ -1414,6 +1622,7 @@ mod tests {
     fn an_xrays_capture_is_held_in_xrays() {
         use crate::effect::store::Store;
         use crate::effect::xray::{Cut, Xrays};
+        let mut thumbnails = crate::thumbnail::Thumbnails::default();
         let (mut panes, mut store, mut xrays, mut scenes) = (
             crate::pane::Panes::default(),
             Store::default(),
@@ -1429,6 +1638,7 @@ mod tests {
                 &mut scenes,
                 &mut crate::drag::draw::Captures::default(),
                 &mut crate::bend::Parts::default(),
+                &mut thumbnails,
             ),
             &into,
         )
@@ -1443,6 +1653,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &into
             )
@@ -1462,6 +1673,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &super::HeldIn::Xray("DP-1".to_owned(), Cut::Bottom)
             )
@@ -1476,6 +1688,7 @@ mod tests {
     /// same scene's on another monitor.
     #[test]
     fn a_posed_scenes_capture_is_held_in_scenes() {
+        let mut thumbnails = crate::thumbnail::Thumbnails::default();
         let (mut panes, mut store, mut xrays, mut scenes) = (
             crate::pane::Panes::default(),
             crate::effect::store::Store::default(),
@@ -1492,6 +1705,7 @@ mod tests {
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
                     &mut crate::bend::Parts::default(),
+                    &mut thumbnails,
                 ),
                 &super::HeldIn::Scene(wall, monitor.to_owned()),
             )

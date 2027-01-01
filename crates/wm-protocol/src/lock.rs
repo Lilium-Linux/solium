@@ -36,6 +36,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::ShowMinimized(_)
         | C::KeepAbove(_)
         | C::FocusByHand(_)
+        | C::Private(_)
         | C::Press(_)
         | C::Place(_)
         | C::Unplace(_)
@@ -79,6 +80,8 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::Border(_)
         | C::Surface(_)
         | C::SurfaceGone(_)
+        | C::SceneWindow(_)
+        | C::SceneWindowGone(_)
         | C::Power(_)
         | C::Spawn(_)
         | C::RunDetached(_)
@@ -104,6 +107,10 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::FrameClock(_)
         // A word to a program that asked.
         | C::AnswerCall(_)
+        // What a scene draws, which is under a lock, or a word to one.
+        | C::Publish(_)
+        | C::AnswerScene(_)
+        | C::WindowMorph(_)
         | C::Reload => false,
     }
 }

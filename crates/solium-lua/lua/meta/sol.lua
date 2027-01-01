@@ -564,6 +564,28 @@
 ---@class sol.LayerShellOptions
 ---@field input_below? boolean|string[] Which client layer surfaces on the bottom and background layers take the pointer and touch: `true` every one (the default), `false` none, so a press passes through to what is under them, or a list of namespaces, each exact, `*`, or a prefix ending in `*`. Surfaces above the windows always take input.
 
+---How a window comes out of an item of a scene and goes back into it.
+---@class sol.MorphOptions
+---@field open? number How long the way out of the item takes, in milliseconds; 380 when left out.
+---@field back? number How long the way back takes, in milliseconds; 280 when left out.
+---@field blend? { from?: number, to?: number } Between which shares of the way the two pictures blend, 0 at the item and 1 at the window; 0.12 and 0.4 when left out.
+---@field lead? number How far its height is ahead of its width on the way, 0 to 1; 0.5 when left out.
+---@field tilt? number How far it leans half way, in degrees, 0 to 60; 16 when left out, and 0 keeps it flat.
+---@field perspective? number From how far it is seen, in logical pixels; 1400 when left out.
+
+---A scene that is an ordinary window.
+---@class sol.WindowOptions
+---@field scene string The QML file, found as `sol.surface`'s is.
+---@field title? string Its name when left out.
+---@field app_id? string `"solium."` and its name when left out: what rules and `sol.windows()` know it by.
+---@field w? number How wide it opens, in logical pixels, when nothing else says; 360 when left out.
+---@field h? number How high; 480 when left out.
+---@field properties? table What the scene reads.
+---@field morph? string The `Solium.morph.name` of the item it opens out of and goes back into.
+
+---@class sol.ClipboardOptions
+---@field max_text? integer How many bytes of a text a scene takes, from the clipboard or a drag; 4194304 when left out.
+
 ---@class sol.X11Options
 ---@field hidden? string[] WM_CLASS names to hide, matched case-insensitively against either field a client sets (`class` or `instance` on `sol.Window`). Replaces the whole default list rather than adding to it; default `{ "xwaylandvideobridge" }`.
 
@@ -758,8 +780,8 @@ function sol.problems() end
 ---which part, for which windows or surfaces. A later rule for the same part
 ---and slot wins over an earlier one, and yours over a pane style's.
 ---@class sol.Rule
----@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen`, `maximized`, `floating` (no layout holds it in a tile) and `tiled` (one does, and it is neither maximised nor fullscreen) as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's; `state`, `action`, `mime` and `monitor` for a drag's. No Lua patterns.
----@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `surface:<name>`, `layer_shell:<namespace>` or `drag`, what an application drags. Other regions wait for `Solium.region`, and `output` for X4.2.
+---@field match "*"|table `"*"`, or the keys a part's kind matches on, each a word that is exact, `"*"`, or a prefix ending in `*`: `app_id`, `title`, `monitor`, `style` (`"none"` for a bare window), `focused`, `fullscreen`, `maximized`, `floating` (no layout holds it in a tile) and `tiled` (one does, and it is neither maximised nor fullscreen) as booleans, and `values`, a table the window's own values from `sol.frame(id, { ... })` must have, each key equal to the boolean, number or word given (`false` also matching a key never handed), for a window's parts; `surface`, `monitor` and `fullscreen` (whether a window fills its monitor) for a hosted scene's `region:<name>`; `surface` for a scripted surface's (a plane such as `shell/dock` waits for planes); `layer_shell` for a layer surface's; `state`, `action`, `mime` and `monitor` for a drag's. No Lua patterns.
+---@field part string `pane`, `client`, `popup`, `layer:<name>`, `region:titlebar`, `region:<name>` (an item of a hosted scene that says `Solium.region: "<name>"`, or a prefix ending in `*`), `surface:<name>`, `layer_shell:<namespace>` or `drag`, what an application drags. `output` waits for X4.2.
 ---@field slot "behind"|"front"|"replace" Below the part, above it, or in its place. The part itself is always drawn: a `replace` whose effect fails draws the part.
 ---@field effect string|table|false An effect's name; a link, `{ "blur", passes = 3 }`, its params beside the name, with `reach` and `bleed` overriding the effect's own; a chain of links in order, `{ { "blur" }, { "tint" } }`; or `false`, which empties the slot.
 ---@field source? "self"|"xray"|"live"|"auto" What the chain's first input reads in place of its own: `"self"`, the part's own pixels, or `"xray"`, the backdrop from xray, which is what a chain reading the backdrop reads anyway. On the rule or in its first link. The live backdrop (`"live"`, `"auto"`) waits for X4.1 and is refused when the rules are applied.
@@ -1536,6 +1558,12 @@ function sol.frames(options) end
 ---@return nil
 function sol.layer_shell(options) end
 
+---What scenes take from the clipboard (#369): `config.clipboard`. A whole
+---section, so a key left out is its default.
+---@param options? sol.ClipboardOptions
+---@return nil
+function sol.clipboard(options) end
+
 ---Override the focus input policy: `config.focus`, which `lua/modes.lua`
 ---hands over on every mode change as well as at load. See #219.
 ---@param options? sol.FocusModeOptions
@@ -2310,6 +2338,40 @@ function sol.keep_above(id, on) end
 ---@return nil
 function sol.focus_by_hand(id, on) end
 
+---Keep a window out of every `Thumbnail` a scene shows, of the window, of its
+---monitor and of its workspace, or, with `false`, let it in again. It is still
+---on the screen, and in a screen share. Forgotten with the window. What a
+---window rule's `private = true` is.
+---@param id integer
+---@param on? boolean `true` when left out.
+---@return nil
+function sol.private(id, on) end
+
+---Open a QML scene as an ordinary window: placed, tiled, focused, moved and
+---closed as an application's is, in the frame of its own style, and listed in
+---`sol.windows()` under its `app_id`. Open already, its scene is given the
+---properties that changed and the window the keyboard. `false` or `nil` closes
+---it. What the scene sends with `Solium.send(action, data)` is told to
+---`sol.on("surface", fn(name, action, data))` under this name.
+---
+---With `morph` it opens out of the item of a scene with that
+---`Solium.morph.name`, and closing or minimizing it takes it back there. Items
+---with one `Solium.morph.part` in both are one item that goes along.
+---@param name string
+---@param options sol.WindowOptions|false|nil
+---@return nil
+function sol.window(name, options) end
+
+---Say that a window is an end of the thing that an item of a scene names as its
+---`Solium.morph.name`, or with no name that it is of none: it opens out of that
+---item and goes back into it as it closes or is minimized. Said in an `open`
+---handler, or by a window rule's `morph`, it opens so. Forgotten with the
+---window. With a table, how every such window comes and goes: `config.morph`.
+---@param window integer|sol.MorphOptions|nil
+---@param name? string
+---@return nil
+function sol.morph(window, name) end
+
 ---Read a rule's `match` and answer with a function that says whether a row of
 ---`sol.windows()` is what it asks for. `"*"` is any window. Otherwise every key
 ---given has to match: a word exact, `"*"`, or a prefix ending in `*`, and a flag
@@ -2467,6 +2529,64 @@ function sol.every(ms, fn) end
 ---@param fn? fun(...: string): any
 ---@return nil
 function sol.ipc(name, fn) end
+
+---Tell every scene a value: each hosted scene, each window frame and each
+---loading scene reads it as `Solium.data.<name>`, as the object, the list, the
+---number, the text or the boolean it is. Only the bindings that read the name
+---run again, in the next frame, and a value equal to the one before it changes
+---nothing and draws nothing, so it can be published from a timer. `nil` takes
+---the name away: it reads `undefined`, as a name nothing has published does.
+---A reload starts with none. The lock screen's scenes read none at all.
+---
+---```lua
+---sol.every(5000, function()
+---    sol.read("/sys/class/thermal/thermal_zone0/temp", function(text)
+---        sol.publish("cpu", { degrees = tonumber(text) / 1000 })
+---    end)
+---end)
+---```
+---
+---```qml
+---Text { text: Math.round(Solium.data.cpu?.degrees ?? 0) + "°" }
+---```
+---@param name string A plain identifier: letters, digits and `_`, no digit first.
+---@param value any What JSON can hold; a function or a number that is not finite inside it is an error that says where it is. An empty table is an object unless `sol.list` made it.
+---@return nil
+function sol.publish(name, value) end
+
+---Answer what a scene asks with `Solium.request(action, data, callback)`:
+---`fn` is called with the data, and what it returns is what the callback is
+---called with. One that returns nothing answers later, by calling `reply` with
+---the value, or with `nil` and what went wrong; only the first answer counts.
+---An error it raises is the callback's second argument. Giving an action again
+---replaces its function, and `nil` takes it away.
+---
+---```lua
+---sol.answer("wifi.scan", function(data, reply)
+---    sol.run({ "nmcli", "-t", "-f", "SSID,SIGNAL", "dev", "wifi" }, { done = function(result)
+---        if result.code ~= 0 then return reply(nil, "nmcli failed") end
+---        local found = sol.list()
+---        for ssid, signal in result.stdout:gmatch("([^:\n]+):(%d+)") do
+---            found[#found + 1] = { ssid = ssid, signal = tonumber(signal) }
+---        end
+---        reply(found)
+---    end })
+---end)
+---```
+---
+---```qml
+---Solium.request("wifi.scan", {}, (found, error) => { if (!error) list.model = found })
+---```
+---@param action string
+---@param fn? fun(data: any, reply: fun(value: any, error?: string), from: { monitor: string }): any
+---@return nil
+function sol.answer(action, fn) end
+
+---Mark a table as a list, so that it reaches a scene as `[]` and not as `{}`
+---while it is empty; with no table, a new one. Returns the table.
+---@param table? table
+---@return table
+function sol.list(table) end
 
 ---Read a file without holding the compositor (#473): it is read on a thread
 ---of its own, to its end rather than to the size it reports, so `/proc` and
@@ -2735,6 +2855,12 @@ sol._runs = {}
 ---@private
 ---@type table<string, fun(...: string): any>
 sol._calls = {}
+
+---Internal: each `sol.answer`'s function, by the action it answers (#474).
+---Use `sol.answer`.
+---@private
+---@type table<string, fun(data: any, reply: fun(value: any, error?: string), from: table): any>
+sol._answers = {}
 
 ---Internal: each timer's function, by timer id, until it is cancelled or, for
 ---`sol.after`, has run (#472). Use `sol.after` and `sol.every`.

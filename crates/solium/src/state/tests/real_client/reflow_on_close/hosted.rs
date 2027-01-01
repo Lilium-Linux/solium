@@ -5310,3 +5310,170 @@ fn a_maximised_window_reads_maximized_at_once() {
         "(maximized once the compositor maximised it, once the client committed it)"
     );
 }
+
+/// One open popout of `id`, 200 by 100, under a button of 40 by 20 at `x`, 4
+/// of its scene, which is at the monitor's corner.
+fn popout(number: u32, x: f64) -> crate::qml::popout::Popout {
+    crate::qml::popout::Popout {
+        id: number,
+        anchor: Rectangle::new((x, 4.0).into(), (40.0, 20.0).into()),
+        edge: crate::qml::popout::Edge::Bottom,
+        align: crate::qml::popout::Align::Start,
+        gap: 6.0,
+        size: Some((200, 100).into()),
+    }
+}
+
+/// Have the stand-in of `id` say its scene has `popouts` open, and settle.
+fn pop(desk: &mut Desk, id: crate::scripted::SurfaceId, popouts: &[crate::qml::popout::Popout]) {
+    let on = desk.state.space.outputs().next().expect("a monitor").name();
+    desk.state
+        .surfaces
+        .get_mut(id)
+        .and_then(crate::scripted::Surface::stand_mut)
+        .expect("a stand-in")
+        .popouts = popouts
+        .iter()
+        .map(|each| (on.clone(), each.clone()))
+        .collect();
+    desk.state.settle_scenes();
+}
+
+/// The open popouts: their surface, their number and where they are.
+fn popped(desk: &Desk) -> Vec<(crate::scripted::SurfaceId, u32, Rectangle<i32, Logical>)> {
+    desk.state
+        .surfaces
+        .iter()
+        .filter_map(|surface| {
+            let crate::scripted::On::Rect(rect) = surface.declared.on else {
+                return None;
+            };
+            Some((surface.id(), surface.popout()?.id, rect))
+        })
+        .collect()
+}
+
+/// **A popout is a surface of its own beside its anchor**, over the windows
+/// and every other surface, follows the anchor, takes its presses, and goes
+/// when it closes.
+#[test]
+fn a_popout_opens_beside_its_anchor_and_goes_when_it_closes() {
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    desk.state.profile.focus_follows_mouse = false;
+    pop(&mut desk, shell, &[popout(7, 100.0)]);
+    let opened = popped(&desk);
+    let first = desk
+        .state
+        .surfaces
+        .iter()
+        .next()
+        .map(crate::scripted::Surface::id);
+    let layer = desk
+        .state
+        .surfaces
+        .get(opened[0].0)
+        .map(crate::scripted::Surface::layer);
+    click(&mut desk, (150.0, 60.0), 10);
+    let pressed = (presses(&desk, opened[0].0), presses(&desk, shell));
+    pop(&mut desk, shell, &[popout(7, 120.0)]);
+    let moved = popped(&desk);
+    pop(&mut desk, shell, &[]);
+    let closed = popped(&desk);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0].2,
+        Rectangle::new((100, 30).into(), (200, 100).into())
+    );
+    assert_eq!(first, Some(opened[0].0), "the first is drawn over the rest");
+    assert_eq!(layer, Some(crate::scripted::Layer::Overlay));
+    assert_eq!(pressed, (1, 0));
+    assert_eq!(moved[0].0, opened[0].0, "the same surface");
+    assert_eq!(moved[0].2.loc, (120, 30).into());
+    assert!(closed.is_empty(), "{closed:?}");
+}
+
+/// **What a popout's scene sends is the surface's whose scene it is written
+/// in**: Lua hears that name.
+#[test]
+fn a_popout_speaks_as_the_surface_it_is_written_in() {
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    desk.install(
+        r#"sol.on("surface", function(surface, action) sol.status(surface .. ":" .. action) end)"#,
+    );
+    pop(&mut desk, shell, &[popout(7, 100.0)]);
+    let id = popped(&desk)[0].0;
+    queue(&mut desk, id, &[("quit", "null")]);
+    desk.state.settle_scenes();
+    assert_eq!(desk.state.status, "shell:quit");
+}
+
+/// **A press in a popout of a popout is inside the first one's grab**: a menu
+/// stays open while its submenu is pressed, and one outside both dismisses
+/// it.
+#[test]
+fn a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab() {
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    desk.state.profile.focus_follows_mouse = false;
+    pop(&mut desk, shell, &[popout(7, 100.0)]);
+    let menu = popped(&desk)[0].0;
+    if let Some(stand) = desk
+        .state
+        .surfaces
+        .get_mut(menu)
+        .and_then(crate::scripted::Surface::stand_mut)
+    {
+        stand.inside =
+            |at| Rectangle::new((100.0, 30.0).into(), (200.0, 100.0).into()).contains(at);
+    }
+    report(
+        &mut desk,
+        menu,
+        crate::qml::hosted::GrabReport::Held(String::new()),
+    );
+    // Written in the menu's scene, which begins at 100, 30.
+    pop(&mut desk, menu, &[popout(8, 190.0)]);
+    let submenu = popped(&desk)
+        .into_iter()
+        .find(|each| each.1 == 8)
+        .expect("open");
+    click(&mut desk, (400.0, 100.0), 10);
+    let inside = (presses(&desk, submenu.0), dismissed(&desk, menu));
+    click(&mut desk, (700.0, 400.0), 20);
+    assert_eq!(submenu.2.loc, (290, 60).into());
+    assert_eq!(inside, (1, 0));
+    assert_eq!(dismissed(&desk, menu), 1);
+}
+
+/// **A pinch over a menu's own menu is that one's**, though the first holds
+/// the pointer.
+#[test]
+fn a_pinch_over_a_popout_of_a_popout_is_the_inner_ones() {
+    use crate::qml::exchange::Pinch;
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    desk.state.profile.focus_follows_mouse = false;
+    pop(&mut desk, shell, &[popout(7, 100.0)]);
+    let menu = popped(&desk)[0].0;
+    report(
+        &mut desk,
+        menu,
+        crate::qml::hosted::GrabReport::Held(String::new()),
+    );
+    pop(&mut desk, menu, &[popout(8, 190.0)]);
+    let submenu = popped(&desk)
+        .into_iter()
+        .find(|each| each.1 == 8)
+        .expect("open");
+    move_pointer(&mut desk.state, (400.0, 100.0), 1);
+    desk.state.scene_pinch(Pinch::Begin, 2);
+    desk.state.scene_pinch(Pinch::End, 0);
+    let mut pinches = |id| {
+        desk.state
+            .surfaces
+            .get_mut(id)
+            .and_then(crate::scripted::Surface::stand_mut)
+            .map(|stand| std::mem::take(&mut stand.pinches))
+            .expect("a stand-in")
+    };
+    assert_eq!(pinches(submenu.0), [Pinch::Begin, Pinch::End]);
+    assert_eq!(pinches(menu), []);
+}

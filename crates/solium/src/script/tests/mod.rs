@@ -682,6 +682,7 @@ mod monitors;
 mod present;
 mod process;
 mod rust_wm;
+mod scenes;
 mod services;
 mod settings;
 mod shipped;

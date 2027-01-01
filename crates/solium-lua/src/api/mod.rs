@@ -11,7 +11,7 @@ mod present;
 mod process;
 mod rules;
 pub(crate) mod services;
-mod settings;
+pub(crate) mod settings;
 mod space;
 mod windows;
 
@@ -38,6 +38,8 @@ pub fn build_api(lua: &Lua) -> mlua::Result<Table> {
     sol.set("_timers", lua.create_table()?)?;
     // Each `sol.ipc`'s function, by the name `solium msg` calls it by (#476).
     sol.set("_calls", lua.create_table()?)?;
+    // Each `sol.answer`'s function, by the action a scene asks for (#474).
+    sol.set("_answers", lua.create_table()?)?;
     // Each `sol.read`'s and `sol.write`'s function, by id, until it is
     // told; each watch's, by id, until it is cancelled; and each store's
     // table, by name (#473). A reload starts with none of the functions, so
@@ -79,6 +81,7 @@ pub fn build_api(lua: &Lua) -> mlua::Result<Table> {
     space::register(lua, &sol)?;
     bodies::register(lua, &sol)?;
     rules::register(lua, &sol)?;
+    crate::scenes::register(lua, &sol)?;
 
     Ok(sol)
 }

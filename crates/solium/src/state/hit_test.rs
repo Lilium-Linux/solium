@@ -747,6 +747,9 @@ impl Solium {
         drawn: &Frame,
         location: Point<f64, Logical>,
     ) -> Option<Touch> {
+        if let Some(there) = self.through_flight(pane.id(), drawn, location) {
+            return there.map(|at| Touch { at, near: 0.0 });
+        }
         if let Some(bent) = self.presented.bent(pane.id()) {
             return bent.touched(location).map(|on| on_rect(drawn, on));
         }
@@ -1158,6 +1161,17 @@ impl Solium {
             None if covered => return PaneSurface::Covered,
             _ => return PaneSurface::Miss,
         };
+        // One that flies is drawn whole at its own proportions, and not fitted
+        // to what it is drawn in: pressed as it is where it rests.
+        // `tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`.
+        let (frame, location) = if self.flies(pane.id()) {
+            (
+                Frame::real(outer),
+                present::to_window_space(frame, outer, location),
+            )
+        } else {
+            (frame, location)
+        };
         self.client_surface_at((pane, window), (&frame, outer), (pointer, location), kind)
     }
 
@@ -1291,6 +1305,11 @@ impl Solium {
         let lifted = self.lifted_on(geometry);
         let now = self.clock.now();
         let screens = self.screens();
+        if scripts.is_some()
+            && let Some(item) = self.item_flying_at(&output, location, now)
+        {
+            return Some(item);
+        }
         crate::stack::above(lifted.is_some()).find_map(|band| match band {
             Band::Layer(layer, Owner::Client) => {
                 // A layer map's geometry is in its own output's coordinates.
@@ -1526,8 +1545,8 @@ impl Solium {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(crate::scripted::SurfaceId, Output)> {
-        if let Some(grab) = &self.hosted_grab {
-            return Some((grab.surface, grab.output.clone()));
+        if let Some((grab, _)) = self.grab_at(location) {
+            return Some((grab.surface, grab.output));
         }
         match self.topmost_above(location, Some(Asking::Press)) {
             Some(Above::Script(output, id, _)) => Some((id, output)),

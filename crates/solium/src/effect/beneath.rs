@@ -207,8 +207,60 @@ pub(crate) struct Beneath {
     /// The frag the window above is drawn through, which this goes through
     /// too: what of the window it has burnt away, it has of the glass.
     pixels: Option<crate::warp::Pixels>,
-    seen: Option<super::element::Seen>,
+    /// Marked as it is drawn: the effects that move on their own in it.
+    seen: super::element::Watch,
     share: Option<crate::scene3d::Share>,
+}
+
+impl Shape {
+    /// A part that is its whole texture, `size` pixels with `radii`.
+    /// `tests::a_turned_part_is_cut_out_of_the_box_its_result_fills`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "an item's pixels, given to GL"
+    )]
+    pub(crate) fn of_part(size: Size<f64, Physical>, radii: [f32; 4]) -> Self {
+        let (w, h) = (size.w as f32, size.h as f32);
+        Self {
+            rect: [0.0, 0.0, w, h],
+            radii,
+            size: [w, h],
+        }
+    }
+}
+
+impl ScreenMap {
+    /// Where `crop` of a `texture` is read from at a position, the crop lying
+    /// over `dst` on the monitor.
+    /// `tests::a_turned_part_is_cut_out_of_the_box_its_result_fills`.
+    pub(crate) fn of_crop(
+        dst: Rectangle<i32, Physical>,
+        crop: Rectangle<f64, Buffer>,
+        texture: Size<i32, Buffer>,
+    ) -> Self {
+        let along = |dst: (i32, i32), crop: (f64, f64), texture: i32| {
+            let texture = f64::from(texture.max(1));
+            let mul = crop.1 / texture / f64::from(dst.1.max(1));
+            (
+                mul as f32,
+                (crop.0 / texture - f64::from(dst.0) * mul) as f32,
+            )
+        };
+        let (mul_x, add_x) = along(
+            (dst.loc.x, dst.size.w),
+            (crop.loc.x, crop.size.w),
+            texture.w,
+        );
+        let (mul_y, add_y) = along(
+            (dst.loc.y, dst.size.h),
+            (crop.loc.y, crop.size.h),
+            texture.h,
+        );
+        Self {
+            mul: [mul_x, mul_y],
+            add: [add_x, add_y],
+        }
+    }
 }
 
 impl Beneath {
@@ -226,6 +278,55 @@ impl Beneath {
 
     pub(crate) const fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// A slot's `result`, drawn for the upright box round a part that is
+    /// turned, cut to the part's own outline: `mesh` is the part where it is
+    /// drawn and `shape` its rounded rectangle. Only inside `clip`, when its
+    /// scene clips it. The id is the result's own.
+    /// `tests::a_turned_part_is_cut_out_of_the_box_its_result_fills`.
+    pub(crate) fn cut_out(
+        result: &crate::effect::element::EffectElement,
+        mesh: Mesh,
+        shape: Shape,
+        program: BeneathProgram,
+        clip: Option<Rectangle<i32, Physical>>,
+    ) -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let placement = result.placement();
+        let size = result.texture().size();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for value in mesh
+            .interleaved()
+            .iter()
+            .chain(&shape.rect)
+            .chain(&shape.radii)
+        {
+            value.to_bits().hash(&mut hasher);
+        }
+        let bounds = mesh.bounds();
+        let bounds = match clip {
+            Some(clip) => bounds.intersection(clip).unwrap_or_default(),
+            None => bounds,
+        };
+        Self {
+            id: result.id().clone(),
+            commit: crate::effect::element::looked(result.current_commit(), hasher.finish()),
+            bounds,
+            mesh,
+            map: ScreenMap::of_crop(
+                placement.dst,
+                crate::effect::element::src_of(placement, (size.w, size.h)),
+                size,
+            ),
+            texture: result.texture().clone(),
+            mask: shape,
+            alpha: placement.alpha,
+            program,
+            pixels: None,
+            seen: result.seen().clone(),
+            share: None,
+        }
     }
 
     pub(crate) fn new(
@@ -247,7 +348,11 @@ impl Beneath {
             alpha: alpha * under.opacity,
             program,
             pixels: None,
-            seen: under.seen.clone(),
+            seen: {
+                let mut seen = super::element::Watch::default();
+                seen.add(under.seen.clone());
+                seen
+            },
             share: None,
         }
     }
@@ -355,9 +460,7 @@ impl RenderElement<GlesRenderer> for Beneath {
         damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
-        if let Some(seen) = &self.seen {
-            seen.mark();
-        }
+        self.seen.mark();
         let map = [
             self.map.mul[0],
             self.map.mul[1],
@@ -601,6 +704,31 @@ mod tests {
                 rect: [0.0, 42.0, 600.0, 408.0],
                 radii: [0.0, 0.0, 12.0, 12.0],
                 size: [600.0, 450.0]
+            }
+        );
+    }
+
+    /// **A turned part is cut out of the box its result fills**: a result in
+    /// the corner of a texture with room, over a box on the monitor, is read
+    /// at the box's corner at its crop's and at the box's far corner at its
+    /// crop's end; and its shape is the whole of its own rectangle.
+    #[test]
+    fn a_turned_part_is_cut_out_of_the_box_its_result_fills() {
+        let map = ScreenMap::of_crop(
+            Rectangle::new((100, 40).into(), (200, 100).into()),
+            Rectangle::new((0.0, 50.0).into(), (100.0, 50.0).into()),
+            (400, 200).into(),
+        );
+        let near =
+            |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-5 && (b - d).abs() < 1e-5;
+        assert!(near(map.at((100.0, 40.0)), (0.0, 0.25)));
+        assert!(near(map.at((300.0, 140.0)), (0.25, 0.5)));
+        assert_eq!(
+            Shape::of_part((30.0, 20.0).into(), [4.0; 4]),
+            Shape {
+                rect: [0.0, 0.0, 30.0, 20.0],
+                radii: [4.0; 4],
+                size: [30.0, 20.0]
             }
         );
     }

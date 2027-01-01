@@ -423,6 +423,9 @@ impl std::fmt::Debug for Edit {
 /// or an edit. `None` for a key that does nothing there: a modifier, an
 /// arrow, a combination with Control, Alt or Super that is not an edit.
 ///
+/// A character of a sequence, a dead key and its letter, is composed by the
+/// caller (`crate::compose`).
+///
 /// Paste is not one of them: the clipboard belongs to a client behind the
 /// lock, and a lock that read it would have that client answering into the
 /// password field. Nor does a key repeat while held: a password is typed one
@@ -2423,6 +2426,21 @@ mod tests {
             .lock
             .as_ref()
             .is_some_and(crate::lock::Lock::is_native)
+    }
+
+    /// **A dead key types its letter into the password once**: two keys of a
+    /// sequence are the one character they are.
+    #[test]
+    fn a_dead_key_types_its_letter_into_the_password_once() {
+        let (_display, mut state, _shared) = solium(0);
+        state.compose = crate::compose::Compose::of("<apostrophe> <e> : \"é\"\n");
+        state.lock_natively();
+        let mut lengths = Vec::new();
+        for code in [48, 26, 26] {
+            tap(&mut state, &[code]);
+            lengths.push(state.lock_auth.length());
+        }
+        assert_eq!(lengths, [0, 1, 2]);
     }
 
     /// **Submit with the stand-in's yes unlocks, and its no counts an

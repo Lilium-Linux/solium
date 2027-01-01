@@ -57,6 +57,28 @@ pub(crate) struct Contact {
     hold: Option<(super::held::Hold, Point<f64, Logical>)>,
 }
 
+impl Contact {
+    /// Whether the finger is a scene's.
+    pub(crate) fn on_a_scene(&self) -> bool {
+        matches!(self.target, TouchTarget::Scene(_) | TouchTarget::Grab(_))
+    }
+
+    pub(crate) fn place(&self) -> (&str, Point<f64, Logical>) {
+        (&self.output, self.location)
+    }
+}
+
+/// Take a finger from the scene that has it, which hears it cancelled, for a
+/// drag that goes wherever the finger does from here.
+pub(crate) fn take_from_scene(state: &mut Solium, slot: i32) {
+    let Some(contact) = state.touches.get_mut(&slot) else {
+        return;
+    };
+    let target = std::mem::replace(&mut contact.target, TouchTarget::Client);
+    let (location, time) = (contact.location, state.touch_time);
+    deliver(state, &target, location, TouchKind::Cancel, slot, time);
+}
+
 /// The velocity fit's window: `input.touchscreen.velocity_window_ms`, or
 /// [`super::velocity::WINDOW_MS`].
 fn velocity_window(state: &Solium) -> u32 {
@@ -222,14 +244,7 @@ fn target(state: &mut Solium, location: Point<f64, Logical>) -> TouchTarget {
         }
         return TouchTarget::Lock;
     }
-    if let Some(grab) = state.hosted_grab.clone() {
-        let at = state
-            .on_scene(grab.surface, &grab.output, grab.area, location)
-            .map_or(location, |on| on.at);
-        let inside = state
-            .surfaces
-            .get(grab.surface)
-            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, at));
+    if let Some((grab, inside)) = state.grab_at(location) {
         if inside {
             return TouchTarget::Grab(ScenePress {
                 surface: grab.surface,
@@ -386,6 +401,7 @@ pub(crate) fn motion(
     match &contact.target {
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
+            let under = state.drag_over(location, under);
             // Smithay keeps the corner the finger went down by, and a finger
             // is nowhere but where it says: so it says the point that corner
             // makes the right one.

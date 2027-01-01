@@ -533,7 +533,7 @@ impl Solium {
     /// time had passed since `now` for the fade to show. See [`super::workspaces::SETTLED`], and
     /// `a_refused_close_gives_the_keyboard_back_to_the_window_it_brings_back`,
     /// which pins the progress-zero case rather than hoping for it.
-    fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
+    pub(super) fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
         /// How long the window takes to fade back in.
         const RETURN: std::time::Duration = std::time::Duration::from_millis(150);
         // **A let-go the close kept waiting is taken first, before the return
@@ -565,7 +565,16 @@ impl Solium {
         // `tests::real_client::reflow_on_close::transitions::a_refused_close_plays_its_effect_back`.
         let (took, easing) =
             present::way_back(pane, now).unwrap_or((RETURN, solium_animation::Curve::OutCubic));
-        if !pane.minimized() && !present::clear(pane, outer, now, took, easing) {
+        // One on its way back into an item, or there, comes out again.
+        // `tests::real_client::reflow_on_close::flights::a_refused_close_brings_the_window_out_again`.
+        let flown = !pane.minimized() && self.fly_out(id, now);
+        if !flown {
+            self.leave_home(id);
+        }
+        let Some(pane) = self.panes.get(id) else {
+            return true;
+        };
+        if !flown && !pane.minimized() && !present::clear(pane, outer, now, took, easing) {
             if let (Some(owed), Some(pane)) = (owed, self.panes.get_mut(id)) {
                 pane.owe_let_go(owed);
             }

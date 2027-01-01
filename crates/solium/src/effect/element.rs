@@ -294,6 +294,23 @@ pub(crate) struct EffectElement {
     seen: Watch,
 }
 
+/// `commit` and `look` as one commit, moved when either is.
+/// `tests::a_look_moves_the_commit_and_back`.
+pub(crate) fn looked(commit: CommitCounter, look: u64) -> CommitCounter {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    commit
+        .distance(Some(CommitCounter::default()))
+        .hash(&mut hasher);
+    look.hash(&mut hasher);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a hash, of which any bits will do"
+    )]
+    let commit = hasher.finish() as usize;
+    CommitCounter::from(commit)
+}
+
 /// Each damaged rectangle cut to `region`'s rectangles: what a result whose
 /// rule asked for its region draws, each pixel of it once, since the region
 /// is disjoint (`background_effect::disjoint`).
@@ -341,6 +358,11 @@ impl EffectElement {
     /// What it marks as it is drawn, which it no longer does ([`Watch::take`]).
     pub(crate) fn take_seen(&mut self) -> Watch {
         self.seen.take()
+    }
+
+    /// What it marks as it is drawn.
+    pub(crate) const fn seen(&self) -> &Watch {
+        &self.seen
     }
 
     /// Mark it drawn: what a crossfade, which draws its pictures itself,
@@ -412,6 +434,17 @@ impl EffectElement {
             return self;
         }
         self.cropped(corner_crop(size))
+    }
+
+    /// The same result, its commit moved by `look` as well: for one whose cut
+    /// may change with nothing run again and its box where it was, such as an
+    /// item's radius (`render::region_elements`).
+    /// `tests::a_look_moves_the_commit_and_back`.
+    pub(crate) fn looking(self, look: u64) -> Self {
+        Self {
+            commit: looked(self.commit, look),
+            ..self
+        }
     }
 
     /// Its texture, which a crossfade reads it from (`effect::crossfade`).
@@ -566,6 +599,19 @@ mod region_tests {
         drawn.add(taken);
         drawn.mark();
         assert!(any.load(Relaxed) && inner.take() && outer.take());
+    }
+
+    /// **A look moves a result's commit, and the same look does not**: a
+    /// commit run again under one look is another, and so is one look after
+    /// another under one commit.
+    #[test]
+    fn a_look_moves_the_commit_and_back() {
+        let mut commit = smithay::backend::renderer::utils::CommitCounter::default();
+        let first = super::looked(commit, 1);
+        assert_eq!(first, super::looked(commit, 1));
+        assert_ne!(first, super::looked(commit, 2));
+        commit.increment();
+        assert_ne!(first, super::looked(commit, 1));
     }
 
     #[test]

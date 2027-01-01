@@ -14,7 +14,7 @@ use std::sync::Arc;
 use solium_effects::describe::Described;
 use solium_effects::glsl::{self, Sources};
 use solium_effects::spec::{EffectSpec, Extent, GridSpec, Rung, Severity, Value};
-use solium_effects::stage::{Binding, Plan, Stage};
+use solium_effects::stage::{Binding, Plan, Stage, Step};
 
 use super::geometry::{self, Refusal};
 
@@ -1209,15 +1209,39 @@ impl<P: Clone> Host<P> {
         Ok(bound)
     }
 
-    /// [`Self::bind`]'s plans, and the key of every program they ask for, or
-    /// every problem that refused them; nothing is held. Every step's
-    /// `.frag` is linted before anything is asked for, so a refused binding
-    /// asks for nothing (`tests::a_stage_effect_swaps_in_only_once_every_step_compiled`).
-    fn bind_plans(
-        &mut self,
+    /// `name` bound with `overrides` again, its params' values alone changed
+    /// since a bind whose steps `known` finds: the program of each pass, and
+    /// whether it is the part's own. Nothing is read from disk, linted or
+    /// asked for, so a material's param may move on every frame; `None` when
+    /// a pass is not known, and it takes a whole [`Self::bind`].
+    /// `super::plan::tests::a_chain_bound_again_with_a_param_moved_keeps_its_programs`.
+    pub(crate) fn bind_known(
+        &self,
         name: &str,
         overrides: &[(String, Value)],
-    ) -> Result<(Bound, Vec<u64>), Vec<Problem>> {
+        known: &dyn Fn(&Step) -> Option<(u64, bool)>,
+    ) -> Option<Bound> {
+        let (mut bound, plans) = self.plans_of(name, overrides).ok()?;
+        let mut plan = plans.into_iter().next()?;
+        for step in plan.steps.iter_mut().chain(
+            plan.states
+                .iter_mut()
+                .flat_map(|state| state.steps.iter_mut()),
+        ) {
+            (step.key, step.per_part) = known(step)?;
+        }
+        bound.plans = vec![plan];
+        Some(bound)
+    }
+
+    /// `name` bound with `overrides`, and a plan for its configured version
+    /// and for each fallback rung, but for those this GPU has no format for;
+    /// the programs of their passes not looked up.
+    fn plans_of(
+        &self,
+        name: &str,
+        overrides: &[(String, Value)],
+    ) -> Result<(Bound, Vec<Plan>), Vec<Problem>> {
         let loaded = self.latest(name).ok_or_else(|| {
             vec![Problem::error(
                 name,
@@ -1227,7 +1251,7 @@ impl<P: Clone> Host<P> {
             )]
         })?;
         let file = loaded.file().to_owned();
-        let mut bound = loaded.bind(overrides).map_err(|problem| vec![problem])?;
+        let bound = loaded.bind(overrides).map_err(|problem| vec![problem])?;
         // Each plan to make: its root effect, its params, and which rung.
         let mut wanted = vec![(name.to_owned(), overrides.to_vec(), None::<String>)];
         for (index, rung) in loaded.spec().fallback.iter().enumerate() {
@@ -1280,6 +1304,19 @@ impl<P: Clone> Host<P> {
                     .to_owned(),
             )]);
         }
+        Ok((bound, plans))
+    }
+
+    /// [`Self::bind`]'s plans, and the key of every program they ask for, or
+    /// every problem that refused them; nothing is held. Every step's
+    /// `.frag` is linted before anything is asked for, so a refused binding
+    /// asks for nothing (`tests::a_stage_effect_swaps_in_only_once_every_step_compiled`).
+    fn bind_plans(
+        &mut self,
+        name: &str,
+        overrides: &[(String, Value)],
+    ) -> Result<(Bound, Vec<u64>), Vec<Problem>> {
+        let (mut bound, mut plans) = self.plans_of(name, overrides)?;
         let mut texts: HashMap<PathBuf, String> = HashMap::new();
         let mut asks = Vec::new();
         let mut errors = Vec::new();

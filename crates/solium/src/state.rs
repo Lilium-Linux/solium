@@ -104,6 +104,7 @@ mod bodies;
 mod close;
 mod commands;
 mod detail;
+mod flights;
 mod frames;
 mod handlers;
 mod handover;
@@ -117,12 +118,16 @@ mod monitors;
 mod open;
 mod placement;
 mod pointer_hold;
+mod popouts;
 mod press;
+pub(crate) mod regions;
 mod resize_bridge;
 mod round;
 pub(crate) mod snapshot;
+mod thumbnails;
 mod transitions;
 mod trees;
+mod window_scenes;
 pub(crate) mod window_state;
 mod workspaces;
 mod x11;
@@ -206,6 +211,9 @@ pub(crate) struct ScenePress {
 #[derive(Default, Debug)]
 pub(crate) struct ClientState {
     pub(crate) compositor_state: CompositorClientState,
+    /// The scene that is this client's window, by its name, for a client that
+    /// is Solium itself (`crate::window_scene`).
+    pub(crate) windowed: Option<String>,
 }
 impl smithay::reexports::wayland_server::backend::ClientData for ClientState {}
 
@@ -289,6 +297,15 @@ pub(crate) struct Solium {
     pub(crate) timers: crate::timers::Timers,
     /// The programs that asked something with `solium msg`, and wait.
     pub(crate) calls: crate::calls::Calls,
+    /// What the configuration tells every scene, and the scenes that asked
+    /// it something and wait (#474).
+    pub(crate) data: crate::models::data::Data,
+    /// The clipboard and the drags scenes and applications share.
+    pub(crate) exchange: crate::exchange::Exchange,
+    /// Every window that is an item of a scene too (`crate::flight`).
+    pub(crate) flights: flights::Flights,
+    /// Every scene that is an ordinary window (`window`).
+    pub(crate) windowed: crate::window_scene::Windows,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -348,6 +365,11 @@ pub(crate) struct Solium {
     /// `focus = false`, #56). Gone with the window.
     /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
     pub(crate) by_hand: std::collections::HashSet<u64>,
+
+    /// Windows no thumbnail shows (`private`, a window rule's
+    /// `private = true`). Gone with the window.
+    /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`.
+    pub(crate) private: std::collections::HashSet<u64>,
 
     /// Which toplevels are told they are activated. See `activation`.
     activated: activation::Activated,
@@ -447,6 +469,8 @@ pub(crate) struct Solium {
     /// built for every script event -- every window move, every focus change.
     /// Refreshed where it changes instead, which is one place.
     pub(crate) keyboard: crate::keymap::State,
+    /// The dead keys and sequences of what is typed into a scene.
+    pub(crate) compose: crate::compose::Compose,
     /// The layout and the locks as the configuration and the scenes were last
     /// told them: `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
     pub(crate) keyboard_told: crate::keyboard_change::Told,
@@ -984,6 +1008,9 @@ pub(crate) struct Solium {
     pub(crate) rules: crate::effect::rules::Rules,
     /// Every rule's chain, bound at config load, by its key.
     pub(crate) chains: crate::effect::plan::Chains,
+    /// The items of the hosted scenes the compositor draws something for
+    /// (#199): `state/regions.rs`.
+    pub(crate) regions: regions::Regions,
     /// The slots on their way in or out, for a rule with a `fade`, kept from
     /// one pass to the next by `render::build_slots`.
     /// `effect::fade::tests::a_slot_fades_in_as_its_rule_comes_and_out_as_it_goes`,
@@ -1023,6 +1050,8 @@ pub(crate) struct Solium {
     /// Every menu, panel, layer surface and drag that stands bent
     /// (`effects.bend`).
     pub(crate) parts: crate::bend::Parts,
+    /// What the scenes' `Thumbnail`s show.
+    pub(crate) thumbnails: crate::thumbnail::Thumbnails,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -1638,6 +1667,10 @@ impl Solium {
             runs: crate::runs::Runs::default(),
             timers: crate::timers::Timers::default(),
             calls: crate::calls::Calls::default(),
+            data: crate::models::data::Data::default(),
+            exchange: crate::exchange::Exchange::default(),
+            flights: flights::Flights::default(),
+            windowed: crate::window_scene::Windows::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),
@@ -1669,6 +1702,7 @@ impl Solium {
             groups: crate::group::Groups::default(),
             keymap: None,
             keyboard: crate::keymap::State::initial(),
+            compose: crate::compose::Compose::default(),
             keyboard_told: crate::keyboard_change::Told::default(),
             text_inputs: crate::text_input::TextInputs::new(&display_handle),
             session_lock_state: crate::lock::state(&display_handle),
@@ -1726,6 +1760,7 @@ impl Solium {
             problems_told: 0,
             rules: crate::effect::rules::Rules::default(),
             chains: crate::effect::plan::Chains::default(),
+            regions: regions::Regions::default(),
             slot_fades: crate::effect::fade::Fades::default(),
             moving_effects: std::sync::Arc::default(),
             rules_generation: 0,
@@ -1736,6 +1771,8 @@ impl Solium {
             xrays: crate::effect::xray::Xrays::default(),
             scene_captures: crate::keyed::Scenes::default(),
             parts: crate::bend::Parts::default(),
+            thumbnails: crate::thumbnail::Thumbnails::default(),
+            private: std::collections::HashSet::new(),
             memos: crate::effect::memo::Memos::default(),
             warm: {
                 let mut warm = crate::warm::Warm::default();
@@ -2153,6 +2190,11 @@ impl Solium {
         real: Rectangle<i32, Logical>,
         now: std::time::Duration,
     ) -> Frame {
+        // One that is an item of a scene too is drawn as the body of both,
+        // and not at all once it is the item again (`crate::flight`).
+        if let Some(frame) = self.flight_frame(pane.id(), now) {
+            return frame;
+        }
         let mut own = present::frame(pane, real, now);
         if !self.bodies.idle() {
             own = self.bodies.carry(pane.id().get(), now, own);
@@ -2170,7 +2212,7 @@ impl Solium {
                 anchor: present::Anchor::Own,
             });
         }
-        if self.minimized_away(pane, now) {
+        if self.minimized_away(pane, now) || self.is_home(pane.id()) {
             frame.with_opacity(0.0)
         } else {
             frame
@@ -2466,7 +2508,9 @@ impl Solium {
         let ready: Vec<crate::pane::PaneId> = self
             .panes
             .iter()
-            .filter(|pane| pane.has_scene())
+            // One whose scene is the window, and not what stood in for one,
+            // keeps it.
+            .filter(|pane| pane.has_scene() && !pane.hosts())
             .filter(|pane| {
                 pane.client()
                     .is_some_and(|window| self.client_ready(window))
@@ -3170,7 +3214,10 @@ impl Solium {
             })
             .find(|(surface, area)| {
                 self.on_scene(surface.id(), output, *area, location)
-                    .is_some_and(|on| surface.hit(output, *area, on.at).claims(asking))
+                    .is_some_and(|on| match asking {
+                        Asking::Drop => surface.takes_drop(output, *area, on.at),
+                        _ => surface.hit(output, *area, on.at).claims(asking),
+                    })
             })
             .map(|(surface, area)| (surface.id(), area))
     }

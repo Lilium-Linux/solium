@@ -3490,6 +3490,7 @@ fn a_point_nothing_covers_still_descends() {
 mod real_client;
 
 mod calls;
+mod scenes;
 
 /// **#100, the Wayland half: a menu near a screen edge was drawn off it.**
 ///
@@ -3874,7 +3875,7 @@ fn every_paste_asked_for_before_a_pass_waits_for_it_in_order() {
             mime.to_owned(),
             std::os::fd::OwnedFd::from(ours),
             seat,
-            &(),
+            &crate::exchange::Held::X11,
         );
         readers.push(theirs);
     }
@@ -3923,6 +3924,10 @@ fn both_loops_serve_what_wayland_clients_paste_from_x11() {
         assert!(
             source.contains("crate::xwayland::settle_selection("),
             "{backend}'s loop never serves a paste from an X11 client"
+        );
+        assert!(
+            source.contains("crate::exchange::settle("),
+            "{backend}'s loop never gives a scene the clipboard"
         );
     }
 }

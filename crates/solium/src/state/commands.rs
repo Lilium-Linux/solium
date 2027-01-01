@@ -655,6 +655,14 @@ impl Solium {
                         self.by_hand.remove(&id);
                     }
                 }
+                Command::Private { id, on } => {
+                    if on && self.panes.by_script_id(id).is_some() {
+                        self.private.insert(id);
+                    } else {
+                        self.private.remove(&id);
+                    }
+                    self.redraw = true;
+                }
                 Command::Place {
                     id,
                     rect,
@@ -1066,6 +1074,11 @@ impl Solium {
                 Command::WindowDecoration { id, name } => self.style_window(id, name, now),
                 Command::PaneBuild(budget) => self.decorations.set_budget(budget),
                 Command::PaneChange(change) => self.decorations.set_change(change),
+                Command::SceneWindow(window) => self.open_window_scene(*window),
+                Command::SceneWindowGone(name) => self.close_window_scene(&name),
+                Command::WindowMorph { id, name } => self.name_flight(id, name),
+                Command::Morph(settings) => self.flights.settings = settings,
+                Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {
                         self.redraw = true;
@@ -1133,6 +1146,13 @@ impl Solium {
                         .map(Option::as_deref)
                         .map_err(String::as_str),
                 ),
+                // One equal to what is there asks for no frame.
+                Command::Publish { name, value } => {
+                    self.redraw |= self.data.publish(name, value);
+                }
+                Command::AnswerScene { id, outcome } => {
+                    self.redraw |= self.data.answer(id, outcome);
+                }
                 Command::LockNow => {
                     self.lock_now();
                 }
@@ -1704,6 +1724,10 @@ impl Solium {
                 // over is not left on screen
                 // (`decoration::tests::a_reload_starts_the_frames_values_afresh`).
                 self.decorations.clear_values(&mut self.panes);
+                // And what it published to the scenes, unless the new one
+                // publishes it too
+                // (`crate::models::data::tests::a_reload_takes_away_what_is_not_published_again`).
+                self.data.reloading();
                 self.forget_stack_and_borders();
                 crate::input::operation::forget(self);
                 // Likewise: the old declaration is the previous session's,
@@ -2304,6 +2328,10 @@ impl Solium {
         // (`tests::a_replaced_style_holds_only_its_own_programs`).
         self.effects.hold(self.chains.programs());
         self.list_style_problems(problems);
+        // The scenes' materials with them: what has the rules bound again, an
+        // effect edited or the formats found, is as true of these.
+        // `tests::real_client::regions::a_material_is_bound_again_with_the_rules`.
+        self.rebind_materials();
         self.redraw = true;
     }
 

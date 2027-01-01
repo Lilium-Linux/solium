@@ -22,6 +22,7 @@ impl Solium {
     /// `tests::real_client::reflow_on_close::minimize::a_minimized_window_is_drawn_until_its_present_lands`.
     pub(crate) fn minimized_away(&self, pane: &Pane, now: Duration) -> bool {
         pane.minimized()
+            && !self.flies(pane.id())
             && (pane.leaving() || !(present::playing(pane, now) || pane.shown_minimized()))
     }
 
@@ -66,6 +67,13 @@ impl Solium {
             .collect();
         if members.is_empty() {
             return;
+        }
+        // One that is an item of a scene goes back into it, from where it is
+        // drawn while it still is.
+        // `tests::real_client::reflow_on_close::flights::a_minimized_window_goes_into_its_item`.
+        let now = self.clock.now();
+        for (member, _) in &members {
+            self.fly_back(*member, now);
         }
         for (member, window) in &members {
             if let Some(held) = self.panes.get_mut(*member) {
@@ -143,6 +151,12 @@ impl Solium {
         self.redraw = true;
         for member in &members {
             self.trigger_unminimized(*member);
+        }
+        let now = self.clock.now();
+        for member in &members {
+            if !self.fly_out(*member, now) {
+                self.leave_home(*member);
+            }
         }
         self.repoint_clients();
     }

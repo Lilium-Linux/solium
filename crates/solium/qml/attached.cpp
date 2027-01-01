@@ -1,4 +1,6 @@
 #include "attached.h"
+
+#include "data.h"
 #include "notifications.h"
 #include "audio.h"
 #include "tray.h"
@@ -9,6 +11,7 @@
 #include "keyboard.h"
 #include "lock.h"
 #include "rows.h"
+#include "thumbnail.h"
 
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlEngine>
@@ -133,6 +136,13 @@ SoliumMonitor *solium_monitor_row(const QString &name)
 
 SoliumHosting::~SoliumHosting()
 {
+    solium_morph_forget(this);
+    for (SoliumPopout *popout : std::as_const(popouts)) {
+        popout->detach();
+    }
+    if (inside != nullptr) {
+        inside->setItem(nullptr);
+    }
     for (const QPointer<SoliumGrab> &grab : grabs) {
         if (grab != nullptr) {
             grab->detach();
@@ -142,6 +152,9 @@ SoliumHosting::~SoliumHosting()
         if (keyboard != nullptr) {
             keyboard->detach();
         }
+    }
+    for (SoliumAttached *region : regions) {
+        region->detachRegion();
     }
 }
 
@@ -408,6 +421,18 @@ SoliumDirs *SoliumAttached::dirs() const
     return &SoliumDirs::instance();
 }
 
+SoliumMorph *SoliumAttached::morph()
+{
+    if (m_morph == nullptr) {
+        auto *item = qobject_cast<QQuickItem *>(m_item);
+        m_morph = new SoliumMorph(item, item != nullptr ? solium_hosting_of(m_item) : nullptr);
+        if (item == nullptr) {
+            m_morph->setParent(this);
+        }
+    }
+    return m_morph;
+}
+
 SoliumKeyboard *SoliumAttached::keyboard()
 {
     /* On an item, the item's. On a Qt Quick Controls `Popup`, which is no
@@ -450,22 +475,6 @@ SoliumCursor *SoliumAttached::cursor()
     return m_cursor;
 }
 
-void SoliumAttached::setRegion(const QString &region)
-{
-    if (region != m_region) {
-        m_region = region;
-        emit regionChanged();
-    }
-}
-
-void SoliumAttached::setMaterial(const QVariant &material)
-{
-    if (material != m_material) {
-        m_material = material;
-        emit materialChanged();
-    }
-}
-
 void SoliumAttached::send(const QString &action, const QJSValue &data)
 {
     /* A scene that is not hosted has no surface to send from, so nothing is
@@ -487,6 +496,34 @@ void SoliumAttached::send(const QString &action, const QJSValue &data)
         {QStringLiteral("data"),
          QJsonValue::fromVariant(data.toVariant(QJSValue::ConvertJSObjects))}};
     hosting->actions.append({action, QJsonDocument(wrapped).toJson(QJsonDocument::Compact)});
+}
+
+QObject *SoliumAttached::data() const
+{
+    return solium_data_of(m_item);
+}
+
+void SoliumAttached::request(const QString &action, const QJSValue &data, const QJSValue &callback)
+{
+    /* A scene no one hosts, the lock's and the pointer's among them, has no
+     * one to ask, and is told so at once.
+     * `qml::data::tests::a_lock_scene_reads_no_published_value`. */
+    const SoliumHosting *hosting = solium_hosting_of(m_item);
+    if (hosting == nullptr || solium_data_redacted(m_item)) {
+        if (callback.isCallable()) {
+            callback.call({QJSValue(QJSValue::UndefinedValue),
+                           QJSValue(QStringLiteral("no one answers a scene that is not a "
+                                                   "sol.surface's or a pane's"))});
+        }
+        return;
+    }
+    const SoliumMonitor *on = monitor();
+    solium_ask(this, on != nullptr ? on->name() : QString(), action, data, callback);
+}
+
+void SoliumAttached::startDrag(const QJSValue &data, const QJSValue &callback)
+{
+    request(QStringLiteral("solium:drag"), data, callback);
 }
 
 SoliumMonitor *SoliumAttached::monitor() const
@@ -680,7 +717,8 @@ int own_claim(QQuickItem *item, const QPointF &local)
 
 int solium_claim_at(QQuickItem *item, const QPointF &scene_point)
 {
-    if (item == nullptr || !item->isVisible() || item->opacity() <= 0.0 || !item->isEnabled()) {
+    if (item == nullptr || !item->isVisible() || item->opacity() <= 0.0 || !item->isEnabled()
+        || solium_morph_away(item)) {
         return 0;
     }
     const QPointF local = item->mapFromScene(scene_point);
@@ -721,6 +759,9 @@ void solium_qml_register_types()
     /* `Solium.keyboard`'s group, nameless for the same reason.
      * `qml::hosted::tests::a_field_that_wants_the_keyboard_reports_its_claims`. */
     qmlRegisterAnonymousType<SoliumKeyboard>(SOLIUM_NATIVE_URI, 1);
+    /* `Solium.morph`'s group, nameless for the same reason.
+     * `qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`. */
+    qmlRegisterAnonymousType<SoliumMorph>(SOLIUM_NATIVE_URI, 1);
     /* `Solium.cursor`'s group, nameless for the same reason.
      * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`. */
     qmlRegisterAnonymousType<SoliumCursor>(SOLIUM_NATIVE_URI, 1);
@@ -730,6 +771,12 @@ void solium_qml_register_types()
     /* Named, since a scene writes one: `Grab { ... }`.
      * `qml::hosted::tests::a_grab_is_held_while_active_and_dismissed_on_request`. */
     qmlRegisterType<SoliumGrab>(SOLIUM_NATIVE_URI, 1, 0, "Grab");
+    /* `Thumbnail { window: row.id }`: a window, a monitor or a workspace, live.
+     * `qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`. */
+    qmlRegisterType<SoliumThumbnail>(SOLIUM_NATIVE_URI, 1, 0, "Thumbnail");
+    /* `Popout { open: ...; Menu { } }`: a scene of its own beside an item.
+     * `qml::popout::tests::what_is_in_a_popout_is_a_scene_of_its_own`. */
+    qmlRegisterType<SoliumPopout>(SOLIUM_NATIVE_URI, 1, 0, "Popout");
     /* `Keyboard`, unqualified like `Theme`, in every scene.
      * `models::keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`. */
     qmlRegisterSingletonInstance(SOLIUM_NATIVE_URI, 1, 0, "Keyboard", solium_keyboard());
@@ -800,6 +847,9 @@ void solium_qml_name_scope(QQmlContext *context, bool redacted)
         QQmlEngine::setObjectOwnership(store, QQmlEngine::CppOwnership);
         return store;
     };
+    if (redacted) {
+        solium_data_redact(context);
+    }
     context->setContextProperty(QStringLiteral("Windows"), rows(SOLIUM_QML_ROWS_WINDOWS));
     context->setContextProperty(QStringLiteral("Workspaces"), rows(SOLIUM_QML_ROWS_WORKSPACES));
     context->setContextProperty(QStringLiteral("Apps"), rows(SOLIUM_QML_ROWS_APPS));

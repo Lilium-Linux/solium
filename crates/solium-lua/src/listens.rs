@@ -87,7 +87,8 @@ pub fn listens(lua: &Lua) -> Vec<String> {
             })
         })
         .map(|(_, event)| (*event).to_owned())
-        .chain(answers_calls(lua).then(|| "called".to_owned()))
+        .chain(answers(lua, "_calls").then(|| "called".to_owned()))
+        .chain(answers(lua, "_answers").then(|| "scene-asked".to_owned()))
         .chain(RUNTIME.iter().map(|event| (*event).to_owned()))
         .collect();
     names.sort_unstable();
@@ -95,12 +96,13 @@ pub fn listens(lua: &Lua) -> Vec<String> {
     names
 }
 
-/// Whether a `sol.ipc` answers anything, so a program that calls a
-/// configuration with none is told so by the compositor.
-fn answers_calls(lua: &Lua) -> bool {
+/// Whether a `sol.ipc` (`_calls`) or a `sol.answer` (`_answers`) answers
+/// anything, so a program or a scene that asks a configuration with none is
+/// told so by the compositor.
+fn answers(lua: &Lua, kept: &str) -> bool {
     lua.globals()
         .get::<Table>("sol")
-        .and_then(|sol| sol.get::<Table>("_calls"))
+        .and_then(|sol| sol.get::<Table>(kept))
         .is_ok_and(|calls| calls.pairs::<Value, Value>().next().is_some())
 }
 
@@ -142,6 +144,8 @@ mod tests {
         given.push("save-stores");
         // For `sol.ipc`, and no `sol.on`.
         given.push("called");
+        // For `sol.answer`, and no `sol.on`.
+        given.push("scene-asked");
         given.sort_unstable();
         let machine = given.iter().filter(|event| **event == "service").count();
         assert_eq!(machine, crate::api::services::MACHINE.len());

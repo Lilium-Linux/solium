@@ -11,10 +11,12 @@
 #ifndef SOLIUM_QML_ATTACHED_H
 #define SOLIUM_QML_ATTACHED_H
 
+#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QPointer>
+#include <QtCore/QPointF>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -29,7 +31,9 @@
 #include <utility>
 
 #include "drag.h"
+#include "morph.h"
 #include "pointer.h"
+#include "popout.h"
 
 class QQmlContext;
 
@@ -255,6 +259,8 @@ private:
     bool m_let_go = false;
 };
 
+class SoliumAttached;
+
 /* What one hosted scene carries beside its object tree.
  * `qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`,
  * `qml::hosted::tests::a_scene_reserve_is_reported_once_per_change`. */
@@ -295,6 +301,34 @@ struct SoliumHosting
      * order, each with its data as `{"data": ...}` JSON. Ruling 15.
      * `qml::hosted::tests::solium_send_queues_every_action_with_its_data_in_order`. */
     QList<QPair<QString, QByteArray>> actions;
+    /* Every item of the scene the compositor draws something for: one named
+     * by `Solium.region` or given a `Solium.material` (region.cpp). In the
+     * order each first was.
+     * `qml::region::tests::a_region_is_where_its_item_is_drawn`. */
+    QList<SoliumAttached *> regions;
+    /* Whether the regions must be read though Qt has not marked the scene
+     * dirty: a name, a material or a radius changed, which changes no pixel
+     * of the scene's own.
+     * `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`. */
+    bool regions_dirty = false;
+    /* How high the scene is drawn over the others of its monitor, and where
+     * it begins there: what a thing going from one scene to another goes by
+     * (morph.h). */
+    int height = 0;
+    QPointF origin;
+    /* Whether the scene is a window (`sol.window`), how much of the window is
+     * out of the item it comes from, 0 to 1, and whether it is on its way:
+     * what every `Solium.morph` of it says. */
+    bool windowed = false;
+    double way = 1.0;
+    bool on_its_way = false;
+    /* What is drawn under the scene for the flight it is an end of
+     * (flight.cpp). */
+    QHash<QString, QPointer<QQuickItem>> lifted;
+    /* Its Popouts, open or not (popout.h). */
+    QList<SoliumPopout *> popouts;
+    /* What the scene is in, when it is a popout's. */
+    QPointer<SoliumPopout> inside;
 };
 
 /* What `sol.status` last set, for `Solium.status`: one per process, made on
@@ -377,15 +411,32 @@ class SoliumAttached : public QObject
     /* `Solium.drag`: what an application drags, as the compositor publishes
      * it. `qml::drag::tests::a_published_drag_reaches_solium_drag`. */
     Q_PROPERTY(SoliumDrag *drag READ drag CONSTANT)
-    /* `Solium.region` and `Solium.material`: accepted on every item and read
-     * by nothing yet; `Solium.materialState` is "off" until materials exist
-     * (#199), so a scene shows its plain drawing.
-     * `qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`. */
+    /* `Solium.data`: what `sol.publish` set, one property a name, undefined
+     * for a name nothing has published (#474).
+     * `qml::data::tests::only_what_reads_a_name_hears_it_change`. */
+    Q_PROPERTY(QObject *data READ data CONSTANT)
+    /* `Solium.region`: a name for this item, which a rule of the user's
+     * names as `region:<name>`. `Solium.material`: an effect the compositor
+     * draws behind the item, inside its rounded shape, wherever it is this
+     * frame; an effect's name, a link or a chain, as a rule's `effect` is.
+     * `Solium.radius`: its corners, a number or four of them (top-left,
+     * top-right, bottom-right, bottom-left); the item's own `radius` when it
+     * is not given. `Solium.materialState`: "full" while something is drawn
+     * behind the item and "off" while nothing is, when a scene shows its
+     * plain drawing (#199).
+     * `qml::region::tests::a_region_is_where_its_item_is_drawn`,
+     * `qml::region::tests::an_items_radius_is_its_regions`. */
     Q_PROPERTY(QString region READ region WRITE setRegion NOTIFY regionChanged)
     Q_PROPERTY(QVariant material READ material WRITE setMaterial NOTIFY materialChanged)
-    Q_PROPERTY(QString materialState READ materialState CONSTANT)
+    Q_PROPERTY(QVariant radius READ radius WRITE setRadius NOTIFY radiusChanged)
+    /* `Solium.morph`: this item is where a thing is that is an item in
+     * another scene too, and goes from the one to the other (morph.h).
+     * `qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`. */
+    Q_PROPERTY(SoliumMorph *morph READ morph CONSTANT)
+    Q_PROPERTY(QString materialState READ materialState NOTIFY materialStateChanged)
 public:
     explicit SoliumAttached(QObject *item);
+    ~SoliumAttached() override;
     SoliumMonitor *monitor() const;
     SoliumSurfaceInfo *surface() const;
     QVariant input() const;
@@ -394,9 +445,11 @@ public:
      * `qml::hosted::tests::the_item_tree_decides_what_a_point_claims`. */
     int inputClaim() const { return m_input; }
     SoliumKeyboard *keyboard();
+    SoliumMorph *morph();
     QString status() const;
     QVariantMap groups() const;
     SoliumDirs *dirs() const;
+    QObject *data() const;
     SoliumCursor *cursor();
     SoliumDrag *drag() const { return solium_drag(); }
     /* The object's `Solium.cursor` if anything has made it, else null.
@@ -406,12 +459,45 @@ public:
     void setRegion(const QString &region);
     QVariant material() const { return m_material; }
     void setMaterial(const QVariant &material);
-    QString materialState() const { return QStringLiteral("off"); }
+    QVariant radius() const { return m_radius; }
+    void setRadius(const QVariant &radius);
+    QString materialState() const
+    {
+        return m_drawn ? QStringLiteral("full") : QStringLiteral("off");
+    }
+    /* What region.cpp reads of it: its item, its number, which no other
+     * item of the process has, its material as JSON and how many times that
+     * changed. */
+    QQuickItem *regionItem() const;
+    unsigned int regionId() const { return m_region_id; }
+    const QByteArray &materialJson() const { return m_material_json; }
+    unsigned long long materialRevision() const { return m_material_revision; }
+    /* What its item, a `Thumbnail`, is a picture of (thumbnail.h). */
+    const QByteArray &picture() const { return m_picture; }
+    void setPicture(const QByteArray &picture);
+    /* What the region's item is changed in a way that draws nothing. */
+    void readAgain() { registerRegion(); }
+    /* Whether something is drawn behind it, as the compositor found. */
+    void setDrawn(bool drawn);
+    /* Its scene's hosting record is going, before it is. */
+    void detachRegion() { m_hosting = nullptr; }
     /* `Solium.send(action, data)`: a named action with data, an object, a
      * value or nothing, queued for the compositor, which hands it to Lua at
      * its next settle, after every one sent before it. Ruling 15.
      * `qml::hosted::tests::solium_send_queues_every_action_with_its_data_in_order`. */
     Q_INVOKABLE void send(const QString &action, const QJSValue &data = QJSValue());
+    /* `Solium.request(action, data, callback)`: as `send`, and `callback` is
+     * called with what the configuration answers, `callback(value, error)`
+     * (#474).
+     * `qml::data::tests::a_request_is_queued_and_its_callback_hears_the_answer`. */
+    Q_INVOKABLE void request(const QString &action, const QJSValue &data = QJSValue(),
+                             const QJSValue &callback = QJSValue());
+    /* `Solium.startDrag({ text, uris }, callback)`, while the item is pressed:
+     * what is in it goes with the pointer, or the finger, to whatever
+     * application or scene takes it, and `callback` is called with "copy",
+     * "move", or "" when nothing took it (#369).
+     * `state::tests::real_client::exchange::a_file_dragged_out_of_a_scene_is_dropped_on_an_application`. */
+    Q_INVOKABLE void startDrag(const QJSValue &data, const QJSValue &callback = QJSValue());
 
 signals:
     void inputChanged();
@@ -419,14 +505,25 @@ signals:
     void groupsChanged();
     void regionChanged();
     void materialChanged();
+    void radiusChanged();
+    void materialStateChanged();
 
 private:
+    void registerRegion();
     QObject *m_item;
     int m_input = -1;
     SoliumKeyboard *m_keyboard = nullptr;
     SoliumCursor *m_cursor = nullptr;
+    SoliumMorph *m_morph = nullptr;
     QString m_region;
     QVariant m_material;
+    QByteArray m_material_json;
+    unsigned long long m_material_revision = 0;
+    QByteArray m_picture;
+    QVariant m_radius;
+    bool m_drawn = false;
+    unsigned int m_region_id = 0;
+    SoliumHosting *m_hosting = nullptr;
 };
 
 /* The name `Solium` in QML. It exists only to carry the attached object.

@@ -541,6 +541,22 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Whether window `id` is kept out of every thumbnail.
+    // `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`.
+    sol.set(
+        "private",
+        lua.create_function(|lua, (id, on): (u64, Option<bool>)| {
+            with_pending(lua, |pending| {
+                pending.push(solium_wm_protocol::Command::Private(
+                    solium_wm_protocol::WindowFlag {
+                        id,
+                        on: on.unwrap_or(true),
+                    },
+                ));
+            })
+        })?,
+    )?;
+
     sol.set(
         "toggle_maximize",
         lua.create_function(|lua, id: Option<u64>| {

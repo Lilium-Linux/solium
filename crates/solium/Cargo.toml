@@ -144,6 +144,14 @@ pipewire = "0.10"
 # lockfile with this feature through smithay's `xwayland`, which keeps its own
 # connection private, so this only adds an edge to the graph.
 x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+# The client side of `crate::window_scene`: a scene that is an ordinary
+# window is one of a client in this process, so that everything that knows a
+# window knows it. And the real clients of the tests. Both already resolve to
+# these versions with these features, through `wl-probe` and smithay.
+# `staging` is `wp_single_pixel_buffer_v1`, and, with `unstable`, what the
+# tests speak.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
 [build-dependencies]
 # Qt Quick is hosted in-process, so a small C++ shim is compiled in. See
@@ -165,23 +173,6 @@ solium-json = { path = "../json", features = ["lua"] }
 # so each of them crosses the protocol without starting a process: the only
 # place this crate links it.
 solium-lua = { path = "../solium-lua" }
-# A real Wayland client, for `state::tests::scale_resend`. `Window` only
-# wraps a real `ToplevelSurface`, and nothing fabricates one except a client
-# actually asking for one over the wire -- `wl-probe` (see its own
-# `Cargo.toml`) exists for the identical reason. Both already resolve to
-# these versions with these features in the lockfile, since `wl-probe`
-# depends on them too; this only adds an edge to a graph that does not change.
-#
-# `staging` because `wp_single_pixel_buffer_v1` (and `xdg_dialog_v1`, which the
-# tests were already using) live there. It was reaching these tests anyway,
-# unified in through smithay's own dependency on the crate; stating it means
-# they compile because they asked for it, not because smithay happens to.
-wayland-client = "0.31"
-#
-# `unstable` for `zwp_idle_inhibit_v1`, which the #54 tests hold a film
-# awake with. Already on for this crate through smithay's own dependency, so,
-# as with `staging`, the lockfile does not change.
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 # The client halves of two wlroots protocols, both for tests. `zwlr_screencopy_v1`
 # is for the test that a capture is refused while the session is locked.
 # `zwlr_layer_shell_v1` gives the #92 tests a bar: maximise fills the work area

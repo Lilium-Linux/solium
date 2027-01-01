@@ -285,7 +285,7 @@ fn of_two_windows_that_cross_the_nearer_there_takes_the_press() {
     );
 }
 
-fn pose(desk: &mut Desk, name: &str, member: Member, pose: Pose, backface: bool) {
+pub(super) fn pose(desk: &mut Desk, name: &str, member: Member, pose: Pose, backface: bool) {
     let now = desk.state.clock.now();
     desk.state.groups.declare(
         name,
@@ -311,7 +311,7 @@ fn pose(desk: &mut Desk, name: &str, member: Member, pose: Pose, backface: bool)
 
 /// A wall on the left of a room, seen from the middle of a 1920 by 1080
 /// screen: turned to face the middle, its far end away from the viewer.
-fn wall() -> Pose {
+pub(super) fn wall() -> Pose {
     Pose {
         translate: [-500.0, 0.0, -900.0],
         rotate: [0.0, 60.0, 0.0],

@@ -462,6 +462,24 @@ impl Scripts {
         )
     }
 
+    /// A scene asked for something and waits (#474): answered by
+    /// `answer-scene`, in time or not.
+    pub(crate) fn scene_asked(
+        &mut self,
+        ask: crate::qml::data::Ask,
+        snapshot: Snapshot,
+    ) -> Outcome {
+        self.notice(
+            snapshot,
+            wire::Event::SceneAsked(wire::SceneAsk {
+                id: ask.id,
+                monitor: ask.monitor,
+                action: ask.action,
+                data: ask.data.render(),
+            }),
+        )
+    }
+
     /// What the configuration's reads, writes and watches came to (#473),
     /// in the order heard.
     pub(crate) fn files_heard(

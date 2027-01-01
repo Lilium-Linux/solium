@@ -964,6 +964,51 @@ interface commands {
         on: bool,
     }
 
+    /// A value every scene reads as `Solium.data.<name>`.
+    record published {
+        /// A plain identifier: letters, digits and `_`, and no digit first.
+        name: string,
+        /// The value, as JSON text; none takes the name away.
+        value: option<string>,
+    }
+
+    /// What a `scene-asked` came to.
+    record scene-answer {
+        /// The request's id.
+        id: u64,
+        /// What the scene is handed, as JSON text; none for nothing.
+        value: option<string>,
+        /// Why the request came to nothing, when it did.
+        error: option<string>,
+    }
+
+    /// A QML scene that is an ordinary window: placed, tiled, focused and
+    /// closed as an application's is, in the frame of its style.
+    record scene-window {
+        /// Its name, which is how it is changed and closed, and what the
+        /// `surface-action` events of its scene say as the surface.
+        name: string,
+        /// The QML file it is.
+        scene: string,
+        title: string,
+        app-id: string,
+        /// How large it opens, in logical pixels, when nothing else says.
+        width: u32,
+        height: u32,
+        /// Its properties, as a JSON object: what the scene reads.
+        properties: string,
+        /// The thing it is an end of, as `window-morph` names one.
+        morph: option<string>,
+    }
+
+    /// The thing a window is an end of.
+    record window-morph {
+        id: u64,
+        /// The name an item of a scene has as its `Solium.morph.name`; none
+        /// for a window that opens and closes as any other.
+        name: option<string>,
+    }
+
     /// One thing asked of the compositor.
     variant command {
         /// A settings section, as a document: `idle`, `input`, `effects`,
@@ -1181,5 +1226,26 @@ interface commands {
         /// that only needs a window moved has no use for it: a motion or a
         /// body is the compositor's to draw.
         frame-clock(frame-clock),
+        /// Publish a value to every scene, as `Solium.data.<name>`. Only
+        /// what changed is told to the scenes, in the next frame, and a
+        /// value equal to the one before it changes nothing. Forgotten when
+        /// the window manager loads again, unless it is published again as
+        /// it does.
+        publish(published),
+        /// Answer a scene's request, which the `scene-asked` event told.
+        answer-scene(scene-answer),
+        /// Keep a window out of every thumbnail a scene shows, of itself, of
+        /// its monitor and of its workspace, or let it in again. Forgotten
+        /// with the window.
+        private(window-flag),
+        /// Open a scene as a window, or, when one of that name is open, give
+        /// its scene the properties that changed and the keyboard.
+        scene-window(scene-window),
+        /// Close the scene's window of that name.
+        scene-window-gone(string),
+        /// Say which thing a window is an end of: it opens out of the item
+        /// of that name on its monitor as one body, and goes back into it as
+        /// it closes or is minimized. Forgotten with the window.
+        window-morph(window-morph),
     }
 }

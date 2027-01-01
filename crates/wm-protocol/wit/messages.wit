@@ -273,6 +273,19 @@ interface messages {
         arguments: list<string>,
     }
 
+    /// A scene asked something of the window manager by name, with
+    /// `Solium.request`, and waits to be answered.
+    record scene-ask {
+        /// The request's id, which the `answer-scene` names.
+        id: u64,
+        /// The monitor the scene that asked is on.
+        monitor: string,
+        /// What it asked for.
+        action: string,
+        /// What it passed, as JSON text.
+        data: string,
+    }
+
     /// Something that happened, in the order it happened. A window manager
     /// is sent the ones it named in its `listen` command, and a few that
     /// need no listening, which that command lists.
@@ -466,6 +479,9 @@ interface messages {
         /// Something changed in one of the machine's own services, or an
         /// action on it was refused: which, and what, as JSON text.
         service(service-event),
+        /// A scene asked for something and waits for `answer-scene`. With no
+        /// window manager listening, the scene is told that nothing answers.
+        scene-asked(scene-ask),
     }
 
     /// What a body met.

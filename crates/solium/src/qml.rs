@@ -24,11 +24,17 @@
 //! behind the C ABI.
 
 pub(crate) mod buffers;
+pub(crate) mod data;
 pub(crate) mod drag;
+pub(crate) mod exchange;
+pub(crate) mod flight;
 pub(crate) mod hosted;
 pub(crate) mod keys;
+mod morph;
 pub(crate) mod paint;
 pub(crate) mod pointer;
+pub(crate) mod popout;
+pub(crate) mod region;
 pub(crate) mod renderer;
 mod target;
 pub(crate) mod wake;
@@ -40,6 +46,7 @@ pub(crate) mod wake;
 /// `decoration::canvas` is where an absurd number is first turned into a size,
 /// and it is the one place that can decline it before either path allocates —
 /// the software path has no [`target::allocate`] to refuse it.
+pub(crate) use morph::along;
 pub(crate) use target::MAX_SIDE;
 
 use std::{
@@ -349,6 +356,7 @@ fn import_path_for_qt() -> Result<CString> {
 
 #[expect(unsafe_code, reason = "calling into the Qt host")]
 fn start_with(gpu: bool) -> Result<()> {
+    morph::start();
     let path = import_path_for_qt()?;
 
     // Which scene graph this process came up on, decided once. Qt fixes that
@@ -1004,6 +1012,7 @@ pub(crate) fn tick(elapsed: Duration) {
     // SAFETY: the host is started before any scene exists, and this touches
     // only process-global state.
     unsafe { ffi::solium_qml_tick(millis) }
+    morph::step(elapsed);
     note_the_clock();
 }
 

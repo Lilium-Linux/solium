@@ -314,6 +314,8 @@ struct Client {
     /// count that moves while the session is locked is an application
     /// behind the lock being handed the clipboard.
     selections: usize,
+    /// What it was offered, and asked to write.
+    exchanged: exchange::Exchanged,
     /// How many `xdg_popup.popup_done` events have arrived.
     popups_done: usize,
     /// Every `xdg_surface.configure` serial, with the `xdg_surface` it
@@ -896,7 +898,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
                 state.locks = Some(registry.bind(name, 1, qh, ()));
             }
             "wl_data_device_manager" => {
-                state.data_devices = Some(registry.bind(name, 1, qh, ()));
+                state.data_devices = Some(registry.bind(name, 3, qh, ()));
             }
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
@@ -1373,7 +1375,6 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Client {
 wayland_client::delegate_noop!(Client: ignore wl_callback::WlCallback);
 wayland_client::delegate_noop!(Client: ignore wl_output::WlOutput);
 wayland_client::delegate_noop!(Client: ignore wl_data_device_manager::WlDataDeviceManager);
-wayland_client::delegate_noop!(Client: ignore wl_data_offer::WlDataOffer);
 wayland_client::delegate_noop!(Client: ignore xdg_positioner::XdgPositioner);
 wayland_client::delegate_noop!(
     Client: ignore ext_session_lock_manager_v1::ExtSessionLockManagerV1
@@ -1522,6 +1523,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for Client {
         if let wl_data_device::Event::Selection { .. } = event {
             state.selections += 1;
         }
+        state.exchanged.device(event);
     }
 
     // An offer is a new object the server creates, so the client has to
@@ -18017,7 +18019,10 @@ fn a_window_the_layout_moved_mid_close_comes_back_where_it_was_put() {
     );
 }
 
+mod exchange;
 mod follow;
+mod regions;
+mod thumbnails;
 
 /// **#364: an X11 window's pointer**, against a real client and a real
 /// cursor surface.

@@ -28,6 +28,11 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("settings/x11.rs", include_str!("settings/x11.rs")),
     ("settings/session.rs", include_str!("settings/session.rs")),
     ("settings/files.rs", include_str!("settings/files.rs")),
+    ("settings/morph.rs", include_str!("settings/morph.rs")),
+    (
+        "settings/clipboard.rs",
+        include_str!("settings/clipboard.rs"),
+    ),
     (
         "settings/client_sizes.rs",
         include_str!("settings/client_sizes.rs"),

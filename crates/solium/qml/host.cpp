@@ -58,6 +58,10 @@
 #include "attached.h"
 #include "icon.h"
 #include "lock.h"
+#include "exchange.h"
+#include "flight.h"
+#include "morph.h"
+#include "region.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -333,6 +337,8 @@ struct SoliumQmlScene
     QQuickRenderControl *control = nullptr;
     QQuickWindow *window = nullptr;
     QQmlComponent *component = nullptr;
+    /* Whether that is what is in a `Popout`, which is another scene's. */
+    bool component_is_a_popouts = false;
     /* What the QML file built, and what its properties are read from and
      * written to. The same object as `root` unless the file's root is shaped
      * like a window, in which case it is the window and `root` is its content
@@ -346,6 +352,14 @@ struct SoliumQmlScene
      * `qml::hosted::tests::a_scene_hosted_on_no_monitor_reads_an_absent_monitor`. */
     QQmlContext *context = nullptr;
     SoliumHosting *hosting = nullptr;
+    /* How many of its device pixels, at the bottom, are not the scene but
+     * the pictures of what is lifted out of it (flight.h). */
+    int strip = 0;
+    QByteArray flight_parts;
+    /* The names the last read of its regions handed out, and how many it had
+     * then (region.h). */
+    QList<QByteArray> region_names;
+    int region_count = 0;
     /* Whether the root item says how big it is: the compositor never writes
      * its width or height, and reads them instead. The pointer's scene is one.
      * `qml::pointer::tests::a_scene_sized_by_its_root_keeps_its_own_size`. */
@@ -615,6 +629,7 @@ static bool start_common(const char *import_path)
     always->start();
 
     solium_qml_register_types();
+    solium_exchange_start();
     g_engine = new QQmlEngine();
     solium_qml_name_scope(g_engine->rootContext(), false);
     add_import_paths(g_engine, import_path);
@@ -768,6 +783,24 @@ extern "C" void solium_qml_host_next_sized_by_root(int width, int height)
 }
 
 namespace {
+/* What solium_qml_host_next_popout handed over, for the next scene only. */
+unsigned int g_next_popout = 0;
+} // namespace
+
+extern "C" void solium_qml_host_next_popout(unsigned int id)
+{
+    g_next_popout = id;
+}
+
+extern "C" int solium_qml_scene_popouts(SoliumQmlScene *scene, SoliumQmlPopout *out, int cap)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->hosting->popouts.isEmpty()) {
+        return 0;
+    }
+    return solium_popouts_read(scene->hosting, out, cap);
+}
+
+namespace {
 /* What solium_qml_host_next_from handed over, for the next scene only: the
  * QML text it is compiled from, when it is not read from its file. */
 bool g_next_from_set = false;
@@ -850,6 +883,9 @@ static void size_window(SoliumQmlScene *scene, int width, int height)
     scene->window->contentItem()->setSize(QSizeF(width, height));
 }
 
+/* A scene laid out in its device pixels less those under it. */
+static void lay_out(SoliumQmlScene *scene, int width, int height, double scale);
+
 /* The root item laid out at the scene's logical size, unless it says how big
  * it is itself: then a binding on its width or height has to survive every
  * resize, and writing either would remove it.
@@ -859,8 +895,22 @@ static void size_root(SoliumQmlScene *scene, int width, int height)
     if (scene->root == nullptr || scene->sized_by_root) {
         return;
     }
+    if (scene->hosting != nullptr
+        && (scene->root->width() != width || scene->root->height() != height)) {
+        /* What is drawn for its items is where they were before this. */
+        scene->hosting->regions_dirty = true;
+        solium_qml_touched();
+    }
     scene->root->setWidth(width);
     scene->root->setHeight(height);
+}
+
+static void lay_out(SoliumQmlScene *scene, int width, int height, double scale)
+{
+    const int logical_width = qMax(1, qRound(width / scale));
+    const int logical_height = qMax(1, qRound((height - scene->strip) / scale));
+    size_window(scene, logical_width, logical_height);
+    size_root(scene, logical_width, logical_height);
 }
 
 static bool load_component(SoliumQmlScene *scene, const char *qml_path,
@@ -876,9 +926,20 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
     /* Taken now, whatever happens below: a build that fails must not leave
      * its monitor for the next scene.
      * `qml::hosted::tests::the_host_consumes_the_monitor_even_for_a_build_that_fails`. */
+    SoliumPopout *popout = solium_popout(std::exchange(g_next_popout, 0u));
     if (g_next_hosted) {
         scene->hosting = new SoliumHosting(g_next_monitor, g_next_lock);
-        scene->context = new QQmlContext(g_engine->rootContext());
+        /* What is in a popout reads what is round it in the scene it is
+         * written in, and is hosted on its own. */
+        QQmlContext *round = g_engine->rootContext();
+        if (popout != nullptr) {
+            scene->hosting->inside = popout;
+            QQmlContext *written =
+                popout->content() != nullptr ? popout->content()->creationContext() : nullptr;
+            written = written != nullptr ? written : qmlContext(popout);
+            round = written != nullptr ? written : round;
+        }
+        scene->context = new QQmlContext(round);
         solium_hosting_mark(scene->context, scene->hosting);
         if (g_next_lock) {
             solium_qml_name_scope(scene->context, true);
@@ -912,7 +973,13 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
     g_next_from.clear();
 
     const QUrl url = QUrl::fromLocalFile(QString::fromUtf8(qml_path));
-    if (from_text) {
+    if (popout != nullptr) {
+        if (popout->content() == nullptr) {
+            return fail("there is nothing in the Popout");
+        }
+        scene->component = popout->content();
+        scene->component_is_a_popouts = true;
+    } else if (from_text) {
         scene->component = new QQmlComponent(g_engine);
         scene->component->setData(text, url);
     } else {
@@ -993,6 +1060,21 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
         }
     }
     size_root(scene, scene->width, scene->height);
+
+    if (popout != nullptr) {
+        popout->setItem(scene->root);
+        /* Its grab, of everything in it. One in another popout is inside that
+         * one's, which a press outside both dismisses. */
+        const SoliumHosting *from = popout->hosting();
+        if (popout->grab() && from != nullptr && from->inside == nullptr) {
+            auto *grab = new SoliumGrab(scene->root);
+            QQmlEngine::setContextForObject(grab, scene->context);
+            grab->setTarget(scene->root);
+            QObject::connect(grab, &SoliumGrab::dismissed, popout, &SoliumPopout::dismissed);
+            grab->componentComplete();
+            grab->setActive(true);
+        }
+    }
 
     /* A hosted scene's window is active from the start, so an item with
      * `focus: true` has active focus and `Solium.keyboard.wants: activeFocus`
@@ -1437,10 +1519,7 @@ static void place_in_buffer(SoliumQmlScene *scene, int width, int height, double
 
     // Logical geometry, device-sized target, ratio between them: see the long
     // comment in solium_qml_scene_resize for why it is that way round.
-    const int logical_width = qMax(1, qRound(width / scale));
-    const int logical_height = qMax(1, qRound(height / scale));
-    size_window(scene, logical_width, logical_height);
-    size_root(scene, logical_width, logical_height);
+    lay_out(scene, width, height, scale);
 
     if (changed) {
         QQuickRenderTarget rt = QQuickRenderTarget::fromOpenGLTexture(scene->texture, target);
@@ -1855,7 +1934,9 @@ extern "C" void solium_qml_scene_free(SoliumQmlScene *scene)
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     delete scene->context;
     delete scene->hosting;
-    delete scene->component;
+    if (!scene->component_is_a_popouts) {
+        delete scene->component;
+    }
     delete scene->window;
     delete scene->control;
     delete scene;
@@ -1937,10 +2018,7 @@ extern "C" void solium_qml_scene_resize(SoliumQmlScene *scene, int width, int he
     // Logical geometry, device-sized target, ratio between them. Then a
     // titlebar is 32 logical pixels on every monitor and is drawn with as many
     // real pixels as that monitor has.
-    const int logical_width = qMax(1, qRound(width / scale));
-    const int logical_height = qMax(1, qRound(height / scale));
-    size_window(scene, logical_width, logical_height);
-    size_root(scene, logical_width, logical_height);
+    lay_out(scene, width, height, scale);
 
     scene->image = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
     scene->image.setDevicePixelRatio(scale);
@@ -2281,7 +2359,7 @@ extern "C" int solium_qml_next_due_ms()
 
 extern "C" int solium_qml_animating()
 {
-    return anything_animating() ? 1 : 0;
+    return anything_animating() || solium_morphs_flying() ? 1 : 0;
 }
 
 extern "C" long long solium_qml_clock_ms(void)
@@ -2860,6 +2938,10 @@ extern "C" int solium_qml_scene_animating(const SoliumQmlScene *scene, int still
         scene->transitions.clear();
         return 0;
     }
+    /* A thing on its way between two scenes is drawn in both. */
+    if (solium_morphs_flying_in(scene->hosting)) {
+        return 1;
+    }
     /* What a freed object left is let go of before the walk. */
     scene->transitions.removeIf([](const auto &entry) { return entry.value().object.isNull(); });
     Census census{scene->transitions, false};
@@ -2984,6 +3066,158 @@ extern "C" int solium_qml_scene_ticking(const SoliumQmlScene *scene)
     QHash<const QObject *, TransitionSeen> none;
     Census census{none, true};
     return ticking || animation_running(scene->object, census, census_classes()) ? 1 : 0;
+}
+
+bool solium_qml_by_gpu()
+{
+    return g_gpu_mode;
+}
+
+/* The scene a hosting record is of. */
+static SoliumQmlScene *scene_of(const SoliumHosting *hosting)
+{
+    for (SoliumQmlScene *scene : g_scenes) {
+        if (scene->hosting == hosting) {
+            return scene;
+        }
+    }
+    return nullptr;
+}
+
+void solium_hosting_ask(SoliumHosting *hosting)
+{
+    if (SoliumQmlScene *scene = scene_of(hosting)) {
+        scene->dirty = true;
+    }
+    solium_qml_touched();
+}
+
+void solium_hosting_polish(SoliumHosting *hosting)
+{
+    SoliumQmlScene *scene = scene_of(hosting);
+    if (scene != nullptr && scene->control != nullptr) {
+        scene->control->polishItems();
+    }
+}
+
+extern "C" void solium_qml_scene_set_stance(SoliumQmlScene *scene, int height, double x, double y,
+                                            int wide, int high)
+{
+    if (scene == nullptr || scene->hosting == nullptr) {
+        return;
+    }
+    scene->hosting->height = height;
+    scene->hosting->origin = QPointF(x, y);
+    /* Laid out now, and not when it is first drawn: its regions are read
+     * before that, in the same frame.
+     * `qml::region::tests::a_regions_place_is_right_before_the_scene_is_drawn`. */
+    if (wide > 0 && high > 0) {
+        size_window(scene, wide, high);
+        size_root(scene, wide, high);
+    }
+}
+
+void solium_qml_touched()
+{
+    ++g_dirtied;
+}
+
+QJSEngine *solium_qml_js_engine()
+{
+    return g_engine;
+}
+
+/* The flights of flight.h, for the compositor. */
+extern "C" int solium_qml_scene_flight_parts(SoliumQmlScene *scene, const char *name,
+                                             const char **names)
+{
+    if (scene == nullptr || scene->hosting == nullptr) {
+        return 0;
+    }
+    const int there =
+        solium_flight_parts(scene->hosting, QString::fromUtf8(name), scene->flight_parts);
+    *names = scene->flight_parts.constData();
+    return there;
+}
+
+/* Lift the end `name` and its `parts`, a line each, out of the scene, drawn
+ * `wide` by `high` device pixels at `scale`. Returns how many it told `out`
+ * of; `strip` is how much higher the scene is to be drawn than `high`. */
+extern "C" int solium_qml_scene_lift(SoliumQmlScene *scene, const char *name, const char *parts,
+                                     int wide, int high, double scale, SoliumQmlLifted *out,
+                                     int most, int *strip)
+{
+    *strip = 0;
+    if (scene == nullptr || scene->hosting == nullptr || scene->root == nullptr || scale <= 0.0) {
+        return 0;
+    }
+    /* Where its items are once they are laid out, and not where they were. */
+    solium_hosting_polish(scene->hosting);
+    const int count = solium_flight_lift(
+        scene->hosting, QString::fromUtf8(name),
+        QString::fromUtf8(parts).split(QLatin1Char('\n'), Qt::SkipEmptyParts), QSize(wide, high),
+        scale, out, most, strip);
+    scene->strip = *strip;
+    /* What the scene draws past its edge would be in the pictures under it. */
+    scene->root->setClip(*strip > 0);
+    return count;
+}
+
+extern "C" void solium_qml_scene_put_back(SoliumQmlScene *scene)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->strip == 0) {
+        return;
+    }
+    solium_flight_put_back(scene->hosting);
+    scene->strip = 0;
+    scene->dirty = true;
+    if (scene->root != nullptr) {
+        scene->root->setClip(false);
+    }
+}
+
+extern "C" void solium_qml_hosting_way(SoliumHosting *hosting, double way, int flying);
+
+extern "C" void solium_qml_scene_way(SoliumQmlScene *scene, double way, int flying)
+{
+    if (scene != nullptr) {
+        solium_qml_hosting_way(scene->hosting, way, flying);
+    }
+}
+
+extern "C" int solium_qml_scene_read_regions(SoliumQmlScene *scene, SoliumQmlRegion *out, int cap,
+                                             int again)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->control == nullptr
+        || scene->quiet) {
+        return -1;
+    }
+    SoliumHosting *hosting = scene->hosting;
+    if (hosting->regions.isEmpty() && scene->region_count == 0) {
+        return -1;
+    }
+    if (again == 0 && !scene->dirty && !hosting->regions_dirty) {
+        return -1;
+    }
+    scene->control->polishItems();
+    scene->region_count = solium_regions_read(hosting, scene->region_names, out, cap);
+    return scene->region_count;
+}
+
+extern "C" void solium_qml_scene_set_region_drawn(SoliumQmlScene *scene, unsigned int id,
+                                                  int drawn)
+{
+    if (scene != nullptr && scene->hosting != nullptr) {
+        solium_regions_drawn(scene->hosting, id, drawn != 0);
+    }
+}
+
+extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigned int id,
+                                                  int shown, double width, double height)
+{
+    if (scene != nullptr && scene->hosting != nullptr) {
+        solium_regions_shown(scene->hosting, id, shown != 0, width, height);
+    }
 }
 
 extern "C" int solium_qml_scene_render(SoliumQmlScene *scene)
@@ -3753,6 +3987,11 @@ extern "C" int solium_qml_scene_cursor(const SoliumQmlScene *scene)
     }
 #endif
     return static_cast<int>(Qt::ArrowCursor);
+}
+
+QQuickWindow *solium_scene_window(const SoliumQmlScene *scene)
+{
+    return scene != nullptr ? scene->window : nullptr;
 }
 
 extern "C" int solium_qml_scene_hit(const SoliumQmlScene *scene, double x, double y)
