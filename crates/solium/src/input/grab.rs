@@ -237,6 +237,21 @@ pub(crate) fn hold(state: &mut Solium, window: &Window, held: bool) {
     }
 }
 
+/// Have the pointer hold a dragged window where it is now: one whose body was
+/// taken away while it was in the hand goes on as any other is dragged.
+pub(crate) fn regrip(state: &mut Solium, window: &Window) {
+    let Some(location) = state.space.element_location(window) else {
+        return;
+    };
+    for moving in state
+        .moves
+        .iter_mut()
+        .filter(|moving| moving.window == *window)
+    {
+        moving.offset = location.to_f64() - moving.at;
+    }
+}
+
 /// Where a script has the pointer hold a dragged window (`drag-grip`):
 /// `along` of its frame's width and `down` of its height, and `by` pixels
 /// further, from the frame's top-left corner, held inside the frame. The
@@ -380,6 +395,11 @@ impl Moving {
         self.at
     }
 
+    /// Whether its window manager holds the window still (`drag-hold`).
+    pub(crate) const fn stopped(&self) -> bool {
+        self.held
+    }
+
     /// Whether the hand has let go of it.
     pub(crate) const fn over(&self) -> bool {
         self.ending.is_some()
@@ -431,6 +451,13 @@ impl MoveDrag {
         let (held, offset) = (moving.held, moving.offset);
         tell(state, Gesture::Move, &self.window, Phase::Move, at);
         if held {
+            return;
+        }
+        // One with a body is in the hand as a body is, and is moved with the
+        // rest of them in the pass that draws it (`Solium::tick_bodies`).
+        // `state::tests::real_client::reflow_on_close::bodies::a_window_let_go_of_goes_on_at_the_speed_of_the_hand`.
+        if !state.bodies.idle() && state.bodies.drags(state.window_id(&self.window)) {
+            state.redraw = true;
             return;
         }
         let location = (at + offset).to_i32_round();

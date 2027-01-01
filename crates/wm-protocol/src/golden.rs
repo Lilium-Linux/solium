@@ -285,6 +285,23 @@ fn commands_of_every_shape_are_written_as_protoc_writes_them() {
             monitor: Some("DP-1".to_owned()),
         }),
         Command::Unfocus,
+        Command::Body(Body {
+            of: BodyOf::Window(7),
+            world: "desk".to_owned(),
+            turns: true,
+            friction: Some(0.0),
+            springs: vec![BodySpring {
+                at: Pivot { x: 0.5, y: 0.0 },
+                to: BodyEnd::Body(BodyPlace {
+                    of: BodyOf::Group("cube".to_owned()),
+                    at: Pivot { x: 1.0, y: 0.5 },
+                }),
+                stiffness: 180.0,
+                damping: 20.0,
+                length: 0.0,
+            }],
+            ..Body::default()
+        }),
     ]);
     golden(
         "commands",

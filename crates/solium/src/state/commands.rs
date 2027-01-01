@@ -674,21 +674,21 @@ impl Solium {
                 } => {
                     cramped_changed |= self.grow(window, axis, by, animation, now);
                 }
-                Command::Unplace { id } => {
-                    self.out_of_trees(id);
-                    if let Some(pane) = self.panes.by_script_id(id).map(Pane::id) {
-                        // Let go of altogether: a placement that was
-                        // holding it at its tile until its client answered
-                        // holds it no longer.
-                        // `a_window_let_go_by_its_layout_is_not_held_in_its_old_tile`.
-                        self.let_go_of_answer(pane);
-                        if let Some(pane) = self.panes.get_mut(pane) {
-                            pane.untile();
-                            cramped_changed |= pane.cramped();
-                            pane.set_cramped(false);
-                        }
-                    }
+                Command::Unplace { id } => cramped_changed |= self.unplace(id),
+                Command::World(name, space) => {
+                    self.bodies.describe(&name, space, now);
+                    self.redraw = true;
                 }
+                Command::WorldGone(name) => {
+                    self.bodies.forget(&name, now);
+                    self.redraw = true;
+                }
+                Command::Body(body) => self.give_body(*body, now),
+                Command::BodyGone { of, animation } => {
+                    self.end_body(&of, animation, false, now);
+                }
+                Command::Push { of, speed, spin } => self.push_body(&of, speed, spin, now),
+                Command::FrameClock { monitor, on } => self.set_frame_clock(monitor, on),
                 Command::Close { id } => {
                     if let Some(pane) = self.panes.by_script_id(id).map(Pane::id) {
                         self.close_pane(pane);
@@ -1423,6 +1423,10 @@ impl Solium {
     fn forget_wm(&mut self, another: bool) {
         self.script_grab = false;
         self.status.clear();
+        // What it had in the air goes on, and is the next one's if it says
+        // so: `tests::real_client::reflow_on_close::bodies::bodies_outlive_the_window_manager_that_made_them`.
+        self.bodies.orphan(self.clock.now());
+        self.frame_clocks = crate::frame_clock::Clocks::default();
         self.trees = super::trees::Trees::default();
         self.redraw = true;
         if !another {
@@ -1698,6 +1702,8 @@ impl Solium {
                 // its own (#472): `tests::a_reload_kills_the_runs_and_cancels_the_timers`.
                 self.runs.stop_all();
                 self.timers.clear();
+                self.bodies.orphan(now);
+                self.frame_clocks = crate::frame_clock::Clocks::default();
                 self.calls
                     .refuse_all("the window manager that was asked has gone");
                 // And its watches, and what its reads and writes come to
@@ -2425,6 +2431,26 @@ impl Solium {
         self.restyled(slots, now);
     }
 
+    /// Take a window out of the layout that holds it, where it is: whether
+    /// its `cramped` changed.
+    pub(super) fn unplace(&mut self, id: u64) -> bool {
+        self.out_of_trees(id);
+        let Some(pane) = self.panes.by_script_id(id).map(Pane::id) else {
+            return false;
+        };
+        // Let go of altogether: a placement that was holding it at its tile
+        // until its client answered holds it no longer.
+        // `a_window_let_go_by_its_layout_is_not_held_in_its_old_tile`.
+        self.let_go_of_answer(pane);
+        let Some(pane) = self.panes.get_mut(pane) else {
+            return false;
+        };
+        pane.untile();
+        let changed = pane.cramped();
+        pane.set_cramped(false);
+        changed
+    }
+
     /// Tell the window manager that a window's title, or its application's
     /// name, changed: only one that listens for it, since an application
     /// changes its title as often as it likes and a snapshot is not free.
@@ -2531,7 +2557,7 @@ impl Solium {
     }
 
     /// Whether the window manager listens to the event of this name.
-    fn hears(&self, event: &str) -> bool {
+    pub(super) fn hears(&self, event: &str) -> bool {
         self.scripts
             .as_ref()
             .is_some_and(|scripts| scripts.listens_to(event))

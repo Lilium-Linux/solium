@@ -1352,6 +1352,19 @@ pub(crate) fn run() -> Result<()> {
         for lit in state.displays().filter(|each| !state.power.is_off(each)) {
             state.send_frames_on(lit, wall, frame_interval(lit));
         }
+        // To a window manager that asked for the frames, once in each refresh
+        // of the host's however many of ours that is.
+        if wanted && !state.frame_clocks.idle() {
+            let lit: Vec<_> = state
+                .displays()
+                .filter(|each| !state.power.is_off(each))
+                .cloned()
+                .collect();
+            for output in lit {
+                let interval = frame_interval(&output);
+                state.frame_passed(&output, interval);
+            }
+        }
         state.send_dark_frames(wall);
 
         settled = if state.space.elements().next().is_some() {

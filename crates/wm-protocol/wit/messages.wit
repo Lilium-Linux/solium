@@ -10,7 +10,7 @@
 /// manager may also `submit` commands of its own whenever it likes.
 interface messages {
     use types.{rect, point, size, window, monitor, keyboard, text-field, problem, touch-event, doc, kept, style};
-    use commands.{command, focus-cause, motion};
+    use commands.{command, focus-cause, motion, body-of};
 
     /// The first message, from the compositor: the protocol it speaks,
     /// whether the session runs in debug mode (`solium --debug-mode`), where
@@ -445,6 +445,87 @@ interface messages {
         /// a pass, each in its order; what happened while the session was
         /// locked is told once it is unlocked.
         drag-and-drop(drag-told),
+        /// What the bodies did: met something, came to rest, left the area
+        /// they were to be in. Everything of one pass together, in the order
+        /// it happened.
+        bodies(list<body-told>),
+        /// A frame of a monitor this window manager asked for the clock of
+        /// (`frame-clock`) is next to be drawn. Sent without being listened
+        /// to.
+        frame-coming(frame-told),
+    }
+
+    /// What a body met.
+    variant body-met {
+        /// Another body.
+        body(body-of),
+        /// A wall of its world: `top`, `right`, `bottom` or `left`.
+        wall(string),
+        /// One of its world's `blocks`, by its place in that list, from 0.
+        block(u32),
+    }
+
+    /// Two that met. Told once, for as long as they stay together.
+    record body-hit {
+        %with: body-met,
+        /// How fast they came together, in logical pixels a second.
+        speed: f64,
+        /// Where.
+        x: f64,
+        y: f64,
+    }
+
+    /// What a body did.
+    variant body-did {
+        hit(body-hit),
+        /// It came to rest: where its window lives now.
+        rest(rect),
+        /// Its middle left its `area`.
+        left,
+        /// And came back into it.
+        back,
+    }
+
+    /// A body, and what it did.
+    record body-told {
+        of: body-of,
+        did: body-did,
+    }
+
+    /// A monitor's next frame.
+    record frame-told {
+        /// The monitor, by its name.
+        monitor: string,
+        /// Which frame it is, counted from the first one told: a number left
+        /// out is a frame that was drawn before this window manager had
+        /// answered the one before it.
+        number: u64,
+        /// When it will be on screen, on the clock of a batch's `at`, in
+        /// milliseconds: what is to move is best worked out for this moment.
+        /// Commands that come before the frame is drawn are in it, those of
+        /// one answer or one `submit` all together; later ones are in the
+        /// next.
+        at: f64,
+        /// How long this monitor shows a frame, in milliseconds.
+        interval-ms: f64,
+    }
+
+    /// Where a body is, and how it moves.
+    record body-state {
+        /// Its middle.
+        x: f64,
+        y: f64,
+        /// Degrees, clockwise.
+        angle: f64,
+        /// Logical pixels a second.
+        speed-x: f64,
+        speed-y: f64,
+        /// Degrees a second.
+        spin: f64,
+        /// Whether it has come to rest.
+        resting: bool,
+        /// Whether a hand has it.
+        held: bool,
     }
 
     /// What became of a drag and drop, and what it is about. What is dragged
@@ -642,6 +723,8 @@ interface messages {
         /// compositor looks in: sorted, bundles first, each name once, as
         /// the compositor would resolve it.
         styles,
+        /// Where a body is this moment and how it moves.
+        body(body-of),
     }
 
     /// The answer to a `query`, case for case.
@@ -652,6 +735,8 @@ interface messages {
         store(option<string>),
         /// The frame styles.
         styles(list<style>),
+        /// The body, or none when it has none.
+        body(option<body-state>),
     }
 
     /// A question the window manager asks, and the serial its reply names.

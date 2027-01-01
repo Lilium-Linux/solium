@@ -68,7 +68,7 @@ impl Watch {
 
 /// Read what the window manager has sent since it was last read, and apply
 /// the answers nobody was waiting for: whether it is still there to read.
-fn heard(state: &mut Solium) -> bool {
+pub(crate) fn heard(state: &mut Solium) -> bool {
     let Some(scripts) = state.scripts.as_mut() else {
         return false;
     };

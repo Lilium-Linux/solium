@@ -176,4 +176,18 @@ submit {
   items { operation_end {} }
   items { set_fullscreen { id: 7 on: true monitor: "DP-1" } }
   items { unfocus {} }
+  items {
+    body {
+      of { window: 7 }
+      world: "desk"
+      turns: true
+      friction: 0
+      springs {
+        at { x: 0.5 y: 0 }
+        to { body { of { group: "cube" } at { x: 1 y: 0.5 } } }
+        stiffness: 180
+        damping: 20
+      }
+    }
+  }
 }

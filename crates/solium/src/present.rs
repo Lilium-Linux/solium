@@ -1381,6 +1381,90 @@ pub(crate) fn carry(pane: &Pane, by: Point<f64, Logical>) {
     });
 }
 
+/// A body takes a window (`crate::bodies`): its middle as it is drawn now and
+/// the speed of it, when it is on a glide that lets go on arrival. The glide
+/// ends here; what it still had to grow or shrink it does about its middle.
+///
+/// `None` for one that is nowhere but where it lives, and for one coming in,
+/// going out or presented somewhere, which goes on with that.
+/// `tests::a_body_takes_a_gliding_window_over_at_its_speed`.
+pub(crate) fn taken_over(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    now: Duration,
+) -> Option<((f64, f64), (f64, f64))> {
+    if !gliding(pane, now) {
+        return None;
+    }
+    with_slot(pane, |slot| {
+        let transform = (*slot)?;
+        let drawn = transform.frame_at(now);
+        let rate = transform.velocity(now).unwrap_or_default();
+        let (w, h) = (drawn.rect.size.w, drawn.rect.size.h);
+        let middle = (drawn.rect.loc.x + w / 2.0, drawn.rect.loc.y + h / 2.0);
+        let speed = (rate[0] + rate[2] / 2.0, rate[1] + rate[3] / 2.0);
+        let size = real.size.to_f64();
+        *slot = ((w - size.w).abs() > 0.5 || (h - size.h).abs() > 0.5).then(|| {
+            // About the middle of where it lives, which the body moves from
+            // the next pass on and this goes with ([`carry`]).
+            let about = real.to_f64();
+            let start = Frame {
+                rect: logical(
+                    (
+                        about.loc.x + (size.w - w) / 2.0,
+                        about.loc.y + (size.h - h) / 2.0,
+                    ),
+                    (w, h),
+                ),
+                ..drawn
+            };
+            Transform::new(
+                start,
+                Frame::real(real),
+                now,
+                transform.animation.remaining(now),
+                transform.animation.curve(),
+                true,
+            )
+        });
+        Some((middle, speed))
+    })
+    .flatten()
+}
+
+/// A body lets a window go (`crate::bodies`): a glide from where it is drawn,
+/// `by` off where it lives, back there, at the speed it had. What places it
+/// next takes the glide over as it does any other. One that is coming in,
+/// going out or presented somewhere goes on with that.
+pub(crate) fn handed(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    by: (f64, f64),
+    (dx, dy): (f64, f64),
+    motion: solium_animation::AnimationSpec,
+    now: Duration,
+) {
+    with_slot(pane, |slot| {
+        if slot.is_some() {
+            return;
+        }
+        let mut velocity = [0.0; RATE_FIELDS];
+        velocity[0] = dx;
+        velocity[1] = dy;
+        *slot = Some(
+            Transform::new(
+                Frame::real(real).shifted(by.0, by.1),
+                Frame::real(real),
+                now,
+                motion.duration,
+                motion.easing,
+                true,
+            )
+            .carrying(Some(velocity)),
+        );
+    });
+}
+
 /// The frame to draw this window in. Real geometry when nothing is animating.
 pub(crate) fn frame(pane: &Pane, real: Rectangle<i32, Logical>, now: Duration) -> Frame {
     with_slot(pane, |slot| {
@@ -2898,5 +2982,61 @@ mod tests {
         );
         assert!(!settle(&pane, real, Duration::from_millis(300)), "done");
         assert_eq!(at(300), icon);
+    }
+
+    /// A body takes a window gliding to a smaller tile: from the middle it is
+    /// drawn at and the speed of that, its size going on to what it was.
+    #[test]
+    fn a_body_takes_a_gliding_window_over_at_its_speed() {
+        let (from_rect, real) = (rect(0, 0, 400, 300), rect(1000, 0, 200, 300));
+        let pane = crate::pane::Pane::loading(
+            "kitty",
+            None,
+            real,
+            std::path::PathBuf::new(),
+            None,
+            Duration::ZERO,
+        );
+        let ms = Duration::from_millis;
+        from(
+            &pane,
+            real,
+            Frame::real(from_rect),
+            ms(0),
+            ms(200),
+            Curve::Linear,
+            None,
+        );
+        let before = frame(&pane, real, ms(100));
+        let ((x, _), (speed, _)) = taken_over(&pane, real, ms(100)).expect("it glides");
+        assert!((x - (before.rect.loc.x + before.rect.size.w / 2.0)).abs() < 1e-6);
+        assert!(
+            (speed - 4500.0).abs() < 1.0,
+            "the middle's own speed: {speed}"
+        );
+        let after = frame(&pane, real, ms(100));
+        assert!(
+            (after.rect.size.w - before.rect.size.w).abs() < 1e-6,
+            "no pop"
+        );
+        assert!((after.rect.loc.x + after.rect.size.w / 2.0 - 1100.0).abs() < 1e-6);
+        let _ = settle(&pane, real, ms(200));
+        assert!(taken_over(&pane, real, ms(300)).is_none(), "at rest");
+        // And given back with a speed it goes on with.
+        handed(
+            &pane,
+            real,
+            (0.25, 0.0),
+            (600.0, 0.0),
+            solium_animation::AnimationSpec {
+                duration: ms(200),
+                easing: Curve::InOutCubic,
+            },
+            ms(300),
+        );
+        let at = |now| frame(&pane, real, now).rect.loc.x;
+        assert!((at(ms(300)) - 1000.25).abs() < 1e-6);
+        assert!(at(ms(310)) > 1005.0, "{}", at(ms(310)));
+        assert!((at(ms(500)) - 1000.0).abs() < 1e-6, "and back");
     }
 }

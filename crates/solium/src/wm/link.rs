@@ -575,6 +575,7 @@ fn unanswered(query: &wire::Query) -> wire::Reply {
         wire::Query::WindowAt(_) => wire::Reply::Window(None),
         wire::Query::Store(_) => wire::Reply::Store(None),
         wire::Query::Styles => wire::Reply::Styles(Vec::new()),
+        wire::Query::Body(_) => wire::Reply::Body(None),
     }
 }
 

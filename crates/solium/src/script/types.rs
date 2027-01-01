@@ -329,6 +329,8 @@ pub(crate) struct Snapshot {
     /// to be nowhere", as the compositor's own walk does.
     /// `on_two_monitors_sol_window_at_answers_what_the_right_monitor_draws`.
     pub(crate) screens: Vec<Rectangle<i32, Logical>>,
+    /// Every body, for a `body` query.
+    pub(crate) bodies: Vec<crate::bodies::Seen>,
     /// The focused text field and its caret, for ``text-field` change:
     /// `text_input::tests::an_enabled_field_has_its_caret_in_the_global_space`.
     pub(crate) text_input: Option<crate::text_input::Field>,

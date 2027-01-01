@@ -546,18 +546,70 @@ struct Group {
     /// an identity shift still costs the fold below a visit, and a group that
     /// has landed and been released costs nothing at all.
     travel: Option<Transform<Shift>>,
+    /// Where its body has it, which comes before its own shift.
+    swing: Option<Swing>,
+}
+
+/// How a group's body carries its members (`crate::bodies`): `by` along the
+/// plane they lie in, and turned about the middle the body began at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Swing {
+    pub(crate) middle: (f64, f64),
+    pub(crate) by: (f64, f64),
+    /// Radians, clockwise.
+    pub(crate) angle: f64,
+}
+
+impl Swing {
+    /// This and then `travel`, which an upright one only adds to.
+    /// `tests::a_body_carries_a_group_before_its_own_shift`.
+    fn then(self, travel: Shift) -> Shift {
+        if self.angle == 0.0 {
+            return Shift {
+                dx: travel.dx + self.by.0,
+                dy: travel.dy + self.by.1,
+                ..travel
+            };
+        }
+        // A member is moved by its shift before it is turned, so the middle
+        // it turns about has moved as far.
+        let (x, y) = (self.middle.0 + travel.dx, self.middle.1 + travel.dy);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a matrix is f32, and every number here is screen-sized"
+        )]
+        let world = Mat4::translate(-x as f32, -y as f32, 0.0)
+            .then(Mat4::rotate_z(self.angle as f32))
+            .then(Mat4::translate(
+                (x + self.by.0) as f32,
+                (y + self.by.1) as f32,
+                0.0,
+            ))
+            .then(travel.world);
+        Shift { world, ..travel }
+    }
 }
 
 impl Group {
     fn shift(&self, now: Duration) -> Shift {
-        self.travel
-            .map_or(Shift::NONE, |transform| transform.at(now))
+        let travel = self
+            .travel
+            .map_or(Shift::NONE, |transform| transform.at(now));
+        match self.swing {
+            None => travel,
+            Some(swing) => swing.then(travel),
+        }
     }
 
     /// Where it is being carried to: the shift [`Self::shift`] lands on.
     fn bound(&self) -> Shift {
-        self.travel
-            .map_or(Shift::NONE, |transform| transform.target())
+        let travel = self
+            .travel
+            .map_or(Shift::NONE, |transform| transform.target());
+        match self.swing {
+            None => travel,
+            Some(swing) => swing.then(travel),
+        }
     }
 }
 
@@ -649,6 +701,7 @@ impl Groups {
                 selection,
                 parent,
                 travel: None,
+                swing: None,
             }),
         }
         self.refresh_monitors();
@@ -696,6 +749,58 @@ impl Groups {
         group.travel =
             Some(Transform::new(from, to, now, duration, easing, false).carrying(velocity));
         true
+    }
+
+    /// Whether a selection of this name is declared.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
+    /// Have a body carry a selection, or no longer. `false` for a name
+    /// nothing declared.
+    pub(crate) fn swing(&mut self, name: &str, swing: Option<Swing>) -> bool {
+        self.groups
+            .iter_mut()
+            .find(|group| &*group.name == name)
+            .map(|group| group.swing = swing)
+            .is_some()
+    }
+
+    /// What a body carried a selection `by` is the selection's own shift from
+    /// now on, and goes on at the `speed` the body had, `on` further, as the
+    /// motion comes to its end.
+    /// `tests::a_group_lands_where_its_body_was_going`.
+    pub(crate) fn land(
+        &mut self,
+        name: &str,
+        by: (f64, f64),
+        speed: (f64, f64),
+        on: solium_bodies::Vector,
+        motion: solium_animation::AnimationSpec,
+        now: Duration,
+    ) {
+        let Some(group) = self.groups.iter_mut().find(|group| &*group.name == name) else {
+            return;
+        };
+        let (mut from, mut to) = group
+            .travel
+            .map_or((Shift::NONE, Shift::NONE), |transform| {
+                (transform.at(now), transform.target())
+            });
+        from.dx += by.0;
+        from.dy += by.1;
+        to.dx += by.0 + on.x;
+        to.dy += by.1 + on.y;
+        let mut velocity = group
+            .travel
+            .and_then(|transform| transform.velocity(now))
+            .unwrap_or_default();
+        velocity[0] += speed.0;
+        velocity[1] += speed.1;
+        group.travel = Some(
+            Transform::new(from, to, now, motion.duration, motion.easing, false)
+                .carrying(Some(velocity)),
+        );
     }
 
     /// Carry a selection back to doing nothing, and then stop carrying it.
@@ -1312,6 +1417,7 @@ mod tests {
     #[test]
     fn a_group_holds_one_transform() {
         let group = Group {
+            swing: None,
             name: "desk".into(),
             selection: Selection::default(),
             parent: None,
@@ -1564,6 +1670,83 @@ mod tests {
         groups.present("a", by(1.0, 0.0), at(0), Duration::ZERO, Curve::Linear);
         let carried = groups.on_window(1, None, at(1));
         assert!(carried.dx >= 1.0, "carried by its own group at least");
+    }
+
+    /// Three members in a row, turned a quarter about the middle one by the
+    /// body of their group while its own shift takes them 100 across.
+    #[test]
+    fn a_body_carries_a_group_before_its_own_shift() {
+        use super::Swing;
+        let mut groups = Groups::default();
+        groups.declare("row", desk(&[1], &[]), None, Duration::ZERO);
+        assert!(groups.holds("row") && !groups.holds("other"));
+        assert!(!groups.swing("other", None));
+        groups.present("row", by(100.0, 0.0), at(0), at(0), Curve::Linear);
+        let middle = (200.0, 200.0);
+        let drawn = |groups: &Groups, frame| groups.on_window(1, None, at(10)).apply(frame);
+        let member = Frame::real(rect(350, 150, 100, 100));
+        groups.swing(
+            "row",
+            Some(Swing {
+                middle,
+                by: (0.0, 50.0),
+                angle: 0.0,
+            }),
+        );
+        let moved = drawn(&groups, member);
+        assert!(moved.matrix.is_identity(), "upright, it is only moved");
+        assert_eq!(moved.rect.loc, (450.0, 200.0).into());
+        groups.swing(
+            "row",
+            Some(Swing {
+                middle,
+                by: (0.0, 50.0),
+                angle: std::f64::consts::FRAC_PI_2,
+            }),
+        );
+        let turned = drawn(&groups, member);
+        // Its middle was 200 right of the row's, which has gone to 300, 250:
+        // it is 200 below that now. Where the matrix, about its own middle,
+        // takes its middle is how far it goes from its rectangle's.
+        let to = (
+            turned.rect.loc.x + 50.0 + f64::from(turned.matrix.0[12]),
+            turned.rect.loc.y + 50.0 + f64::from(turned.matrix.0[13]),
+        );
+        assert!(
+            (to.0 - 300.0).abs() < 0.1 && (to.1 - 450.0).abs() < 0.1,
+            "{to:?}"
+        );
+    }
+
+    /// Taken away, a body leaves its group where it was going.
+    #[test]
+    fn a_group_lands_where_its_body_was_going() {
+        use super::Swing;
+        let mut groups = Groups::default();
+        groups.declare("row", desk(&[1], &[]), None, Duration::ZERO);
+        let swing = Swing {
+            by: (30.0, 0.0),
+            ..Swing::default()
+        };
+        groups.swing("row", Some(swing));
+        let before = groups.on_window(1, None, at(0)).offset();
+        groups.swing("row", None);
+        groups.land(
+            "row",
+            swing.by,
+            (600.0, 0.0),
+            solium_bodies::Vector::new(40.0, 0.0),
+            solium_animation::AnimationSpec {
+                duration: at(200),
+                easing: Curve::OutCubic,
+            },
+            at(0),
+        );
+        let x = |now| groups.on_window(1, None, now).offset().0;
+        assert!((x(at(0)) - before.0).abs() < 1e-9, "no jump");
+        let speed = (x(at(1)) - x(at(0))) * 1e3;
+        assert!((speed - 600.0).abs() < 15.0, "at its speed: {speed}");
+        assert!((x(at(200)) - 70.0).abs() < 1e-9);
     }
 }
 

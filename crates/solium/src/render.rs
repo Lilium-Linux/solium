@@ -1581,8 +1581,11 @@ pub(crate) fn prepare(
 /// windows and the scenes' animations at one moment, and a scene that reads
 /// `Solium.groups` in step with the windows the groups carry.
 pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
-    state.publish_models();
     let now = state.clock.now();
+    // The bodies first, so everything that reads where a window is reads
+    // where it is this frame.
+    state.tick_bodies(now);
+    state.publish_models();
     if state.lock_scenes.exit_frame(now) {
         tracing::debug!("the lock's exit is drawn from this frame");
     }

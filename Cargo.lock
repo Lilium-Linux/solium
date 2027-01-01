@@ -2335,6 +2335,7 @@ dependencies = [
  "smithay",
  "solium-animation",
  "solium-auth",
+ "solium-bodies",
  "solium-effects",
  "solium-json",
  "solium-lua",

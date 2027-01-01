@@ -94,6 +94,7 @@ fn same_stream(held: &wire::Event, new: &wire::Event) -> bool {
             held.id == new.id
         }
         (E::Renamed(held), E::Renamed(new)) => held == new,
+        (E::FrameComing(held), E::FrameComing(new)) => held.monitor == new.monitor,
         (E::Operation(_), E::Operation(_))
         | (E::PointerOver(_), E::PointerOver(_))
         | (E::PointerMoved(_), E::PointerMoved(_)) => true,
@@ -115,7 +116,8 @@ fn replaces(held: &wire::Event, new: &wire::Event) -> bool {
         (E::Operation(held), E::Operation(new)) => {
             held.phase == wire::OperationPhase::Moved && new.phase == wire::OperationPhase::Moved
         }
-        (E::Renamed(_), E::Renamed(_))
+        (E::FrameComing(_), E::FrameComing(_))
+        | (E::Renamed(_), E::Renamed(_))
         | (E::PointerOver(_), E::PointerOver(_))
         | (E::PointerMoved(_), E::PointerMoved(_)) => true,
         _ => false,

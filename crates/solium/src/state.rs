@@ -99,6 +99,7 @@ use crate::{
 
 mod above;
 mod activation;
+mod bodies;
 mod close;
 mod commands;
 mod frames;
@@ -249,6 +250,11 @@ pub(crate) struct Solium {
     /// nothing under the cursor for the whole gesture. Which reads as a drag
     /// that failed, and gets let go over the wrong window.
     pub(crate) drag: crate::drag::Drags,
+
+    /// What the window manager gave a body, and the worlds they are in.
+    pub(crate) bodies: crate::bodies::Bodies,
+    /// The monitors whose frames it is told of.
+    pub(crate) frame_clocks: crate::frame_clock::Clocks,
 
     #[expect(
         dead_code,
@@ -1519,6 +1525,8 @@ impl Solium {
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
             drag: crate::drag::Drags::default(),
+            bodies: crate::bodies::Bodies::default(),
+            frame_clocks: crate::frame_clock::Clocks::default(),
             loading: crate::script::Loading::default(),
             hovered_frame: None,
             pointer_buttons: 0,
@@ -2127,9 +2135,11 @@ impl Solium {
         real: Rectangle<i32, Logical>,
         now: std::time::Duration,
     ) -> Frame {
-        let mut frame = self
-            .carried_at(pane, real, now)
-            .apply(present::frame(pane, real, now));
+        let mut own = present::frame(pane, real, now);
+        if !self.bodies.idle() {
+            own = self.bodies.carry(pane.id().get(), now, own);
+        }
+        let mut frame = self.carried_at(pane, real, now).apply(own);
         // What `effects.on` plays on it that is no transform's: the lag of a
         // window being moved, a size change's crossfade. Under any deform
         // its own transform has it in, one at a time.

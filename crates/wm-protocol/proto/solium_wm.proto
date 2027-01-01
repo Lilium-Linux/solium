@@ -1,4 +1,4 @@
-// The protocol between Solium and a window manager, version 0.2.0.
+// The protocol between Solium and a window manager, version 0.2.1.
 //
 // Generated from the WIT in crates/wm-protocol/wit, which is the
 // protocol's one definition: change that, never this file.
@@ -1116,6 +1116,183 @@ message CallAnswer {
   optional string error = 3;
 }
 
+// What has a body: a window, or a group of windows and scenes that moves
+// as one.
+message BodyOf {
+  oneof kind {
+    uint64 window = 1;
+    // A group, by its name: its body carries every member about in the
+    // group's own plane, and turns them about the body's middle; a pose
+    // then puts that plane in space.
+    string group = 2;
+  }
+}
+
+// A place on another body.
+message BodyPlace {
+  BodyOf of = 1;
+  // Where on it, as shares of its width and height.
+  Pivot at = 2;
+}
+
+// What the far end of a body's spring is fastened to.
+message BodyEnd {
+  oneof kind {
+    // A point of the desktop.
+    Point point = 1;
+    // The pointer, wherever it is.
+    Unit pointer = 2;
+    // A place on another body of the same world.
+    BodyPlace body = 3;
+  }
+}
+
+// A spring from a place on a body: the further it is stretched the
+// harder it pulls, as a motion's spring does, and with the same
+// numbers a body of mass 1 moves as such a motion.
+message BodySpring {
+  // Where on the body it is fastened, as shares of its width and
+  // height: 0.5 and 0.5 is its middle, and a spring fastened
+  // elsewhere turns a body that `turns`.
+  Pivot at = 1;
+  BodyEnd to = 2;
+  double stiffness = 3;
+  double damping = 4;
+  // How long it is when it does not pull, in logical pixels: 0 draws
+  // the two together.
+  double length = 5;
+}
+
+// What turns a body back to an angle, whatever it weighs and however
+// large it is.
+message BodyUpright {
+  // Degrees, clockwise.
+  double angle = 1;
+  double stiffness = 2;
+  double damping = 3;
+}
+
+// How a hand holds a body.
+message BodyGrip {
+  double stiffness = 1;
+  double damping = 2;
+}
+
+// A body: a weight given to a window, or to a group, that the
+// compositor moves by itself for every frame it draws. It falls, slides,
+// swings on its springs, pushes the others and comes to rest, however
+// slow the window manager is. Lengths are logical pixels and speeds
+// logical pixels a second.
+//
+// The window lives where its body is: its rectangle moves, the pointer
+// finds it there, and the desktop is told of it with the next batch. It
+// begins where the window is drawn, at the speed the window has. Given
+// again, the body is what this says from now on, and goes on from where
+// it is at the speed it has. A window a `place` or an `arrange` puts
+// somewhere leaves its body, and the motion it is placed with carries
+// the body's speed.
+//
+// A window dragged by the pointer or a finger is in the hand, and pushes
+// the others; let go, its body goes on at the speed of the hand.
+// Fullscreen, maximised or minimized, it is no part of its world until
+// it is back.
+message Body {
+  BodyOf of = 1;
+  // The world it is in, by its name. A world nobody described has
+  // neither gravity nor walls.
+  string world = 2;
+  // Its weight; none is 1.
+  optional double mass = 3;
+  // Whether nothing moves it but a hand: the others meet it as they
+  // do a wall.
+  bool fixed = 4;
+  // How hard its edges are to slide along, from 0; none is 0.4.
+  optional double friction = 5;
+  // How much of the speed of a collision is given back, from 0 to 1.
+  double restitution = 6;
+  // How much of its speed it loses, a second: 3 leaves a twentieth of
+  // it after one.
+  double drag = 7;
+  // The same of its turning.
+  double spin_drag = 8;
+  // How much it slows whatever its speed, in logical pixels a second
+  // each second, as a thing slid along a table does. Its turning too,
+  // unless it has an `upright` to stand it up.
+  double brake = 9;
+  // Whether it turns; otherwise it stays as upright as it is.
+  bool turns = 10;
+  // Whether the other bodies and the world's blocks go through it.
+  // The walls do not.
+  bool ghost = 11;
+  optional BodyUpright upright = 12;
+  repeated BodySpring springs = 13;
+  // The fastest it moves, in logical pixels a second, and turns, in
+  // degrees a second.
+  optional double max_speed = 14;
+  optional double max_spin = 15;
+  // How far it may turn from upright, in degrees.
+  optional double max_angle = 16;
+  // Where it is to be: the `bodies` event tells when its middle
+  // leaves this, and when it comes back.
+  optional Rect area = 17;
+  // The spring a drag moves it by; none has it exactly under the
+  // pointer.
+  optional BodyGrip grip = 18;
+  // For a group, which has no rectangle of its own: where it is
+  // before its body moves it, and how large. Read as the body is made.
+  optional Rect rect = 19;
+}
+
+// Which sides of a world's walls are not there.
+message OpenSides {
+  bool top = 1;
+  bool right = 2;
+  bool bottom = 3;
+  bool left = 4;
+}
+
+// What bodies are in, the same for all of them: bodies of two worlds do
+// not meet. Described again, it is what this says from now on.
+message World {
+  string name = 1;
+  // What they fall by, in logical pixels a second each second: 0 and
+  // 2000 falls to the foot of a monitor in about a second.
+  Point gravity = 2;
+  // The rectangle they are kept in.
+  optional Rect walls = 3;
+  OpenSides open = 4;
+  // Rectangles that never move, such as a dock's.
+  repeated Rect blocks = 5;
+  // The slowest collision the `bodies` event tells; none is 60.
+  optional double hits_from = 6;
+  // How long a body is still before it is at rest, in milliseconds;
+  // none is 250. Once all of them are, the world costs nothing until
+  // something moves one.
+  optional double rest_ms = 7;
+}
+
+// A body to take away, and how what it was the body of comes to a stop.
+message BodyGone {
+  BodyOf of = 1;
+  Motion motion = 2;
+}
+
+// Speed to add to a body: logical pixels a second, and degrees a second.
+message Push {
+  BodyOf of = 1;
+  double x = 2;
+  double y = 3;
+  double spin = 4;
+}
+
+// A monitor's frames, to be told of or not.
+message FrameClock {
+  // The monitor, by its name; none for the one the pointer is on, and
+  // with `on` false for every one of them.
+  optional string monitor = 1;
+  bool on = 2;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1311,6 +1488,23 @@ message Command {
     // rest, or the style of the rest again. Only that window's frame is
     // built again. Kept until the window closes, a reload included.
     WindowDecoration window_decoration = 64;
+    // What the bodies of a world are in: gravity, walls, blocks.
+    World world = 65;
+    // Forget a world, by its name: its bodies go on in none, where
+    // nothing falls and there are no walls.
+    string world_gone = 66;
+    // Give a window or a group a body, or say anew what its body is.
+    Body body = 67;
+    // Take a body away. What it was the body of slows to a stop, upright,
+    // where its speed takes it in the motion's time.
+    BodyGone body_gone = 68;
+    // Add to a body's speed.
+    Push push = 69;
+    // Be told of a monitor's frames, each before it is drawn, with
+    // `frame-coming`: as long as this is on, and not once it is off. One
+    // that only needs a window moved has no use for it: a motion or a
+    // body is the compositor's to draw.
+    FrameClock frame_clock = 70;
   }
 }
 
@@ -1577,6 +1771,83 @@ message Call {
   optional string name = 2;
   // What it passed, as it was typed.
   repeated string arguments = 3;
+}
+
+// What a body met.
+message BodyMet {
+  oneof kind {
+    // Another body.
+    BodyOf body = 1;
+    // A wall of its world: `top`, `right`, `bottom` or `left`.
+    string wall = 2;
+    // One of its world's `blocks`, by its place in that list, from 0.
+    uint32 block = 3;
+  }
+}
+
+// Two that met. Told once, for as long as they stay together.
+message BodyHit {
+  BodyMet with = 1;
+  // How fast they came together, in logical pixels a second.
+  double speed = 2;
+  // Where.
+  double x = 3;
+  double y = 4;
+}
+
+// What a body did.
+message BodyDid {
+  oneof kind {
+    BodyHit hit = 1;
+    // It came to rest: where its window lives now.
+    Rect rest = 2;
+    // Its middle left its `area`.
+    Unit left = 3;
+    // And came back into it.
+    Unit back = 4;
+  }
+}
+
+// A body, and what it did.
+message BodyTold {
+  BodyOf of = 1;
+  BodyDid did = 2;
+}
+
+// A monitor's next frame.
+message FrameTold {
+  // The monitor, by its name.
+  string monitor = 1;
+  // Which frame it is, counted from the first one told: a number left
+  // out is a frame that was drawn before this window manager had
+  // answered the one before it.
+  uint64 number = 2;
+  // When it will be on screen, on the clock of a batch's `at`, in
+  // milliseconds: what is to move is best worked out for this moment.
+  // Commands that come before the frame is drawn are in it, those of
+  // one answer or one `submit` all together; later ones are in the
+  // next.
+  double at = 3;
+  // How long this monitor shows a frame, in milliseconds.
+  double interval_ms = 4;
+}
+
+// Where a body is, and how it moves.
+message BodyState {
+  // Its middle.
+  double x = 1;
+  double y = 2;
+  // Degrees, clockwise.
+  double angle = 3;
+  // Logical pixels a second.
+  double speed_x = 4;
+  double speed_y = 5;
+  // Degrees a second.
+  double spin = 6;
+  // Whether it has come to rest.
+  bool resting = 7;
+  // Whether a hand has it.
+  bool held = 8;
 }
 
 // A moment of a drag and drop's life.
@@ -1885,6 +2156,14 @@ message Event {
     // a pass, each in its order; what happened while the session was
     // locked is told once it is unlocked.
     DragTold drag_and_drop = 51;
+    // What the bodies did: met something, came to rest, left the area
+    // they were to be in. Everything of one pass together, in the order
+    // it happened.
+    BodyToldList bodies = 52;
+    // A frame of a monitor this window manager asked for the clock of
+    // (`frame-clock`) is next to be drawn. Sent without being listened
+    // to.
+    FrameTold frame_coming = 53;
   }
 }
 
@@ -1965,6 +2244,8 @@ message Query {
     // compositor looks in: sorted, bundles first, each name once, as
     // the compositor would resolve it.
     Unit styles = 3;
+    // Where a body is this moment and how it moves.
+    BodyOf body = 4;
   }
 }
 
@@ -1977,6 +2258,8 @@ message Reply {
     OptionalString store = 2;
     // The frame styles.
     StyleList styles = 3;
+    // The body, or none when it has none.
+    OptionalBodyState body = 4;
   }
 }
 
@@ -2024,6 +2307,11 @@ message Message {
 }
 
 // A list, where a list cannot stand as a field of its own.
+message BodyToldList {
+  repeated BodyTold items = 1;
+}
+
+// A list, where a list cannot stand as a field of its own.
 message CommandList {
   repeated Command items = 1;
 }
@@ -2041,6 +2329,11 @@ message FileHeardList {
 // A list, where a list cannot stand as a field of its own.
 message MonitorList {
   repeated Monitor items = 1;
+}
+
+// A value that may be absent, where `optional` cannot be written.
+message OptionalBodyState {
+  optional BodyState value = 1;
 }
 
 // A value that may be absent, where `optional` cannot be written.

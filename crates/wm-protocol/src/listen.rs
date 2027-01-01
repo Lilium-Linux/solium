@@ -18,7 +18,7 @@ use crate::Event;
 /// The events sent whether or not they are listened to: the start, a key
 /// combination the window manager bound, and what became of what it asked
 /// for (a notification of its own, an action it sent a scene, a program, a
-/// timer, a file, a pointer operation).
+/// timer, a file, a pointer operation, a monitor's clock).
 pub const ALWAYS: &[&str] = &[
     "startup",
     "key",
@@ -29,6 +29,7 @@ pub const ALWAYS: &[&str] = &[
     "timers",
     "files",
     "operation",
+    "frame-coming",
 ];
 
 /// Every event a window manager may listen to, by the name it is listened

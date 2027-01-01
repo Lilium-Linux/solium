@@ -358,6 +358,7 @@ impl Solium {
             cursor: (cursor.x, cursor.y),
             pointer_window: self.window_pointed(),
             screens: self.screens(),
+            bodies: self.bodies.seen(),
             text_input: self.text_field(),
             problems: self
                 .effects
