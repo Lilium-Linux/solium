@@ -731,7 +731,7 @@ impl Solium {
     }
 
     /// Where a point on the screen is on a window that flies, in `drawn`'s
-    /// rectangle as [`Self::through_mesh`] answers, `None` off the body or
+    /// rectangle as [`Self::touched`] answers, `None` off the body or
     /// while it is nearer its item; the outer `None` when it does not fly.
     /// `tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`.
     pub(super) fn through_flight(
