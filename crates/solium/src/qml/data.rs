@@ -163,6 +163,7 @@ mod tests {
     #[test]
     fn a_lock_scene_reads_no_published_value() {
         on_the_qt_thread(|| {
+            crate::qml::start().expect("Qt starts");
             let _ = super::take_asks();
             assert!(super::set("testSecret", Some("7")));
             let (directory, mut desktop) = hosted(
