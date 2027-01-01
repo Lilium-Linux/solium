@@ -97,8 +97,39 @@ pub(crate) enum BeneathMask {
 pub(crate) enum Over {
     /// A memo, the whole monitor.
     Monitor,
-    /// A T2 run's result, its place's box on the monitor.
+    /// A T2 run's result: where its whole texture lies on the monitor, its
+    /// place's box at the top left of it ([`whole_of`]).
     Box(Rectangle<i32, Physical>),
+}
+
+/// Where the whole `texture` lies on a monitor when its `used` top-left
+/// corner is `screen`: a run draws into a target with room (#428), and a warp
+/// samples the target by where each fragment is. `screen` itself when the
+/// run filled its target.
+/// `tests::a_result_with_room_spans_more_than_its_box`.
+pub(crate) fn whole_of(
+    screen: Rectangle<i32, Physical>,
+    used: Option<(u32, u32)>,
+    texture: (u32, u32),
+) -> Rectangle<i32, Physical> {
+    let side = |length: i32, used: u32, whole: u32| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a texture's side in pixels, far below 2^31"
+        )]
+        let length = (f64::from(length) * f64::from(whole) / f64::from(used.max(1))).round() as i32;
+        length
+    };
+    used.map_or(screen, |used| {
+        Rectangle::new(
+            screen.loc,
+            (
+                side(screen.size.w, used.0, texture.0),
+                side(screen.size.h, used.1, texture.1),
+            )
+                .into(),
+        )
+    })
 }
 
 /// A beneath place's texture this pass, as `render::run_t2` left it: what
@@ -418,10 +449,28 @@ fn through(
 mod tests {
     use smithay::utils::{Logical, Rectangle};
 
-    use super::{ScreenMap, Shape, beneath_mask};
+    use super::{ScreenMap, Shape, beneath_mask, whole_of};
 
     fn close(a: (f32, f32), b: (f32, f32)) -> bool {
         (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5
+    }
+
+    /// **A result with room spans more than its box**: a 400 by 240 box drawn
+    /// in the corner of a 512 by 256 target is read by a warp as a target that
+    /// size from the box's corner, so each fragment still reads the pixel
+    /// drawn for it; a result filling its target, or a memo, spans its box.
+    #[test]
+    fn a_result_with_room_spans_more_than_its_box() {
+        let screen = Rectangle::new((50, 60).into(), (400, 240).into());
+        let whole = whole_of(screen, Some((400, 240)), (512, 256));
+        assert_eq!(whole, Rectangle::new((50, 60).into(), (512, 256).into()));
+        let map = ScreenMap::of_box(whole);
+        assert!(close(
+            map.at((450.0, 300.0)),
+            (400.0 / 512.0, 240.0 / 256.0)
+        ));
+        assert_eq!(whole_of(screen, Some((400, 240)), (400, 240)), screen);
+        assert_eq!(whole_of(screen, None, (1920, 1080)), screen);
     }
 
     /// **The screen map reads the memo where each fragment is**: on a

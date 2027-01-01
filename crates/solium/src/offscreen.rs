@@ -28,6 +28,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             Bind, Color32F, Frame as _, ImportAll, Offscreen, Renderer,
+            damage::OutputDamageTracker,
             element::{AsRenderElements, Id, surface::WaylandSurfaceRenderElement},
             gles::{GlesRenderer, GlesTexture},
             utils::CommitCounter,
@@ -866,7 +867,30 @@ pub(crate) struct Screens {
     /// down: the pane's pooled captures (`keyed::Captures`) are it applied to
     /// the per-window path, where there is one per warped window rather than
     /// one per monitor.
-    textures: Vec<(Size<i32, Physical>, GlesTexture)>,
+    textures: Vec<Monitor>,
+}
+
+/// One virtual monitor's picture, and what was drawn of it last.
+struct Monitor {
+    size: Size<i32, Physical>,
+    texture: GlesTexture,
+    /// What it is drawn with, as `render_frame` draws a monitor of its own:
+    /// only what changed, and nothing of a window that is hidden.
+    tracker: OutputDamageTracker,
+    /// Whether `tracker` has drawn into `texture`.
+    drawn: bool,
+}
+
+impl Monitor {
+    fn new(renderer: &mut GlesRenderer, size: Size<i32, Physical>, scale: f64) -> Option<Self> {
+        let buffer: Size<i32, BufferCoords> = (size.w.max(1), size.h.max(1)).into();
+        Some(Self {
+            size,
+            texture: renderer.create_buffer(Fourcc::Abgr8888, buffer).ok()?,
+            tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+            drawn: false,
+        })
+    }
 }
 
 impl std::fmt::Debug for Screens {
@@ -884,29 +908,23 @@ impl Screens {
         }
     }
 
-    /// The texture for monitor `index`, at `size`, creating or replacing it if
-    /// the size is not what it was.
-    fn texture(
+    /// Monitor `index`, at `size`, made or made anew if the size is not what
+    /// it was.
+    fn monitor(
         &mut self,
         renderer: &mut GlesRenderer,
         index: usize,
         size: Size<i32, Physical>,
-    ) -> Option<&mut GlesTexture> {
+        scale: f64,
+    ) -> Option<&mut Monitor> {
         while self.textures.len() <= index {
-            let buffer: Size<i32, BufferCoords> = (size.w.max(1), size.h.max(1)).into();
-            let texture = renderer.create_buffer(Fourcc::Abgr8888, buffer).ok()?;
-            self.textures.push((size, texture));
+            self.textures.push(Monitor::new(renderer, size, scale)?);
         }
-        if self
-            .textures
-            .get(index)
-            .is_some_and(|(had, _)| *had != size)
-        {
-            let buffer: Size<i32, BufferCoords> = (size.w.max(1), size.h.max(1)).into();
-            let texture = renderer.create_buffer(Fourcc::Abgr8888, buffer).ok()?;
-            *self.textures.get_mut(index)? = (size, texture);
+        let held = self.textures.get_mut(index)?;
+        if held.size != size {
+            *held = Monitor::new(renderer, size, scale)?;
         }
-        self.textures.get_mut(index).map(|(_, texture)| texture)
+        Some(held)
     }
 
     /// Draw one monitor and hand back its texture.
@@ -935,50 +953,50 @@ impl Screens {
             crate::render::Picture::screen(screen, scale),
         );
 
-        let mut texture = self.texture(renderer, index, size)?.clone();
-        let drawn = {
-            let mut framebuffer = match renderer.bind(&mut texture) {
-                Ok(framebuffer) => framebuffer,
-                Err(err) => {
-                    tracing::warn!(?err, index, "could not bind a monitor's buffer");
-                    crate::warp::release_framebuffer(renderer);
-                    return None;
-                }
-            };
-            let _frame = crate::qml::frame_in_flight();
-            match renderer.render(&mut framebuffer, size, Transform::Normal) {
-                Err(err) => {
-                    tracing::warn!(?err, index, "could not render a monitor");
-                    false
-                }
-                Ok(mut frame) => {
-                    let stamp = state.timer.as_mut().map(|timer| {
-                        timer.open_in(
-                            &mut frame,
-                            crate::gputime::Region::Output(u8::try_from(index).unwrap_or(u8::MAX)),
-                        )
-                    });
-                    // The same background the backends clear to, so an empty
-                    // monitor looks like an empty monitor rather than a hole;
-                    // each element drawn over the part of it it covers, as the
-                    // damage tracker draws a monitor of its own (#398).
-                    if let Err(err) = crate::pool::paint_over(
-                        &mut frame,
-                        size,
-                        Color32F::new(0.05, 0.05, 0.06, 1.0),
-                        &elements,
-                        scale,
-                    ) {
-                        tracing::warn!(?err, index, "an element did not render");
+        // Everything again while the session is locked, as the backends do:
+        // nothing of the desktop is left where damage would leave it alone.
+        let locked = state.lock.is_some();
+        let monitor = self.monitor(renderer, index, size, scale)?;
+        let age = usize::from(monitor.drawn && !locked);
+        let mut texture = monitor.texture.clone();
+        let region = crate::gputime::Region::Output(u8::try_from(index).unwrap_or(u8::MAX));
+        let stamp = state
+            .timer
+            .as_mut()
+            .map(|timer| timer.open(renderer, region));
+        let drawn = match renderer.bind(&mut texture) {
+            Err(err) => {
+                tracing::warn!(?err, index, "could not bind a monitor's buffer");
+                crate::warp::release_framebuffer(renderer);
+                return None;
+            }
+            Ok(mut framebuffer) => {
+                let _frame = crate::qml::frame_in_flight();
+                // The same background the backends clear to, so an empty
+                // monitor looks like an empty monitor rather than a hole.
+                match monitor.tracker.render_output(
+                    renderer,
+                    &mut framebuffer,
+                    age,
+                    &elements,
+                    Color32F::new(0.05, 0.05, 0.06, 1.0),
+                ) {
+                    Ok(result) => settle(
+                        Ok::<_, std::convert::Infallible>(result.sync),
+                        crate::dev::fence_wait(),
+                        "a monitor",
+                    ),
+                    Err(err) => {
+                        tracing::warn!(?err, index, "could not render a monitor");
+                        false
                     }
-
-                    if let (Some(timer), Some(stamp)) = (state.timer.as_mut(), stamp) {
-                        timer.close_in(&mut frame, stamp);
-                    }
-                    settle(frame.finish(), crate::dev::fence_wait(), "a monitor")
                 }
             }
         };
+        monitor.drawn = drawn;
+        if let (Some(timer), Some(stamp)) = (state.timer.as_mut(), stamp) {
+            timer.close(renderer, stamp);
+        }
 
         crate::warp::release_framebuffer(renderer);
         drawn.then_some((texture, size))

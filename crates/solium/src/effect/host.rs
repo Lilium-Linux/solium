@@ -221,6 +221,8 @@ pub(crate) struct Bound {
     pub(crate) params: Vec<(String, Value)>,
     pub(crate) reach: f64,
     pub(crate) bleed: f64,
+    /// Its result hides what is under it inside its part's shape.
+    pub(crate) opaque: bool,
     pub(crate) warnings: Vec<Problem>,
     /// The configured plan, then one plan per fallback rung, each that
     /// needs a format this GPU lacks dropped ([`Host::bind`]; empty from
@@ -335,10 +337,12 @@ impl<P> Loaded<P> {
             .into_iter()
             .map(|message| Problem::warning(&self.name, file, message))
             .collect();
+        let opaque = self.described.hides(self.spec.opaque, &params);
         Ok(Bound {
             params,
             reach,
             bleed,
+            opaque,
             warnings,
             plans: Vec::new(),
         })

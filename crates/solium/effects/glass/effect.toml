@@ -18,6 +18,11 @@ inputs = ["backdrop", "shape"]
 # the rim's bend.
 reach = "(soften_passes >= 1) * ceil(soften_offset * 2 ^ (soften_passes + 1)) + 1"
 
+# It draws the backdrop it bends, so nothing under it shows through: what is
+# under it is not drawn there. A `radius` of its own may cut more than the
+# part's corners, and then it says nothing.
+opaque = "radius < 0"
+
 [params]
 # Shape
 radius = { default = -1, min = -1, max = 512 }       # the corners; -1 keeps the part's own

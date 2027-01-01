@@ -105,10 +105,38 @@ pub(crate) fn commit_for(
     *commit
 }
 
-/// Nothing: a result may be translucent anywhere.
-/// `tests::an_output_claims_nothing_opaque`.
-pub(crate) fn opaque() -> OpaqueRegions<i32, Physical> {
-    OpaqueRegions::default()
+/// What of a `shape`, a rounded rectangle in a box's pixels from its corner,
+/// hides everything under it: three bands, the sides' whole height between
+/// the corners' arcs and the two between the arcs themselves, each a pixel
+/// inside the outline, whose own pixels are antialiased. So no pixel a
+/// corner cuts, or an edge softens, is ever claimed.
+/// `tests::a_rounded_shape_hides_what_is_well_inside_it`.
+pub(crate) fn inside(
+    (rect, radii): (Rectangle<f64, Physical>, Corners),
+) -> Vec<Rectangle<i32, Physical>> {
+    let (left, top) = (rect.loc.x.ceil() + 1.0, rect.loc.y.ceil() + 1.0);
+    let right = (rect.loc.x + rect.size.w).floor() - 1.0;
+    let bottom = (rect.loc.y + rect.size.h).floor() - 1.0;
+    let over = radii.top_left.max(radii.top_right).max(0.0).ceil();
+    let under = radii.bottom_left.max(radii.bottom_right).max(0.0).ceil();
+    let band = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        (x1 > x0 && y1 > y0).then(|| {
+            Rectangle::<f64, Physical>::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
+                .to_i32_round()
+        })
+    };
+    let (upper, lower) = (top + over, bottom - under);
+    if upper >= lower {
+        return Vec::new();
+    }
+    [
+        band(left, upper, right, lower),
+        band(left + over, top, right - over, upper),
+        band(left + under, lower, right - under, bottom),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// `MASKED_TEXTURE`'s three uniforms, as `draw` hands them over.
@@ -186,6 +214,9 @@ pub(crate) struct EffectElement {
     /// blurred, in `dst`'s physical pixels from its corner. `None` draws it
     /// wherever its mask lets it.
     region: Option<std::sync::Arc<[Rectangle<i32, Physical>]>>,
+    /// Where it hides what is under it, in `dst`'s physical pixels from its
+    /// corner: nowhere, unless its effect says it is opaque ([`inside`]).
+    opaque: std::sync::Arc<[Rectangle<i32, Physical>]>,
 }
 
 /// Each damaged rectangle cut to `region`'s rectangles: what a result whose
@@ -220,6 +251,7 @@ impl EffectElement {
             program,
             placement: Placement::of(Rectangle::default(), None, 1.0),
             region: None,
+            opaque: std::sync::Arc::default(),
         }
     }
 
@@ -228,6 +260,18 @@ impl EffectElement {
     pub(crate) fn in_region(self, region: Vec<Rectangle<i32, Physical>>) -> Self {
         Self {
             region: Some(region.into()),
+            ..self
+        }
+    }
+
+    /// The same result, hiding what is under it well inside `shape`, in
+    /// `dst`'s physical pixels from its corner: what an effect that says
+    /// `opaque` draws there. So the windows under a pane of glass are not
+    /// drawn for nobody to see.
+    /// `tests::a_rounded_shape_hides_what_is_well_inside_it`.
+    pub(crate) fn hiding(self, shape: (Rectangle<f64, Physical>, Corners)) -> Self {
+        Self {
+            opaque: inside(shape).into(),
             ..self
         }
     }
@@ -306,7 +350,10 @@ impl Element for EffectElement {
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        opaque()
+        if self.placement.alpha < 1.0 {
+            return OpaqueRegions::default();
+        }
+        self.opaque.iter().copied().collect()
     }
 
     fn alpha(&self) -> f32 {
@@ -455,11 +502,44 @@ mod tests {
         );
     }
 
-    /// **An output claims nothing opaque**: what is under a translucent
-    /// result must still be drawn.
+    /// **A rounded shape hides what is well inside it**: no pixel of an edge
+    /// or a corner, where what is under it still shows.
     #[test]
-    fn an_output_claims_nothing_opaque() {
-        assert!(super::opaque().is_empty());
+    fn a_rounded_shape_hides_what_is_well_inside_it() {
+        let shape = Rectangle::new((9.5, 10.0).into(), (200.0, 100.0).into());
+        let radii = Corners {
+            top_left: 16.0,
+            top_right: 16.0,
+            bottom_left: 0.0,
+            bottom_right: 0.0,
+        };
+        let hidden = super::inside((shape, radii));
+        let hides = |x: i32, y: i32| {
+            hidden
+                .iter()
+                .any(|rect| rect.contains(smithay::utils::Point::from((x, y))))
+        };
+        assert!(hides(100, 60) && hides(100, 12) && hides(12, 60) && hides(12, 107));
+        assert!(!hides(9, 60) && !hides(209, 60) && !hides(100, 10) && !hides(100, 109));
+        assert!(!hides(12, 13) && !hides(206, 13), "the round corners show");
+        let area: i32 = hidden.iter().map(|rect| rect.size.w * rect.size.h).sum();
+        for y in 0..120 {
+            for x in 0..220 {
+                let times = hidden
+                    .iter()
+                    .filter(|rect| rect.contains(smithay::utils::Point::from((x, y))))
+                    .count();
+                assert!(times <= 1, "disjoint at {x}, {y}");
+            }
+        }
+        assert!(area > 190 * 90, "nearly all of it: {area}");
+        let pill = Corners {
+            top_left: 50.0,
+            top_right: 50.0,
+            bottom_left: 50.0,
+            bottom_right: 50.0,
+        };
+        assert!(super::inside((shape, pill)).is_empty(), "all of it round");
     }
 
     /// **The mask is measured in the placement's own pixels**, not the

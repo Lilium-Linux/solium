@@ -24,6 +24,9 @@ pub(crate) struct BoundChain {
     pub(crate) reach: f64,
     /// How far beyond its part the chain draws, all its links' together.
     pub(crate) bleed: f64,
+    /// Whether its result hides what is under it inside its part's shape,
+    /// as its last link's effect says (`opaque` in its `effect.toml`).
+    pub(crate) opaque: bool,
     pub(crate) tier: Tier,
     /// A hash of every link's name and bound params: a chain whose params
     /// changed runs again (`store::SlotState::needs_run`).
@@ -58,6 +61,39 @@ impl BoundChain {
     /// `state::tests::real_client::every_wanted_slot_has_its_part_box_padded_by_its_reach`.
     pub(crate) fn extent(&self) -> f64 {
         self.reach.max(self.bleed)
+    }
+
+    /// How far a slot's box reaches while its memos are held: how far the
+    /// chain draws, and a pixel for the edge, where the steps run per part
+    /// read nothing but the cut and the memos. Those are the size of the
+    /// monitor and are read past the box as well as inside it, so a blur's
+    /// reach was paid for when the memo ran, and padding every window by it
+    /// again would shade the wallpaper round each one for nothing. Anything
+    /// else a per-part step reads is the size of the box, and needs the
+    /// whole of [`BoundChain::extent`]; so does a place whose memo was
+    /// refused, which runs the whole plan in its box (`render::want_t2`).
+    /// `state::tests::real_client::a_shared_blurs_reach_pads_no_window`.
+    pub(crate) fn shared_extent(&self) -> f64 {
+        let monitor_sized = self.memo().is_some_and(|memo| {
+            memo.prefix.is_some()
+                && memo.suffix.steps.iter().all(|step| {
+                    std::iter::once(&step.first)
+                        .chain(step.uses.iter().map(|(_, feed)| feed))
+                        .all(|feed| match feed {
+                            solium_effects::stage::Feed::Input(name) => {
+                                name == "backdrop"
+                                    || memo.exports.iter().any(|export| export.name == *name)
+                            }
+                            solium_effects::stage::Feed::Step(_)
+                            | solium_effects::stage::Feed::State(_) => false,
+                        })
+                })
+        });
+        if monitor_sized {
+            self.extent().min(self.bleed + 1.0)
+        } else {
+            self.extent()
+        }
     }
 
     /// Derive the memo split and one key per export from `plan`, the one
@@ -114,6 +150,7 @@ impl BoundChain {
             plan,
             reach: 0.0,
             bleed: 0.0,
+            opaque: false,
             tier: Tier::Xray,
             params_hash,
             split_by: Split::Resize,
@@ -149,6 +186,7 @@ impl BoundChain {
             && self.reach.to_bits() == other.reach.to_bits()
             && self.split_by == other.split_by
             && self.cut == other.cut
+            && self.opaque == other.opaque
     }
 }
 
@@ -177,7 +215,7 @@ impl Chains {
             return Err(plain("an empty slot has no chain".to_owned()));
         };
         let mut plans = Vec::with_capacity(links.len());
-        let (mut reach, mut bleed) = (0.0_f64, 0.0_f64);
+        let (mut reach, mut bleed, mut opaque) = (0.0_f64, 0.0_f64, false);
         let mut hashed: Vec<u8> = Vec::new();
         for (index, link) in links.iter().enumerate() {
             let bound = host.bind(&link.effect, &link.params)?;
@@ -188,6 +226,8 @@ impl Chains {
                 reach = link.extents.reach.unwrap_or(bound.reach);
             }
             bleed += link.extents.bleed.unwrap_or(bound.bleed);
+            // The last link's result is the chain's.
+            opaque = bound.opaque;
             hashed.extend(format!("{}{:?}", link.effect, bound.params).bytes());
             // The configured plan: the ladder that steps along the fallback
             // rungs is X2.7's, so FX2 runs a chain's configured plans only.
@@ -211,6 +251,7 @@ impl Chains {
             plan,
             reach,
             bleed,
+            opaque,
             tier,
             params_hash: solium_effects::glsl::content_hash(&[&hashed]),
             split_by: if rule.memo {

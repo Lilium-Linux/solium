@@ -4,8 +4,8 @@
 
 /// The keys an effect's description may have. Anything else is refused by
 /// name.
-pub const KEYS: [&str; 13] = [
-    "api", "inputs", "params", "reach", "bleed", "stages", "frag", "pixels", "fallback",
+pub const KEYS: [&str; 14] = [
+    "api", "inputs", "params", "reach", "bleed", "opaque", "stages", "frag", "pixels", "fallback",
     "duration", "easing", "grid", "mesh",
 ];
 
@@ -113,6 +113,8 @@ pub struct EffectSpec {
     pub mesh: Option<String>,
     pub reach: Extent,
     pub bleed: Extent,
+    /// Its result hides what is under it everywhere inside its part's shape.
+    pub opaque: bool,
 }
 
 /// A name GLSL can carry as `p_<name>` or `sol_<name>`: lower-case letters,

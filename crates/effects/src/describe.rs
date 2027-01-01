@@ -82,18 +82,29 @@ impl Template {
 }
 
 /// What an `effect.toml` works out from its params: its stages, and its
-/// `reach` and `bleed` when it gave them as expressions.
+/// `reach`, `bleed` and `opaque` when it gave them as expressions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Described {
     pub stages: Vec<Template>,
     pub reach: Option<Expr>,
     pub bleed: Option<Expr>,
+    pub opaque: Option<Expr>,
 }
 
 impl Described {
     /// Its stages for the bound `params`.
     pub fn stages(&self, params: &[(String, Value)]) -> Result<Vec<Stage>, String> {
         expand(&self.stages, params)
+    }
+
+    /// Whether its result hides what is under it for the bound `params`:
+    /// `fixed` when it was written as true or false, else whether its
+    /// expression is not 0. `tests::whether_it_is_opaque_is_worked_out`.
+    pub fn hides(&self, fixed: bool, params: &[(String, Value)]) -> bool {
+        self.opaque.as_ref().map_or(fixed, |expr| {
+            let value = expr.eval(params);
+            value.is_finite() && value != 0.0
+        })
     }
 
     /// `reach` (`bleed` when `bleed`) for the bound `params`: `fixed` when
@@ -495,6 +506,26 @@ mod tests {
         }];
         let refused = expand(&outer, &[]).expect_err("65 536 stages");
         assert!(refused.contains("more than 1024"), "{refused}");
+    }
+
+    /// **Whether an effect is opaque is worked out from its params**, and an
+    /// expression with no finite value says it is not: what is under it is
+    /// then drawn for nothing, never left out wrongly.
+    #[test]
+    fn whether_it_is_opaque_is_worked_out() {
+        let described = Described {
+            opaque: Some(expr("radius < 0", &["radius"])),
+            ..Described::default()
+        };
+        assert!(described.hides(false, &bound(&[("radius", Value::Number(-1.0))])));
+        assert!(!described.hides(false, &bound(&[("radius", Value::Number(8.0))])));
+        let broken = Described {
+            opaque: Some(expr("1 / radius", &["radius"])),
+            ..Described::default()
+        };
+        assert!(!broken.hides(true, &bound(&[("radius", Value::Number(0.0))])));
+        assert!(Described::default().hides(true, &[]));
+        assert!(!Described::default().hides(false, &[]));
     }
 
     #[test]

@@ -11610,6 +11610,78 @@ fn a_rule_with_memo_false_is_never_split() {
     assert!(chain.memo_keys().is_empty());
 }
 
+/// **A blur every window shares pads none of them by its reach**: with the
+/// blur held once for the monitor, a glass window's box is its part and a
+/// pixel more, and so is a plain blur's, which is a crop of it; over the
+/// memo budget each blurs in its own box, and that has the blur's whole
+/// reach round it again. What the blur costs per window is the difference:
+/// at the shipped numbers, 48 pixels of wallpaper on every side of each.
+#[test]
+fn a_shared_blurs_reach_pads_no_window() {
+    use crate::effect::plan::{Owner, PaneSlot};
+    use crate::effect::rules::Slot;
+    fx2_fixture!(fixture, "shared-reach");
+    let (pane, _) = translucent_window(&mut fixture);
+    let monitor = first_monitor(&fixture);
+    let owner = Owner::Pane(pane, PaneSlot::Client);
+    for effect in ["glass", "blur"] {
+        for (budget, shared) in [(0, true), (1, false)] {
+            apply_options(
+                &mut fixture,
+                &format!(
+                    r#"{{ memo = {{ budget_mib = {budget} }}, rules = {{ {{ match = "*", part = "client", slot = "behind", effect = "{effect}" }} }} }}"#
+                ),
+            );
+            let slots = resolved(&mut fixture);
+            assert_eq!(
+                slots.shared_on(&owner, Slot::Behind, &monitor),
+                shared,
+                "the premise, {effect} under {budget} MiB"
+            );
+            let reach = only_user_chain(&fixture.state).extent();
+            assert!(reach >= 48.0, "the premise: {effect} reaches {reach}");
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a reach in whole pixels, far below 2^31"
+            )]
+            let expected = if shared { 1 } else { reach.ceil() as i32 };
+            let boxed = slots.boxed(&owner, Slot::Behind).expect("boxed");
+            assert_eq!(boxed.reach, expected, "{effect} under {budget} MiB");
+            let places = slots.places(&owner, Slot::Behind);
+            assert_eq!(places.len(), 1, "{effect} under {budget} MiB");
+            assert_eq!(
+                places[0].part, boxed,
+                "the place runs in the box the slot has"
+            );
+        }
+    }
+}
+
+/// **The shipped glass says it hides what is under it, and with a radius of
+/// its own says nothing**: it draws the backdrop it bends, so windows under
+/// it need not be drawn there; a `radius` past the part's own cuts more than
+/// the part's corners, and a claim would leave holes. A blur makes no claim.
+#[test]
+fn the_shipped_glass_is_opaque_at_its_parts_own_radius() {
+    fx2_fixture!(fixture, "glass-opaque");
+    translucent_window(&mut fixture);
+    for (effect, opaque) in [
+        (r#""glass""#, true),
+        (r#"{ "glass", haze = 1, tint = { 0, 0, 0, 0.6 } }"#, true),
+        (r#"{ "glass", radius = 40 }"#, false),
+        (r#""blur""#, false),
+    ] {
+        apply_rules(
+            &mut fixture,
+            &format!(
+                r#"{{ {{ match = "*", part = "client", slot = "behind", effect = {effect} }} }}"#
+            ),
+        );
+        let _slots = resolved(&mut fixture);
+        assert_eq!(only_user_chain(&fixture.state).opaque, opaque, "{effect}");
+    }
+}
+
 /// **Over `effects.memo.budget_mib` no memo is held and each place runs
 /// the whole plan** (amended 2026-10-08, configurable): two translucent
 /// windows behind a blur on a 1 MiB budget want no memo, and both

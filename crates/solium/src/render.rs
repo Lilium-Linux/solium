@@ -2914,10 +2914,12 @@ pub(crate) fn region_box(
 }
 
 /// Record every wanted slot's padded box, whatever its tier: the part's own
-/// pixels on its monitor, padded by its chain's reach, the part inside it,
-/// its radii. GPU-free; what the runs read whether or not a capture was
-/// drawn this pass. Nothing with no slot wanted.
-/// `state::tests::real_client::every_wanted_slot_has_its_part_box_padded_by_its_reach`.
+/// pixels on its monitor, padded by how far its chain reaches from its box
+/// (`BoundChain::shared_extent`), the part inside it, its radii. GPU-free;
+/// what the runs read whether or not a capture was drawn this pass. Nothing
+/// with no slot wanted.
+/// `state::tests::real_client::every_wanted_slot_has_its_part_box_padded_by_its_reach`,
+/// `state::tests::real_client::a_shared_blurs_reach_pads_no_window`.
 pub(crate) fn record_boxes(state: &Solium, slots: &mut Slots) {
     if slots.is_empty() {
         return;
@@ -2934,50 +2936,62 @@ pub(crate) fn record_boxes(state: &Solium, slots: &mut Slots) {
         let Some(chain) = state.chains.get(key) else {
             continue;
         };
-        let Some((found, scale)) = part_of(state, &owner) else {
-            continue;
-        };
-        let pad = padding(chain.extent(), scale);
-        let part = match (&found, found.source()) {
-            (_, Some(source)) => crate::offscreen::part_box(state, &source, scale, pad),
-            (Found::Titlebar(pane), None) => titlebar_box(state, *pane, scale, pad),
-            (_, None) => None,
-        };
-        let Some(part) = part else {
-            continue;
-        };
-        // A T2 slot's places, one per monitor its padded box overlaps
-        // (Ruling F30), measured where the part is drawn this pass (Ruling
-        // F37: `measured`), each logged as `effect slot` for the nested
-        // checks:
-        // `state::tests::real_client::a_window_across_two_monitors_has_a_t2_place_on_each`,
-        // `state::tests::real_client::a_gliding_windows_t2_place_follows_its_drawn_rectangle`.
-        if chain.tier.reads_a_cut()
-            && let Some(cut) = t2_cut(state, &owner, chain)
-        {
-            let measured = measured(state, &owner, slot, &found);
-            // Drawn beneath its pane's warp, out of the pane's capture:
-            // `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
-            if matches!(measured, Some(Measured::Beneath(_))) {
-                slots.set_beneath(owner.clone(), slot);
-            }
-            let places = measured.map_or_else(Vec::new, |measured| {
-                t2_places(state, &owner, &found, (cut, scale, pad), &measured, part)
-            });
-            for place in &places {
-                let at = place.screen;
-                tracing::debug!(
-                    ?owner,
-                    part = part_name(&owner),
-                    monitor = %place.monitor,
-                    padded = %format!("{},{},{},{}", at.loc.x, at.loc.y, at.size.w, at.size.h),
-                    "effect slot"
-                );
-            }
-            slots.set_places(owner.clone(), slot, places);
-        }
-        slots.set_box(owner, slot, part);
+        record_box(state, slots, (owner, slot), chain, chain.shared_extent());
     }
+}
+
+/// One slot's box, padded by `extent` logical pixels ([`record_boxes`]), and
+/// its places.
+fn record_box(
+    state: &Solium,
+    slots: &mut Slots,
+    (owner, slot): (crate::effect::plan::Owner, Slot),
+    chain: &crate::effect::plan::BoundChain,
+    extent: f64,
+) {
+    let Some((found, scale)) = part_of(state, &owner) else {
+        return;
+    };
+    let pad = padding(extent, scale);
+    let part = match (&found, found.source()) {
+        (_, Some(source)) => crate::offscreen::part_box(state, &source, scale, pad),
+        (Found::Titlebar(pane), None) => titlebar_box(state, *pane, scale, pad),
+        (_, None) => None,
+    };
+    let Some(part) = part else {
+        return;
+    };
+    // A T2 slot's places, one per monitor its padded box overlaps
+    // (Ruling F30), measured where the part is drawn this pass (Ruling
+    // F37: `measured`), each logged as `effect slot` for the nested
+    // checks:
+    // `state::tests::real_client::a_window_across_two_monitors_has_a_t2_place_on_each`,
+    // `state::tests::real_client::a_gliding_windows_t2_place_follows_its_drawn_rectangle`.
+    if chain.tier.reads_a_cut()
+        && let Some(cut) = t2_cut(state, &owner, chain)
+    {
+        let measured = measured(state, &owner, slot, &found);
+        // Drawn beneath its pane's warp, out of the pane's capture:
+        // `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
+        if matches!(measured, Some(Measured::Beneath(_))) {
+            slots.set_beneath(owner.clone(), slot);
+        }
+        let places = measured.map_or_else(Vec::new, |measured| {
+            t2_places(state, &owner, &found, (cut, scale, pad), &measured, part)
+        });
+        for place in &places {
+            let at = place.screen;
+            tracing::debug!(
+                ?owner,
+                part = part_name(&owner),
+                monitor = %place.monitor,
+                padded = %format!("{},{},{},{}", at.loc.x, at.loc.y, at.size.w, at.size.h),
+                "effect slot"
+            );
+        }
+        slots.set_places(owner.clone(), slot, places);
+    }
+    slots.set_box(owner, slot, part);
 }
 
 /// A slot owner's part as a rule names it, for the `effect slot` log line
@@ -3030,7 +3044,12 @@ pub(crate) fn self_inputs(state: &Solium, slots: &Slots) -> Vec<SelfInput> {
                 slot,
                 found,
                 scale,
-                pad: padding(chain.extent(), scale),
+                // The box the slot was given, which its result and this
+                // capture are mixed in (`slot_element`).
+                pad: slots.boxed(owner, slot).map_or_else(
+                    || padding(chain.shared_extent(), scale),
+                    |boxed| boxed.reach,
+                ),
             })
         })
         .collect()
@@ -3511,7 +3530,7 @@ fn run_t2(
             upto,
         };
         let t2 = state.t2_mut(&place.monitor);
-        let (texture, rerun, crop) = match &work {
+        let (texture, rerun, crop, used) = match &work {
             // No pass: the memo, cropped to the part's padded box, its
             // commit moved when the memo re-ran or the crop moved, and
             // nothing part-sized held for it
@@ -3537,13 +3556,13 @@ fn run_t2(
                         u32::try_from(size.h).unwrap_or(1),
                     ),
                 );
-                (texture, rerun, Some(crop))
+                (texture, rerun, Some(crop), None)
             }
             T2Work::Suffix | T2Work::Whole if !t2.needs_run(now) => {
                 let Some(texture) = t2.held.output().cloned() else {
                     continue;
                 };
-                (texture, false, None)
+                (texture, false, None, t2.held.output_size())
             }
             // Moved only by its part's place or size, and run already in this
             // tick of `effects.motion_hz`: its last result is drawn
@@ -3559,7 +3578,7 @@ fn run_t2(
                     continue;
                 };
                 *waited = true;
-                (texture, false, None)
+                (texture, false, None, t2.held.output_size())
             }
             T2Work::Suffix | T2Work::Whole
                 if t2.held.output().is_some() && t2.waits(now, instant, motion) =>
@@ -3568,7 +3587,7 @@ fn run_t2(
                     continue;
                 };
                 *waited = true;
-                (texture, false, None)
+                (texture, false, None, t2.held.output_size())
             }
             T2Work::Suffix | T2Work::Whole => {
                 let plan = if work == T2Work::Whole {
@@ -3603,9 +3622,11 @@ fn run_t2(
                     time: cx.now,
                     transition: crate::effect::run::Transition::default(),
                     clamp_first: false,
-                    // A T2 place's result is drawn whole, beneath a warp as
-                    // well as in its slot: exact targets, as before (#428).
-                    room: false,
+                    // Into targets with room, as a slot's own steps are
+                    // (#428): a window with glass behind it is resized on
+                    // every frame of a drag on its edge, and a target its
+                    // size was made and dropped for each.
+                    room: true,
                 };
                 let keys = Keys {
                     params: chain.params_hash,
@@ -3626,7 +3647,7 @@ fn run_t2(
                     &inputs,
                     &keys,
                 ) {
-                    Outcome::Done(texture, _, sync) => {
+                    Outcome::Done(texture, used, sync) => {
                         let _ = crate::offscreen::settle(
                             Ok::<_, std::convert::Infallible>(sync),
                             crate::dev::fence_wait(),
@@ -3635,7 +3656,7 @@ fn run_t2(
                         crate::pacing::effect_ran();
                         t2.key = Some(now);
                         t2.ran_at = Some(instant);
-                        (texture, true, None)
+                        (texture, true, None, Some(used))
                     }
                     // Not compiled yet, or a format waiting for the rebind:
                     // nothing behind the part this pass, nothing latched.
@@ -3660,12 +3681,20 @@ fn run_t2(
                     over: if crop.is_some() {
                         crate::effect::beneath::Over::Monitor
                     } else {
-                        crate::effect::beneath::Over::Box(place.screen)
+                        crate::effect::beneath::Over::Box(crate::effect::beneath::whole_of(
+                            place.screen,
+                            used,
+                            texture_size(&texture),
+                        ))
                     },
                     rerun,
                 },
             );
         }
+        let crop = crop.or_else(|| {
+            used.filter(|used| *used != texture_size(&texture))
+                .map(crate::effect::element::corner_crop)
+        });
         if let Some(ready) = t2_ready(t2, cx.masked.as_ref(), texture, rerun, part, crop) {
             slots.set_ready_on(owner.clone(), slot, &place.monitor, ready);
         }
@@ -3693,7 +3722,7 @@ fn motion_phase(owner: &crate::effect::plan::Owner, slot: Slot, monitor: &str) -
 
 /// A T2 place's result as the walk places it on its monitor: the texture in
 /// an `EffectElement` with that monitor's own id, cropped when it is a
-/// memo's, the crop kept by every later `at` (`EffectElement::cropped`),
+/// memo's or was drawn in the corner of a larger target, the crop kept by every later `at` (`EffectElement::cropped`),
 /// its commit moved only when it re-ran or its placement (a crop included)
 /// differs; `None` with no masked program, as [`ready_from`].
 /// `effect::store::tests::a_t2_results_commit_moves_only_when_rerun_or_placed_elsewhere`,
@@ -4409,10 +4438,16 @@ pub(crate) fn want_t2(state: &mut Solium, slots: &mut Slots, pass: u64) {
         &mut state.pool,
     );
     let mut wanted_memos: Vec<MemoKey> = Vec::new();
+    let mut refused: Vec<(
+        crate::effect::plan::Owner,
+        Slot,
+        crate::effect::rules::RuleKey,
+    )> = Vec::new();
     for (((owner, slot, key, monitor), ask), admitted) in placed.into_iter().zip(asks).zip(answers)
     {
         if !admitted {
-            slots.set_unshared(owner, slot, &monitor);
+            slots.set_unshared(owner.clone(), slot, &monitor);
+            refused.push((owner, slot, key));
             continue;
         }
         if let Some(chain) = state.chains.get(key)
@@ -4434,6 +4469,24 @@ pub(crate) fn want_t2(state: &mut Solium, slots: &mut Slots, pass: u64) {
             .slot_mut(&owner, slot, key)
             .t2_mut(&monitor)
             .read_at = Some(pass);
+    }
+    // A refused place blurs in its own box, which needs the blur's reach
+    // after all. Only on the monitors it was on: nothing was asked for on one
+    // the wider box comes to touch
+    // (`state::tests::real_client::over_the_memo_budget_a_slot_runs_its_whole_plan`).
+    for (owner, slot, key) in refused {
+        let Some(chain) = state.chains.get(key) else {
+            continue;
+        };
+        let on: Vec<String> = slots
+            .places(&owner, slot)
+            .iter()
+            .map(|place| place.monitor.clone())
+            .collect();
+        record_box(state, slots, (owner.clone(), slot), chain, chain.extent());
+        let mut places = slots.places(&owner, slot).to_vec();
+        places.retain(|place| on.contains(&place.monitor));
+        slots.set_places(owner, slot, places);
     }
     wanted_memos.sort();
     slots.set_memos(wanted_memos);
@@ -5257,7 +5310,12 @@ fn placed_result(
             .collect::<Vec<_>>();
         return Some(ready.element.at(dst, None, alpha).in_region(inside));
     }
-    Some(ready.element.at(dst, cut.then_some(mask), alpha))
+    let placed = ready.element.at(dst, cut.then_some(mask), alpha);
+    // Glass over the wallpaper shows nothing of the windows under it, so
+    // they are not drawn there.
+    // `state::tests::real_client::the_shipped_glass_is_opaque_at_its_parts_own_radius`.
+    let opaque = kind == MaskKind::Shape && state.chains.get(key).is_some_and(|chain| chain.opaque);
+    Some(if opaque { placed.hiding(mask) } else { placed })
 }
 
 /// The region a part's client asked to have blurred (#78), as rectangles in
