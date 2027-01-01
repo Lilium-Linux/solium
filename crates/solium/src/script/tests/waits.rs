@@ -766,9 +766,8 @@ fn a_frame_waits_for_the_notices_of_a_window_manager_that_keeps_up() {
 /// still unanswered.
 #[test]
 fn no_frame_waits_for_what_bodies_did_or_a_clocks_answer() {
-    let (mut scripts, mut hand) = Hand::with(vec![wire::Command::Listen(vec![
-        "bodies".to_owned(),
-    ])]);
+    let (mut scripts, mut hand) =
+        Hand::with(vec![wire::Command::Listen(vec!["bodies".to_owned()])]);
     let wait = Duration::from_millis(120);
     scripts.settings.ask = wait;
     let told = Instant::now();

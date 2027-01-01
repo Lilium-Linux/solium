@@ -232,7 +232,13 @@ fn a_press_goes_to_the_body_under_a_still_pointer() {
         pass(&mut desk, ms(4));
     }
     crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Pressed, 12_000);
-    crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Released, 12_001);
+    crate::synth::send_button(
+        &mut desk.state,
+        region,
+        0x110,
+        ButtonState::Released,
+        12_001,
+    );
     desk.pump();
     let left = desk.client.clicked_on.last().copied().flatten();
     assert!(left.is_some() && left != Some(right), "{left:?}");

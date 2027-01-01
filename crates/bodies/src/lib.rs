@@ -686,13 +686,11 @@ impl World {
     /// Whether everything has been still for long enough, and has let go of
     /// its fraction of a pixel, which one in a hand keeps.
     fn sleeps(&self) -> bool {
-        self.bodies
-            .iter()
-            .all(|body| {
-                body.parked
-                    || (body.resting && body.settled >= 1.0)
-                    || (body.hold.is_some() && body.still >= self.stillness())
-            })
+        self.bodies.iter().all(|body| {
+            body.parked
+                || (body.resting && body.settled >= 1.0)
+                || (body.hold.is_some() && body.still >= self.stillness())
+        })
     }
 
     /// How many steps in a row a body is still before it is at rest.
