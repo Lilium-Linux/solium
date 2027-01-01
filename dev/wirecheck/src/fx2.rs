@@ -2041,7 +2041,7 @@ fn a_warp_drawn_through_a_folders_frag(renderer: &mut GlesRenderer) -> Result<()
         let projection = *frame.projection();
         // SAFETY: inside the frame's context; the program and texture are its.
         frame.with_context(|gl| unsafe {
-            plain.draw(gl, &projection, name, &vertices, 1.0, &[]);
+            plain.draw(gl, &projection, name, (&vertices).into(), 1.0, &[]);
         })
     })?;
     let pixels = |renderer: &mut GlesRenderer,
@@ -2080,7 +2080,7 @@ fn a_warp_drawn_through_a_folders_frag(renderer: &mut GlesRenderer) -> Result<()
             let projection = *frame.projection();
             // SAFETY: inside the frame's context; the program and texture are its.
             frame.with_context(|gl| unsafe {
-                program.draw_warp(gl, &projection, gl::Pictures { capture: name, old: None, beneath: None }, &vertices, 1.0, &uniforms, names, &[]);
+                program.draw_warp(gl, &projection, gl::Pictures { capture: name, old: None, beneath: None }, (&vertices).into(), 1.0, &uniforms, names, &[]);
             })
         });
         // SAFETY: the program was made in this renderer's context.

@@ -27,6 +27,8 @@
 //! perspective. Each corner carries `q = 1/w` and the fragment shader divides,
 //! which is what makes a receding edge compress its texture the way it should.
 
+use std::rc::Rc;
+
 use smithay::{
     backend::renderer::{
         Texture,
@@ -41,7 +43,9 @@ use smithay::{
 use crate::mat4::Mat4;
 
 mod gl;
-pub(crate) use gl::{BeneathProgram, Draw, Program, bind_texture, link, scissor_box, triangles};
+pub(crate) use gl::{
+    BeneathProgram, Draw, Program, Vertices, bind_texture, link, scissor_box, triangles,
+};
 
 /// One corner: where it lands, and its projective weight.
 #[derive(Clone, Copy, Debug)]
@@ -242,10 +246,97 @@ fn away_from(from: Corner, to: Corner, at: (f64, f64)) -> f64 {
 ///
 /// Built per frame: the whole point is that it moves. A flat window never
 /// reaches here -- it stays a rectangle and costs a rectangle.
+///
+/// Cheap to clone: a ball is fifteen thousand vertices, asked for by what
+/// draws it, by what is under it and by the pointer ([`mesh_grid`]).
 #[derive(Clone, Debug)]
 pub(crate) struct Mesh {
+    of: Rc<Triangles>,
+}
+
+#[derive(Debug)]
+struct Triangles {
     /// A triangle list, three vertices per triangle.
     vertices: Vec<Corner>,
+    /// The same as a draw reads them, made by the first.
+    woven: std::cell::OnceCell<Vec<f32>>,
+    /// The buffer that holds them once a large one has been drawn.
+    held: std::cell::OnceCell<Held>,
+}
+
+/// A buffer, in the context it was made in.
+type Held = (
+    smithay::backend::renderer::ContextId<GlesTexture>,
+    ffi::types::GLuint,
+);
+
+/// How many vertices a mesh has before it is worth a buffer of its own: a
+/// ball is drawn twice by a scene with depth and again by its glass.
+const HELD: usize = 1024;
+
+impl Drop for Triangles {
+    fn drop(&mut self) {
+        if let Some(held) = self.held.take() {
+            // No context is current here: the next large mesh drawn is in one.
+            let _ = LEFT.try_with(|left| left.borrow_mut().push(held));
+        }
+    }
+}
+
+impl From<Vec<Corner>> for Mesh {
+    fn from(vertices: Vec<Corner>) -> Self {
+        Self {
+            of: Rc::new(Triangles {
+                vertices,
+                woven: std::cell::OnceCell::new(),
+                held: std::cell::OnceCell::new(),
+            }),
+        }
+    }
+}
+
+/// A mesh already made, and what it was made of.
+struct Made {
+    grid: Grid,
+    drawn: Drawn,
+    mesh: Mesh,
+    /// How many passes ago it was last asked for.
+    idle: u8,
+}
+
+/// Where a grid is drawn: [`mesh_grid`]'s other arguments.
+#[derive(Clone, Copy, PartialEq)]
+struct Drawn {
+    shift: Point<f64, smithay::utils::Logical>,
+    rect: Rectangle<f64, smithay::utils::Logical>,
+    matrix: Mat4,
+    pivot: (f32, f32),
+    scale: f64,
+}
+
+/// How many meshes are kept between the times they are asked for, and for how
+/// many passes: each window's in turn on two monitors, and no more of one that
+/// moves than it was just drawn with.
+const KEPT: usize = 64;
+const IDLE: u8 = 2;
+
+thread_local! {
+    /// The buffers of meshes that are gone.
+    static LEFT: std::cell::RefCell<Vec<Held>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The meshes with a depth the last passes drew: every other grid is a
+    /// few triangles, made where it is asked for.
+    static MADE: std::cell::RefCell<Vec<Made>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A pass begins: what the last ones did not draw is let go of.
+/// `tests::a_mesh_is_made_once_for_all_who_ask`.
+pub(crate) fn sweep() {
+    MADE.with_borrow_mut(|made| {
+        made.retain_mut(|each| {
+            each.idle += 1;
+            each.idle <= IDLE
+        });
+    });
 }
 
 impl Mesh {
@@ -256,7 +347,7 @@ impl Mesh {
     /// `tests::a_point_on_a_bent_window_is_found_where_it_was_drawn`.
     pub(crate) fn touched(&self, at: (f64, f64)) -> Option<Touched> {
         let mut found: Option<Touched> = None;
-        for triangle in self.vertices.as_chunks::<3>().0.iter().rev() {
+        for triangle in self.of.vertices.as_chunks::<3>().0.iter().rev() {
             // A hair of tolerance, so a point on the edge two triangles
             // share is in one of them.
             if let Some((shares, whole)) = shares(triangle, at)
@@ -275,12 +366,13 @@ impl Mesh {
     /// `tests::the_front_of_a_drum_is_the_middle_of_its_nearest_line`.
     pub(crate) fn nearest(&self) -> Option<(f64, f64)> {
         let near = self
+            .of
             .vertices
             .iter()
             .map(|corner| corner.z)
             .fold(f32::MIN, f32::max);
         let (mut u, mut v) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
-        for corner in self.vertices.iter().filter(|each| each.z >= near - 1e-3) {
+        for corner in self.of.vertices.iter().filter(|each| each.z >= near - 1e-3) {
             let (at_u, at_v) = (f64::from(corner.u), f64::from(corner.v));
             u = (u.0.min(at_u), u.1.max(at_u));
             v = (v.0.min(at_v), v.1.max(at_v));
@@ -295,7 +387,7 @@ impl Mesh {
     pub(crate) fn magnification(&self, size: (f64, f64)) -> f64 {
         let uv = |corner: &Corner| (f64::from(corner.u), f64::from(corner.v));
         let mut most: f64 = 0.0;
-        for triangle in self.vertices.as_chunks::<3>().0 {
+        for triangle in self.of.vertices.as_chunks::<3>().0 {
             for (from, to) in [(0, 1), (1, 2), (2, 0)] {
                 let (Some(from), Some(to)) = (triangle.get(from), triangle.get(to)) else {
                     continue;
@@ -321,7 +413,7 @@ impl Mesh {
             return Some(touched);
         }
         let mut best: Option<(f64, &[Corner; 3])> = None;
-        for triangle in self.vertices.as_chunks::<3>().0 {
+        for triangle in self.of.vertices.as_chunks::<3>().0 {
             let away = (0..3)
                 .map(|from| away_from(triangle[from], triangle[(from + 1) % 3], at))
                 .fold(f64::MAX, f64::min);
@@ -343,11 +435,11 @@ impl Mesh {
     )]
     pub(crate) fn bounds(&self) -> Rectangle<i32, Physical> {
         // Nothing in front of the viewer covers nothing.
-        if self.vertices.is_empty() {
+        if self.of.vertices.is_empty() {
             return Rectangle::default();
         }
         let (mut left, mut right, mut top, mut bottom) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for corner in &self.vertices {
+        for corner in &self.of.vertices {
             left = left.min(corner.x);
             right = right.max(corner.x);
             top = top.min(corner.y);
@@ -371,7 +463,7 @@ impl Mesh {
     /// `tests::a_parts_bounds_on_a_mesh_are_its_cells`.
     pub(crate) fn part_bounds(&self, part: UnitRect) -> Option<Rectangle<f64, Physical>> {
         let mut found: Option<(f64, f64, f64, f64)> = None;
-        for triangle in self.vertices.as_chunks::<3>().0 {
+        for triangle in self.of.vertices.as_chunks::<3>().0 {
             let each = |pick: fn(&Corner) -> f32| {
                 triangle.iter().map(move |corner| f64::from(pick(corner)))
             };
@@ -413,35 +505,33 @@ impl Mesh {
             q: 1.0,
             z: 0.0,
         };
-        Self {
-            vertices: vec![
-                at(x0, y0, 0.0, 0.0),
-                at(x1, y0, 1.0, 0.0),
-                at(x1, y1, 1.0, 1.0),
-                at(x0, y0, 0.0, 0.0),
-                at(x1, y1, 1.0, 1.0),
-                at(x0, y1, 0.0, 1.0),
-            ],
-        }
+        Self::from(vec![
+            at(x0, y0, 0.0, 0.0),
+            at(x1, y0, 1.0, 0.0),
+            at(x1, y1, 1.0, 1.0),
+            at(x0, y0, 0.0, 0.0),
+            at(x1, y1, 1.0, 1.0),
+            at(x0, y1, 0.0, 1.0),
+        ])
     }
 
     /// Only what is turned to the viewer.
     /// `tests::a_back_is_cut_out_coloured_or_left_as_it_is`.
-    pub(crate) fn without_backs(mut self) -> Self {
-        let mut fronts = Vec::with_capacity(self.vertices.len());
-        for triangle in self.vertices.as_chunks::<3>().0 {
+    pub(crate) fn without_backs(&self) -> Self {
+        let mut fronts = Vec::with_capacity(self.of.vertices.len());
+        for triangle in self.of.vertices.as_chunks::<3>().0 {
             if !from_behind(triangle) {
                 fronts.extend_from_slice(triangle);
             }
         }
-        self.vertices = fronts;
-        self
+        Self::from(fronts)
     }
 
     /// `sol_behind` of every vertex: `front` for a triangle turned to the
     /// viewer and `back` for one turned from them.
     fn behind(&self, front: [f32; 4], back: [f32; 4]) -> Vec<f32> {
-        self.vertices
+        self.of
+            .vertices
             .as_chunks::<3>()
             .0
             .iter()
@@ -454,28 +544,74 @@ impl Mesh {
 
     /// Whether nothing of it is in front of the viewer, so nothing is drawn.
     pub(crate) fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
+        self.of.vertices.is_empty()
     }
 
     /// Five floats a vertex, as the program reads them: x, y, u·q, v·q, q.
-    pub(crate) fn interleaved(&self) -> Vec<f32> {
-        let mut vertices = Vec::with_capacity(self.vertices.len() * 5);
-        for corner in &self.vertices {
-            vertices.extend_from_slice(&[
-                corner.x,
-                corner.y,
-                corner.u * corner.q,
-                corner.v * corner.q,
-                corner.q,
-            ]);
-        }
-        vertices
+    pub(crate) fn interleaved(&self) -> &[f32] {
+        self.of.woven.get_or_init(|| {
+            let mut vertices = Vec::with_capacity(self.of.vertices.len() * 5);
+            for corner in &self.of.vertices {
+                vertices.extend_from_slice(&[
+                    corner.x,
+                    corner.y,
+                    corner.u * corner.q,
+                    corner.v * corner.q,
+                    corner.q,
+                ]);
+            }
+            vertices
+        })
     }
 }
 
 impl Mesh {
+    /// Its vertices for a draw in `context`: sent with it, or from a buffer a
+    /// large mesh is sent to once.
+    ///
+    /// # Safety
+    /// `context` is current, and `gl` is its.
+    pub(crate) unsafe fn held(
+        &self,
+        gl: &ffi::Gles2,
+        context: &smithay::backend::renderer::ContextId<GlesTexture>,
+    ) -> Vertices<'_> {
+        let woven = self.interleaved();
+        if self.of.vertices.len() < HELD {
+            return Vertices::Sent(woven);
+        }
+        let (of, buffer) = self.of.held.get_or_init(|| {
+            let mut buffer = 0;
+            LEFT.with_borrow_mut(|left| {
+                for (of, gone) in left.drain(..) {
+                    if of == *context {
+                        // SAFETY: a name of this context's, and its mesh is gone.
+                        unsafe { gl.DeleteBuffers(1, &raw const gone) };
+                    }
+                }
+            });
+            // SAFETY: the caller's contract; the vertices outlive the call.
+            unsafe {
+                gl.GenBuffers(1, &raw mut buffer);
+                gl.BindBuffer(ffi::ARRAY_BUFFER, buffer);
+                gl.BufferData(
+                    ffi::ARRAY_BUFFER,
+                    isize::try_from(std::mem::size_of_val(woven)).unwrap_or_default(),
+                    woven.as_ptr().cast(),
+                    ffi::STATIC_DRAW,
+                );
+                gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+            }
+            (context.clone(), buffer)
+        });
+        match i32::try_from(self.of.vertices.len()) {
+            Ok(count) if of == context && *buffer != 0 => Vertices::Held(*buffer, count),
+            _ => Vertices::Sent(woven),
+        }
+    }
+
     pub(crate) fn vertices(&self) -> &[Corner] {
-        &self.vertices
+        &self.of.vertices
     }
 }
 
@@ -647,6 +783,9 @@ pub(crate) fn mesh_part(
 /// triangle, and the rest drawn: a floor that runs under the viewer is drawn
 /// up to their feet, and a shape wholly behind them is an empty mesh, which
 /// draws nothing. `tests::a_quad_reaching_behind_the_viewer_is_cut_at_the_near_plane`.
+///
+/// A grid with a depth is made once for all who ask in the same pass and
+/// while it stands still: `tests::a_mesh_is_made_once_for_all_who_ask`.
 pub(crate) fn mesh_grid(
     grid: &Grid,
     shift: Point<f64, smithay::utils::Logical>,
@@ -654,6 +793,52 @@ pub(crate) fn mesh_grid(
     matrix: Mat4,
     pivot: (f32, f32),
     scale: f64,
+) -> Option<Mesh> {
+    let drawn = Drawn {
+        shift,
+        rect,
+        matrix,
+        pivot,
+        scale,
+    };
+    if grid.depths.is_empty() {
+        return projected(grid, drawn);
+    }
+    let found = MADE.with_borrow_mut(|made| {
+        let each = made
+            .iter_mut()
+            .rev()
+            .find(|each| each.drawn == drawn && each.grid == *grid)?;
+        each.idle = 0;
+        Some(each.mesh.clone())
+    });
+    if found.is_some() {
+        return found;
+    }
+    let mesh = projected(grid, drawn)?;
+    MADE.with_borrow_mut(|made| {
+        if made.len() >= KEPT {
+            made.remove(0);
+        }
+        made.push(Made {
+            grid: grid.clone(),
+            drawn,
+            mesh: mesh.clone(),
+            idle: 0,
+        });
+    });
+    Some(mesh)
+}
+
+fn projected(
+    grid: &Grid,
+    Drawn {
+        shift,
+        rect,
+        matrix,
+        pivot,
+        scale,
+    }: Drawn,
 ) -> Option<Mesh> {
     let (columns, rows) = (grid.cols.max(1), grid.rows.max(1));
     if grid.points.len() != crate::effect::geometry::numbers(columns, rows) {
@@ -729,7 +914,11 @@ pub(crate) fn mesh_grid(
     // less thing to get wrong.
     let at = |column: u32, row: u32| points.get((row * (columns + 1) + column) as usize).copied();
     let mut vertices = Vec::with_capacity((columns * rows * 6) as usize);
-    let mut sorted: Vec<[Unseen; 3]> = Vec::new();
+    let mut sorted: Vec<[Unseen; 3]> = Vec::with_capacity(if deep {
+        (columns * rows * 2) as usize
+    } else {
+        0
+    });
     for row in 0..rows {
         for column in 0..columns {
             let top_left = at(column, row)?;
@@ -753,11 +942,18 @@ pub(crate) fn mesh_grid(
     // ones keep the grid's order.
     // `tests::what_is_nearer_the_viewer_is_drawn_last`.
     let away = |triangle: &[Unseen; 3]| triangle.iter().map(|point| point.w).sum::<f32>();
-    sorted.sort_by(|a, b| away(b).total_cmp(&away(a)));
-    for triangle in sorted {
-        in_front(triangle, place, &mut vertices);
+    let mut order: Vec<(f32, usize)> = sorted
+        .iter()
+        .enumerate()
+        .map(|(at, triangle)| (away(triangle), at))
+        .collect();
+    order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, at) in order {
+        if let Some(triangle) = sorted.get(at) {
+            in_front(*triangle, place, &mut vertices);
+        }
     }
-    Some(Mesh { vertices })
+    Some(Mesh::from(vertices))
 }
 
 /// How near the viewer a point may come and still be drawn: `w`, the share
@@ -940,7 +1136,10 @@ impl RenderElement<GlesRenderer> for Warp {
         let projection = *frame.projection();
         let texture = self.texture.tex_id();
         let old = self.old.as_ref().map(GlesTexture::tex_id);
-        let vertices = self.mesh.interleaved();
+        let (mesh, context) = (
+            &self.mesh,
+            smithay::backend::renderer::Frame::context_id(frame),
+        );
         let (program, alpha) = (self.program, self.alpha);
         // Its back: a colour on those triangles, or a second draw of them
         // alone through the other pixels, and the front alone after it.
@@ -988,6 +1187,7 @@ impl RenderElement<GlesRenderer> for Warp {
                     .collect();
                 // A folder's pixels, or the plain warp: one pass either way
                 // (wirecheck case 12j).
+                let vertices = mesh.held(gl, &context);
                 for (behind, pixels) in passes.into_iter().flatten() {
                     let side = behind.map(|behind| self::gl::Behind::give(gl, &behind));
                     match pixels {
@@ -999,14 +1199,14 @@ impl RenderElement<GlesRenderer> for Warp {
                                 old,
                                 beneath: None,
                             },
-                            &vertices,
+                            vertices,
                             alpha,
                             uniforms,
                             names,
                             &scissors,
                         ),
                         None => {
-                            program.draw(gl, &projection, texture, &vertices, alpha, &scissors);
+                            program.draw(gl, &projection, texture, vertices, alpha, &scissors);
                         }
                     }
                     if let Some(side) = side {
@@ -1126,7 +1326,7 @@ mod tests {
         let cornered = mesh(rect, turn, (0.0, 0.0), 1.0).expect("a mesh");
 
         // Vertex 0 is (u, v) = (0, 0): the rect's top-left, at (40, 90).
-        let (cx, cy) = (cornered.vertices[0].x, cornered.vertices[0].y);
+        let (cx, cy) = (cornered.of.vertices[0].x, cornered.of.vertices[0].y);
         assert!(
             (cx - 40.0).abs() < 0.01 && (cy - 90.0).abs() < 0.01,
             "a turn about the top-left leaves the top-left alone, got ({cx}, {cy})"
@@ -1135,7 +1335,7 @@ mod tests {
         // moves. It is satisfied by almost any wrong pivot, so it catches
         // nothing on its own -- it is here so the assertion above cannot be
         // passed by a `mesh` that simply never moves anything.
-        let (mx, my) = (centred.vertices[0].x, centred.vertices[0].y);
+        let (mx, my) = (centred.of.vertices[0].x, centred.of.vertices[0].y);
         assert!(
             (mx - 40.0).abs() > 1.0 || (my - 90.0).abs() > 1.0,
             "a turn about the centre moves the top-left, got ({mx}, {my})"
@@ -1146,7 +1346,7 @@ mod tests {
         // square window would hide.
         let top_right = mesh(rect, turn, (1.0, 0.0), 1.0).expect("a mesh");
         // Vertex 1 is (u, v) = (1, 0): the rect's top-right.
-        let (tx, ty) = (top_right.vertices[1].x, top_right.vertices[1].y);
+        let (tx, ty) = (top_right.of.vertices[1].x, top_right.of.vertices[1].y);
         assert!(
             (tx - 240.0).abs() < 0.01 && (ty - 90.0).abs() < 0.01,
             "a turn about the top-right leaves the top-right alone, got ({tx}, {ty})"
@@ -1177,12 +1377,12 @@ mod tests {
         // Vertices 0 and 2 are (u, v) = (0, 0) and (1, 1): the rect's top-left
         // at (40, 70) and its bottom-right at (340, 270), which it exchanges.
         assert_eq!(
-            (through.vertices[0].x, through.vertices[0].y),
+            (through.of.vertices[0].x, through.of.vertices[0].y),
             (340.0, 270.0),
             "the top-left reflects onto the bottom-right"
         );
         assert_eq!(
-            (through.vertices[2].x, through.vertices[2].y),
+            (through.of.vertices[2].x, through.of.vertices[2].y),
             (40.0, 70.0),
             "and the bottom-right back onto the top-left: the same equation"
         );
@@ -1199,13 +1399,13 @@ mod tests {
         // check is along for the ride.
         let turned = mesh(rect, Mat4::rotate_y(0.3), (0.5, 0.5), 1.0).expect("a mesh");
         let (mut sum_x, mut sum_y) = (0.0_f32, 0.0_f32);
-        for corner in &turned.vertices {
+        for corner in &turned.of.vertices {
             assert!(corner.x.is_finite() && corner.y.is_finite());
             sum_x += corner.x;
             sum_y += corner.y;
         }
         #[expect(clippy::cast_precision_loss, reason = "six vertices")]
-        let count = turned.vertices.len() as f32;
+        let count = turned.of.vertices.len() as f32;
         let (average_x, average_y) = (sum_x / count, sum_y / count);
         assert!(
             (average_x - 190.0).abs() < 0.001 && (average_y - 170.0).abs() < 0.001,
@@ -1265,6 +1465,25 @@ mod tests {
         assert!((u - 0.5).abs() < 1e-3 && (v - 0.5).abs() < 1e-3, "{u} {v}");
     }
 
+    /// **A mesh is made once for all who ask**, in a pass and while it stands
+    /// still, another for another place, and none is kept once it is not
+    /// drawn.
+    #[test]
+    fn a_mesh_is_made_once_for_all_who_ask() {
+        let made = || super::MADE.with_borrow(Vec::len);
+        let one = folded();
+        let two = folded();
+        assert!(std::rc::Rc::ptr_eq(&one.of, &two.of));
+        assert_eq!(made(), 1);
+        super::sweep();
+        assert!(std::rc::Rc::ptr_eq(&one.of, &folded().of), "a pass later");
+        for _ in 0..=super::IDLE {
+            super::sweep();
+        }
+        assert_eq!(made(), 0);
+        assert!(!std::rc::Rc::ptr_eq(&one.of, &folded().of));
+    }
+
     /// The whole pane, as a part, is exactly the old mesh, bit for bit.
     #[test]
     fn the_whole_part_is_the_whole_mesh() {
@@ -1275,9 +1494,10 @@ mod tests {
             mesh_part(rect, UnitRect::WHOLE, Mat4::rotate_y(0.3), (0.5, 0.5), 1.0).expect("a mesh");
         assert!(
             whole
+                .of
                 .vertices
                 .iter()
-                .zip(&part.vertices)
+                .zip(&part.of.vertices)
                 .all(|(a, b)| a.x == b.x && a.y == b.y && a.u == b.u && a.v == b.v && a.q == b.q)
         );
     }
@@ -1660,10 +1880,10 @@ mod tests {
         .expect("a mesh");
         // One cell each: whole is (0,0) (1,0) (1,1) …; the right half's (1,0)
         // corner is the whole's (1,0) corner.
-        let (a, b) = (whole.vertices[1], right.vertices[1]);
+        let (a, b) = (whole.of.vertices[1], right.of.vertices[1]);
         assert!((a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3);
         assert!(
-            (right.vertices[1].u - 1.0).abs() < 1e-6,
+            (right.of.vertices[1].u - 1.0).abs() < 1e-6,
             "texture coordinates run 0..1 across the part"
         );
         // A part reaching past the pane is extrapolated, not clamped.
@@ -1680,7 +1900,7 @@ mod tests {
             1.0,
         )
         .expect("a mesh");
-        assert!((past.vertices[2].x - (40.0 + 200.0 * 1.3)).abs() < 1e-3);
+        assert!((past.of.vertices[2].x - (40.0 + 200.0 * 1.3)).abs() < 1e-3);
     }
 
     /// **A rectangle inside a part is measured across the part**: the pane

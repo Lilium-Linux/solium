@@ -495,7 +495,7 @@ fn warp_program_draws(renderer: &mut GlesRenderer) -> Result<()> {
         let name = texture.tex_id();
         // SAFETY: inside the frame's context; the program and texture are its.
         frame
-            .with_context(|gl| unsafe { program.draw(gl, &projection, name, &vertices, 1.0, &[]) })
+            .with_context(|gl| unsafe { program.draw(gl, &projection, name, (&vertices).into(), 1.0, &[]) })
             .map_err(|err| anyhow!("{err}"))?;
         frame
             .finish()
@@ -645,7 +645,7 @@ fn a_warp_redrawn_under_partial_damage_blends_once(renderer: &mut GlesRenderer) 
         // SAFETY: inside the frame's context.
         frame
             .with_context(|gl| unsafe {
-                program.draw(gl, &projection, name, &vertices, 1.0, &scissors)
+                program.draw(gl, &projection, name, (&vertices).into(), 1.0, &scissors)
             })
             .map_err(|err| anyhow!("{err}"))?;
         frame

@@ -535,7 +535,7 @@ impl Program {
         gl: &ffi::Gles2,
         projection: &[f32; 9],
         pictures: Pictures,
-        vertices: &[f32],
+        vertices: super::warp::Vertices<'_>,
         alpha: f32,
         uniforms: &PixelUniforms,
         params: &[String],

@@ -462,7 +462,7 @@ fn through(
         return Ok(());
     }
     let projection = *frame.projection();
-    let vertices = mesh.interleaved();
+    let context = smithay::backend::renderer::Frame::context_id(frame);
     let rects: Vec<Rectangle<i32, Physical>> = damage
         .iter()
         .map(|rect| Rectangle::new(dst.loc + rect.loc, rect.size))
@@ -482,7 +482,7 @@ fn through(
                 gl,
                 &projection,
                 texture,
-                &vertices,
+                mesh.held(gl, &context),
                 draw,
                 (mask.rect, mask.radii, mask.size),
                 &scissors,
@@ -504,7 +504,7 @@ fn under_pixels(
         return Ok(());
     }
     let projection = *frame.projection();
-    let vertices = mesh.interleaved();
+    let context = smithay::backend::renderer::Frame::context_id(frame);
     frame.with_context(|gl| {
         let mut viewport = [0_i32; 4];
         // SAFETY: as in `through`, and the program was compiled on this
@@ -526,7 +526,7 @@ fn under_pixels(
                     old: None,
                     beneath: Some(glass),
                 },
-                &vertices,
+                mesh.held(gl, &context),
                 alpha,
                 uniforms,
                 params,

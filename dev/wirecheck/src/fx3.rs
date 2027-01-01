@@ -542,7 +542,7 @@ fn draw_beneath(
         // SAFETY: inside the frame's context; the program and texture are its.
         frame
             .with_context(|gl| unsafe {
-                program.draw(gl, &projection, texture, vertices, draw, mask, &[])
+                program.draw(gl, &projection, texture, vertices.into(), draw, mask, &[])
             })
             .map_err(|err| anyhow!("{err}"))?;
         frame

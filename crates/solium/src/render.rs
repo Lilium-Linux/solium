@@ -985,25 +985,34 @@ fn grid_magnification(grid: &crate::warp::Grid, centre: (f64, f64), w: f64, h: f
     if cols == 0 || rows == 0 || grid.points.len() != 2 * (cols + 1) * (rows + 1) {
         return 1.0;
     }
+    // Each point projected once, and read for the four edges it is an end of.
+    let seen: Vec<(f64, f64)> = (0..(cols + 1) * (rows + 1))
+        .map(|point| grid.seen(point, centre).unwrap_or_default())
+        .collect();
     let at = |col: usize, row: usize| {
-        grid.seen(row * (cols + 1) + col, centre)
+        seen.get(row * (cols + 1) + col)
+            .copied()
             .unwrap_or_default()
     };
-    let length = |(ax, ay): (f64, f64), (bx, by): (f64, f64)| (bx - ax).hypot(by - ay);
+    // Squared until the end: thousands of cells, each pass.
+    let length = |(ax, ay): (f64, f64), (bx, by): (f64, f64)| {
+        let (x, y) = (bx - ax, by - ay);
+        x * x + y * y
+    };
     let across = (grid.part.u1 - grid.part.u0) * w / cols as f64;
     let down = (grid.part.v1 - grid.part.v0) * h / rows as f64;
     let mut most = 0.0_f64;
     for row in 0..=rows {
         for col in 0..=cols {
             if col < cols && across > 0.0 {
-                most = most.max(length(at(col, row), at(col + 1, row)) / across);
+                most = most.max(length(at(col, row), at(col + 1, row)) / (across * across));
             }
             if row < rows && down > 0.0 {
-                most = most.max(length(at(col, row), at(col, row + 1)) / down);
+                most = most.max(length(at(col, row), at(col, row + 1)) / (down * down));
             }
         }
     }
-    most
+    most.sqrt()
 }
 
 /// A capture's size at the full resolution it stands for, when it was taken
@@ -1569,6 +1578,7 @@ fn standing_pieces(ready: &dyn Fn(PaneSlot, Slot) -> bool) -> Vec<Piece> {
 /// `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`,
 /// `state::tests::real_client::a_gliding_windows_t2_place_is_measured_at_the_passs_instant`.
 pub(crate) fn plan_warps(state: &mut Solium, mesher: &mut impl Mesher, now: std::time::Duration) {
+    crate::warp::sweep();
     let mut planned = std::collections::HashMap::new();
     let mut bent = std::collections::HashMap::new();
     for (pane, window) in state.on_screen() {
@@ -7658,7 +7668,7 @@ pub(crate) fn warp_mesh_on(
         None => crate::warp::mesh_part(rect, part, frame.matrix, frame.pivot, scale),
     };
     if frame.back() == present::Back::Nothing {
-        mesh.map(crate::warp::Mesh::without_backs)
+        mesh.map(|mesh| mesh.without_backs())
     } else {
         mesh
     }

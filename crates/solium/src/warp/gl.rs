@@ -193,7 +193,7 @@ impl Program {
         gl: &ffi::Gles2,
         projection: &[f32; 9],
         texture: ffi::types::GLuint,
-        vertices: &[f32],
+        vertices: Vertices<'_>,
         alpha: f32,
         scissors: &[[i32; 4]],
     ) {
@@ -361,7 +361,7 @@ impl BeneathProgram {
         gl: &ffi::Gles2,
         projection: &[f32; 9],
         texture: ffi::types::GLuint,
-        vertices: &[f32],
+        vertices: Vertices<'_>,
         draw: Draw,
         (rect, radii, size): ([f32; 4], [f32; 4], [f32; 2]),
         scissors: &[[i32; 4]],
@@ -441,6 +441,26 @@ pub(crate) unsafe fn bind_texture(gl: &ffi::Gles2, unit: u32, texture: ffi::type
     }
 }
 
+/// What a mesh is drawn from: its vertices, sent for this draw alone, or a
+/// buffer that holds them already, and how many there are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Vertices<'a> {
+    Sent(&'a [f32]),
+    Held(ffi::types::GLuint, i32),
+}
+
+impl<'a> From<&'a [f32]> for Vertices<'a> {
+    fn from(vertices: &'a [f32]) -> Self {
+        Self::Sent(vertices)
+    }
+}
+
+impl<'a> From<&'a Vec<f32>> for Vertices<'a> {
+    fn from(vertices: &'a Vec<f32>) -> Self {
+        Self::Sent(vertices)
+    }
+}
+
 /// Draw `vertices` (x, y, u·q, v·q, q per vertex) as triangles through the
 /// bound program, from `buffer` into its `position` and `uvq` attributes,
 /// `uvq` none for a program that reads no texture coordinate (a pixel
@@ -458,18 +478,31 @@ pub(crate) unsafe fn triangles(
         ffi::types::GLuint,
         Option<ffi::types::GLuint>,
     ),
-    vertices: &[f32],
+    vertices: Vertices<'_>,
     scissors: &[[i32; 4]],
 ) {
     // SAFETY: the caller's contract.
     unsafe {
-        gl.BindBuffer(ffi::ARRAY_BUFFER, buffer);
-        gl.BufferData(
-            ffi::ARRAY_BUFFER,
-            isize::try_from(std::mem::size_of_val(vertices)).unwrap_or_default(),
-            vertices.as_ptr().cast(),
-            ffi::STREAM_DRAW,
-        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a mesh is thousands of vertices, not billions"
+        )]
+        let count = match vertices {
+            Vertices::Sent(vertices) => {
+                gl.BindBuffer(ffi::ARRAY_BUFFER, buffer);
+                gl.BufferData(
+                    ffi::ARRAY_BUFFER,
+                    isize::try_from(std::mem::size_of_val(vertices)).unwrap_or_default(),
+                    vertices.as_ptr().cast(),
+                    ffi::STREAM_DRAW,
+                );
+                (vertices.len() / 5) as i32
+            }
+            Vertices::Held(held, count) => {
+                gl.BindBuffer(ffi::ARRAY_BUFFER, held);
+                count
+            }
+        };
 
         let stride = i32::try_from(5 * std::mem::size_of::<f32>()).unwrap_or_default();
         gl.EnableVertexAttribArray(position);
@@ -505,11 +538,6 @@ pub(crate) unsafe fn triangles(
             gl.VertexAttribDivisor(uvq, 0);
         }
 
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a mesh is thousands of vertices, not billions"
-        )]
-        let count = (vertices.len() / 5) as i32;
         if scissors.is_empty() {
             gl.DrawArrays(ffi::TRIANGLES, 0, count);
         } else {
