@@ -491,3 +491,28 @@ fn with_its_monitor_gone_a_flight_is_over() {
         assert!(drawn(&scene.desk, pane).matrix.is_identity());
     });
 }
+
+/// **Locked on the way**, the flight runs out under the lock: the window is
+/// at rest in its place when the session is back, and never half way.
+#[test]
+fn a_flight_runs_out_under_the_lock() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        for _ in 0..10 {
+            tick(desk, 4);
+        }
+        assert!(desk.state.flies(pane));
+        desk.state.lock_natively_at_once();
+        assert!(desk.state.lock.is_some());
+        for _ in 0..200 {
+            tick(desk, 4);
+        }
+        assert!(!desk.state.flies(pane));
+        desk.state.unlock_natively();
+        tick(desk, 4);
+        let rests = desk.state.pane_outer_of(pane).expect("outer").to_f64();
+        assert!(apart(drawn(desk, pane).rect, rests) < 0.01);
+    });
+}

@@ -162,6 +162,34 @@ fn a_scene_is_a_window() {
     });
 }
 
+/// **While it has the keyboard**, its focused item has the keys, as the
+/// client of any window has, and as its layout says them: Russian here.
+#[test]
+fn a_focused_scene_window_has_the_keys() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        use smithay::backend::input::KeyState;
+        use smithay::input::keyboard::Keycode;
+        crate::qml::start().expect("Qt starts");
+        let path = scene("Player.qml", PLAYER);
+        let mut desk = Desk::new();
+        desk.install(LISTENER);
+        russian(&mut desk.state);
+        desk.state.open_window_scene(declared(&path, "one"));
+        pump_scenes(&mut desk);
+        let pane = player(&desk);
+        assert_eq!(desk.focused(), pane);
+        assert_eq!(desk.state.focused_window_scene(), Some(pane));
+        // The key of an `a`, which writes another letter here.
+        let code = Keycode::new(38);
+        for state in [KeyState::Pressed, KeyState::Released] {
+            crate::input::key(&mut desk.state, code, state, 0);
+        }
+        pump_scenes(&mut desk);
+        assert_eq!(told(&mut desk), ["player key nil nil \u{444}"]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    });
+}
+
 /// A left click at `at`, through the real input path.
 pub(super) fn press(desk: &mut Desk, at: (f64, f64), time: u64) {
     use smithay::backend::input::ButtonState;
