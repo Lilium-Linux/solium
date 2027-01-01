@@ -277,6 +277,8 @@ pub(crate) struct Solium {
     pub(crate) runs: crate::runs::Runs,
     /// When each of the configuration's timers is next due (#472).
     pub(crate) timers: crate::timers::Timers,
+    /// The programs that asked something with `solium msg`, and wait.
+    pub(crate) calls: crate::calls::Calls,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -502,6 +504,10 @@ pub(crate) struct Solium {
     /// Drained by whichever backend is running, because reading pixels needs a
     /// renderer and that is the one place there is one.
     pub(crate) pending_captures: Vec<crate::screencopy::Capture>,
+    /// What a client may allocate on the GPU for a capture, when it may.
+    pub(crate) capture_gpu: Option<crate::capture_target::Offered>,
+    /// The monitors with no connector (#246).
+    pub(crate) virtual_monitors: crate::virtual_monitors::VirtualMonitors,
 
     /// Where the monitors are, relative to each other. See `monitor.rs`.
     ///
@@ -1601,6 +1607,7 @@ impl Solium {
             services: crate::services::Services::new(),
             runs: crate::runs::Runs::default(),
             timers: crate::timers::Timers::default(),
+            calls: crate::calls::Calls::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),
@@ -1653,6 +1660,8 @@ impl Solium {
             toplevels: crate::toplevels::Toplevels::new(&display_handle),
             output_management: crate::output_management::OutputManagement::new(&display_handle),
             image_copy_state: crate::image_copy::ImageCopyState::new::<Self>(&display_handle),
+            capture_gpu: None,
+            virtual_monitors: crate::virtual_monitors::VirtualMonitors::default(),
             pending_captures: Vec::new(),
             space: Space::default(),
             arrangement: monitor::Arrangement::default(),

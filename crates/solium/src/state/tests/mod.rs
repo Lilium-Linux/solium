@@ -3456,6 +3456,8 @@ fn a_point_nothing_covers_still_descends() {
 
 mod real_client;
 
+mod calls;
+
 /// **#100, the Wayland half: a menu near a screen edge was drawn off it.**
 ///
 /// `new_popup` took the positioner as `_positioner` and dropped it, which
@@ -4112,6 +4114,7 @@ mod outputs {
             enabled: true,
             primary: false,
             scale: crate::monitor::Scaling::Fixed(1.0),
+            no_connector: false,
         }
     }
 

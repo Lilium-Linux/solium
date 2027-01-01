@@ -316,6 +316,16 @@ fn announce(state: &Solium, session: &ExtImageCopyCaptureSessionV1, data: &Sessi
     )]
     session.buffer_size(size.w as u32, size.h as u32);
     session.shm_format(FORMAT);
+    if let Some(gpu) = &state.capture_gpu {
+        session.dmabuf_device(gpu.device.to_ne_bytes().to_vec());
+        session.dmabuf_format(
+            crate::capture_target::FORMAT as u32,
+            gpu.modifiers
+                .iter()
+                .flat_map(|modifier| modifier.to_ne_bytes())
+                .collect(),
+        );
+    }
     session.done();
 }
 
@@ -437,7 +447,8 @@ impl Solium {
 }
 
 /// Whether `buffer` is one the announced capture can be copied into: shared
-/// memory in [`FORMAT`], the announced size, and rows long enough.
+/// memory in [`FORMAT`], the announced size, and rows long enough; or a GPU
+/// buffer of that size (`capture_target.rs`).
 fn fits(buffer: &WlBuffer, size: Size<i32, BufferCoords>) -> bool {
     smithay::wayland::shm::with_buffer_contents(buffer, |_, _, data| {
         data.format == FORMAT
@@ -446,6 +457,7 @@ fn fits(buffer: &WlBuffer, size: Size<i32, BufferCoords>) -> bool {
             && data.stride >= size.w * BYTES
     })
     .unwrap_or(false)
+        || crate::capture_target::fits(buffer, size)
 }
 
 impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Solium {
@@ -802,14 +814,14 @@ fn capture(
     };
     // Checked now rather than when it is filled: a client told at once that
     // its buffer is the wrong one allocates again, and one told a frame
-    // later has lost that frame. A dma-buf is never offered, so it is
-    // always the wrong one.
+    // later has lost that frame.
     if !fits(&buffer, announced.size) {
         frame.failed(ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints);
         return;
     }
     // Queued whatever the lock or the monitor's power: `screencopy::settle`
     // holds it until there is a picture it may be given.
+    state.owe_picture(&announced.output);
     state.pending_captures.push(Capture {
         frame: Answer::Ext {
             frame: frame.clone(),
@@ -824,5 +836,4 @@ fn capture(
         damage: true,
         window: announced.window,
     });
-    state.redraw = true;
 }

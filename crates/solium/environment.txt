@@ -74,6 +74,11 @@ line; with none it starts a compositor: nested, as a window, when
     Internal. The child process the QML GPU trial runs in; see
     [QML on the GPU](../../dev/README.md#qml-on-the-gpu).
 
+--list
+    Only after `solium msg`, as `solium msg --list`: print the names the
+    running session's configuration answers, one a line. `solium msg <name>
+    [<argument>...]` calls one.
+
 --debug-mode
     Add the Developer Tweaks panel, on `super+shift+d`. Read anywhere on the
     command line.

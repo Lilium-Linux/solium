@@ -865,6 +865,7 @@ does not exist here.
 | `enabled = false` | do not drive it |
 | `primary = true` | where a layer surface that named no output goes, and a hosted shell or `sol.surface` declared with `on = "primary"` |
 | `scale` | device pixels per logical one. Left out, worked out from the panel |
+| `virtual = true` | no connector at all: see [a monitor that is not there](#a-monitor-that-is-not-there) |
 
 `super+shift+r` applies the placement keys (`right_of`, `left_of`, `above`,
 `below`, `align`, `x`, `y`), `scale`, `primary` and `enabled` without ending
@@ -975,6 +976,40 @@ One that goes takes no windows with it: a window left on no screen is moved
 onto one that remains, and the layouts run again.
 [dev/README.md](../dev/README.md#hotplug-and-how-to-test-it-without-a-cable)
 has how to try it without reaching behind the desk.
+
+### A monitor that is not there
+
+A monitor with no connector, for a tablet you stream to, a recording at a size
+no screen here has, or a second desk on a television:
+
+```lua
+monitors = {
+    { name = "TABLET", virtual = true, mode = "2388x1668@120", scale = 2, right_of = "DP-1" },
+}
+```
+
+`name` is any you like, and `mode` is its size and refresh outright, up to
+16384 pixels a side and 1000 Hz; without one it is 1920x1080 at 60 Hz. It is a
+monitor like the others to your layouts, workspaces, bars and windows, and
+every key above but `vrr` means what it does for them. What it shows is seen by
+capturing it: a screenshot, a screen share, a stream. It is drawn only when
+something captures it, at its own refresh and not your other monitors'. Take it
+out, or say `enabled = false`, and its windows come home.
+
+For one that is only there for a while, a script asks the running session:
+
+```sh
+solium msg virtual-monitor.add TABLET 2388x1668@120 scale=2 right_of=DP-1
+solium msg virtual-monitor.remove TABLET
+```
+
+After the mode come any of the placement keys, `scale`, `transform` and
+`primary`, as `key=value`. `alone` turns every other monitor off while it is
+there. The monitor is there when the command returns, and adding it again with
+another mode resizes it with its windows on it. It is kept over `super+shift+r`
+and gone with the session. Adding or removing one puts your other monitors
+where `config.lua` has them, whatever a program had arranged.
+[`examples/sunshine`](../examples/sunshine/README.md) uses this for a stream.
 
 ### Turning screens off
 
@@ -2086,6 +2121,50 @@ sol.bind("super+ctrl+b", function() battery:cancel() end)
 Reloading the configuration kills every command a `sol.run{}` started and
 cancels every timer, so nothing the old configuration set going calls into
 the new one.
+
+### Answering a script
+
+`solium msg` calls into the running session from a script, a terminal or
+another program. It can call the names you give it, and nothing else:
+
+```lua
+sol.ipc("monitor.off", function(name)
+    sol.monitor_power(name or "all", "off")
+end)
+
+sol.ipc("focused", function()
+    for _, window in ipairs(sol.windows()) do
+        if window.focused then
+            return { title = window.title, monitor = window.monitor }
+        end
+    end
+end)
+```
+
+```sh
+$ solium msg monitor.off DP-2
+$ solium msg focused
+{"monitor":"DP-1","title":"notes"}
+$ solium msg --list
+focused
+monitor.off
+virtual-monitor.add
+virtual-monitor.remove
+```
+
+The words after the name reach the function as strings. A string it returns is
+printed as it is, anything else as JSON, and nothing as nothing. When it raises
+an error the command prints it and exits with 1; `error("why", 0)` leaves out
+the file and line. What the function did, a monitor added or a window moved,
+has been applied when the command returns.
+
+The command asks the session in `WAYLAND_DISPLAY`, through the socket
+`solium-<WAYLAND_DISPLAY>.sock` in `XDG_RUNTIME_DIR`, which only you can open.
+Any program you run outside a sandbox can call these names, **at the lock
+screen as well**: do not give it one that should need your password. A program
+can use the socket itself: one line of JSON, `{"call":"focused","args":[]}` or
+`{"list":true}`, answered by one line, `{"ok":true,"value":...}` or
+`{"ok":false,"error":"why"}`.
 
 ### Files, and settings that survive a restart
 

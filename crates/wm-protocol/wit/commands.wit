@@ -767,6 +767,16 @@ interface commands {
         monitor: option<string>,
     }
 
+    /// What a `called` came to.
+    record call-answer {
+        /// The call's id.
+        id: u64,
+        /// What the program is handed, as JSON text; none for nothing.
+        value: option<string>,
+        /// Why the call came to nothing, when it did.
+        error: option<string>,
+    }
+
     /// One thing asked of the compositor.
     variant command {
         /// A settings section, as a document: `idle`, `input`, `effects`,
@@ -961,5 +971,7 @@ interface commands {
         /// urgent. A click, a binding and `focus` still give it. Forgotten
         /// with the window.
         focus-by-hand(window-flag),
+        /// Answer a program's call, which the `called` event told.
+        answer-call(call-answer),
     }
 }

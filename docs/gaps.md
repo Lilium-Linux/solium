@@ -53,7 +53,7 @@ screen share ([#47](https://github.com/Lilium-Linux/solium/issues/47)) and have 
 | Night light | Gamma-control is missing. | [#69](https://github.com/Lilium-Linux/solium/issues/69) |
 | Game presentation | Direct scanout, `vrr = "fullscreen"` and tearing flips are in and need checks on hardware: which drivers take the flips, and how displays take the switches. | [#37](https://github.com/Lilium-Linux/solium/issues/37), [#243](https://github.com/Lilium-Linux/solium/issues/243), [#244](https://github.com/Lilium-Linux/solium/issues/244) |
 | Client frame pacing | fifo and commit-timing are not implemented. | [#76](https://github.com/Lilium-Linux/solium/issues/76) |
-| VR and streaming | DRM leasing and game-streaming validation are separate open work. | [#247](https://github.com/Lilium-Linux/solium/issues/247), [#246](https://github.com/Lilium-Linux/solium/issues/246) |
+| VR and streaming | DRM leasing is open work. Virtual monitors and GPU screencopy for a stream exist and have run nested ([`examples/sunshine`](../examples/sunshine/README.md)); a real Sunshine stream, and a session with every display off, have not been tried. | [#247](https://github.com/Lilium-Linux/solium/issues/247), [#246](https://github.com/Lilium-Linux/solium/issues/246) |
 
 ## Window behavior and effects
 

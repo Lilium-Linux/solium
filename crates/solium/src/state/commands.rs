@@ -1018,6 +1018,13 @@ impl Solium {
                 Command::Reload => self.request = Some(Request::Reload),
                 Command::TakeShortcutsBack => self.take_shortcuts_back(),
                 Command::ReleasePointer => self.release_pointer(),
+                Command::AnswerCall { id, outcome } => self.calls.answer(
+                    id,
+                    outcome
+                        .as_ref()
+                        .map(Option::as_deref)
+                        .map_err(String::as_str),
+                ),
                 Command::LockNow => {
                     self.lock_now();
                 }
@@ -1098,10 +1105,19 @@ impl Solium {
                     // out. Anything already placed is now measured against a
                     // different work area, which is why the layout is asked to
                     // run again.
-                    self.place_outputs();
+                    //
+                    // A monitor with no connector is made here and now, and
+                    // one left out goes once the backend has lit whatever
+                    // this turned on (`virtual_monitors.rs`): either is a
+                    // monitor come or gone, and settled as one.
                     self.monitors_rearranged = true;
-                    self.trigger_relayout();
-                    self.redraw = true;
+                    if self.sync_virtual_monitors(!self.rescan_outputs) {
+                        self.settle_monitors();
+                    } else {
+                        self.place_outputs();
+                        self.trigger_relayout();
+                        self.redraw = true;
+                    }
                 }
                 Command::Quit => {
                     tracing::info!("a script asked to stop");
@@ -1510,6 +1526,8 @@ impl Solium {
             // Nothing took its place: what it started is still its own.
             self.runs.stop_all();
             self.timers.clear();
+            self.calls
+                .refuse_all("the window manager that was asked has gone");
             self.files.reload();
             // And what it held over the windows is nobody's: a window it
             // listed would never be raised by a click again.
@@ -1616,6 +1634,8 @@ impl Solium {
                 // its own (#472): `tests::a_reload_kills_the_runs_and_cancels_the_timers`.
                 self.runs.stop_all();
                 self.timers.clear();
+                self.calls
+                    .refuse_all("the window manager that was asked has gone");
                 // And its watches, and what its reads and writes come to
                 // (#473): `tests::a_reload_ends_the_watches_and_keeps_the_store`.
                 self.files.reload();

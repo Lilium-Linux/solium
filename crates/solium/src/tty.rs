@@ -555,6 +555,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         woken: Duration::ZERO,
         watched: None,
     };
+    crate::calls::listen(&event_loop.handle(), &mut state, |state| &mut state.solium);
 
     // Whether the seat has been handed over yet.
     //
@@ -940,6 +941,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             {
                 state.render();
             }
+            state.render_virtual();
             state.solium.space.refresh();
             // A window that appeared or went away is a different screen, whatever
             // route it took there. Smithay drops a dead client's element during
@@ -987,10 +989,18 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // takes, deliberately: it is the one that gets exercised, because
             // editing a configuration is something people do at a desk and
             // unplugging a monitor is something they do once.
-            if std::mem::take(&mut state.solium.rescan_outputs) {
+            //
+            // Not while another VT has the screen, where no monitor can be
+            // lit: it waits for the switch back. Asked for from there, as one
+            // does to get screens back that a virtual monitor was added
+            // `alone` over, it would light none of them and take the virtual
+            // one away as well.
+            if state.active && std::mem::take(&mut state.solium.rescan_outputs) {
                 state.resync_screens();
+                state.solium.displays_rescanned();
             }
-            let coming = state.frame_coming();
+            let coming = state.frame_coming()
+                || state.active && state.solium.virtual_wait(state.animating).is_some();
             state.qt.arm(coming);
             let _ = state.solium.display_handle.flush_clients();
             state.sleep();
@@ -1812,6 +1822,8 @@ impl State {
             match DmabufFeedbackBuilder::new(render.dev_id(), formats).build() {
                 Ok(feedback) => {
                     tracing::info!(node = %render, "advertising dmabuf with feedback");
+                    self.solium.capture_gpu =
+                        crate::capture_target::Offered::by(&renderer, render.dev_id());
                     self.solium.dmabuf_global = Some(
                         self.solium
                             .dmabuf_state
@@ -1848,11 +1860,15 @@ impl State {
         self.solium.output_management.dark = switched_off(&device, &self.solium.arrangement);
         self.drm = Some(device);
 
+        // With no display connected, or none wanted, a virtual monitor is
+        // enough to start on. With one connected that will not light it is
+        // not: that is a session nobody can see, on the seat.
+        let dark = !found.is_empty() || self.solium.arrangement.virtuals().next().is_none();
         for (connector, crtc, mode) in found {
             self.add_screen(&connector, crtc, mode, &formats);
         }
 
-        if self.screens.is_empty() {
+        if self.screens.is_empty() && dark {
             return Err(anyhow!("no connected display could be driven"));
         }
         tracing::info!(monitors = self.screens.len(), "displays up");
@@ -1913,7 +1929,7 @@ impl State {
         let now = self.solium.clock.now();
         // Cleared before drawing, not after: a client that commits while we
         // are rendering has damaged the *next* frame, not this one.
-        self.solium.redraw = false;
+        self.solium.take_redraw();
 
         // What each screen does this frame, decided before anything is built:
         // `None` for one whose flip is still pending, and otherwise its step
@@ -1992,7 +2008,10 @@ impl State {
         // a capture binds a framebuffer of its own.
         if pictures {
             let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
-            crate::screencopy::settle(&mut self.solium, renderer, &prepared);
+            let here: Vec<Output> = self.solium.displays().cloned().collect();
+            crate::screencopy::settle(&mut self.solium, renderer, &prepared, |output| {
+                here.contains(output)
+            });
         }
 
         for index in 0..self.screens.len() {
@@ -2318,6 +2337,42 @@ impl State {
             self.animating = self.solium.settle(now);
         }
         pace.finish(self.solium.panes.len());
+    }
+
+    /// Pass over the monitors with no connector that are due, and wake the
+    /// loop for the next that will be (`virtual_monitors.rs`).
+    fn render_virtual(&mut self) {
+        if !self.active {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        if let Some(animating) =
+            crate::virtual_monitors::pass(&mut self.solium, renderer, self.animating)
+        {
+            self.animating = animating;
+        }
+        let Some(wait) = self.solium.virtual_wait(self.animating) else {
+            return;
+        };
+        let at = crate::pacing::monotonic_now() + wait;
+        if let Some(armed) = self.solium.virtual_monitors.armed
+            && armed <= at
+        {
+            return;
+        }
+        // Only to wake the loop, which comes by here each time round.
+        let armed =
+            self.handle
+                .insert_source(Timer::from_duration(wait), |_, (), state: &mut State| {
+                    state.solium.virtual_monitors.armed = None;
+                    TimeoutAction::Drop
+                });
+        match armed {
+            Ok(_) => self.solium.virtual_monitors.armed = Some(at),
+            Err(err) => tracing::warn!(?err, "could not pace a virtual monitor"),
+        }
     }
 
     /// A flip landed and nothing is to be drawn: what has flipped has

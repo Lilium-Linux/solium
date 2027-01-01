@@ -469,6 +469,7 @@ that should not be.
 | `cargo run -p wl-probe` | the protocols answer, a bar lands on the monitor it named, and a screenshot has the desktop in it the right way up |
 | `dev/screencopy-check.sh` | cropped screenshots match full-output pixels, with hosted QML and layer-shell content at 1x, 2x, fractional scale and on a second monitor |
 | `dev/screencast-check.sh` | a screen share keeps moving: xdg-desktop-portal-wlr streams a nested Solium into PipeWire, and the frames that arrive keep changing with the scene (#387) |
+| `dev/virtual-monitor-check.sh` | a monitor with no connector is made by `solium msg`, photographed, captured into a GPU buffer as Sunshine does and streamed through the portal, both at its own refresh, and taken away (#246) |
 | `dev/clipboard-check.sh` | copy and paste across the X11 boundary, all four ways |
 | `dev/present-check.sh` | a `pivot` is the point the matrix leaves alone, a raised window is drawn in front, clicks follow the rect a window is drawn at without following the `z` it is drawn above, a genie on a second monitor lands on its target, and a tilted window's menu is drawn whole and in front of it |
 | `dev/fence-check.sh` | skipping a capture's CPU fence wait (`SOLIUM_FENCE_WAIT=off`) changes no pixel |
@@ -749,6 +750,11 @@ The socket name is chosen when Solium starts, and `wayland-1` is only the usual
 answer: the log line with `socket=` says which, and `dev/run-nested.sh` prints
 it. `wl-probe` exits non-zero if anything it asked for went unanswered, so it
 can be a gate.
+
+`WL_PROBE_GPU=<monitor>` captures that monitor into a GPU buffer over
+`wlr-screencopy`, `WL_PROBE_GPU_FRAMES` times (120), and prints the rate, the
+longest frame and the clock; `WL_PROBE_GPU_SHOW=<other monitor>` then shows the
+last one there.
 
 `WL_PROBE_DMABUF=1` binds version 4 of the DMA-BUF global and asks for both
 default and surface feedback. It checks the format table, tranche indices

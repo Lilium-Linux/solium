@@ -113,7 +113,8 @@
 ---Every key but `name` is optional. `config.lua`'s `monitors` section explains
 ---each one at length.
 ---@class sol.MonitorPlacement
----@field name string The connector name. `solium --probe` lists the ones the machine has.
+---@field name string The connector name. `solium --probe` lists the ones the machine has. For a `virtual` one, a name of your own.
+---@field virtual? boolean No connector at all: a monitor made because it is named here, at the size and refresh `mode` says (1920x1080@60 without one; any size up to 16384 a side and 1000 Hz, and none of the words), which only what captures it shows. Gone when it is left out of the list or `enabled = false`, and its windows come to the others.
 ---@field x? integer The top-left corner, in the global space.
 ---@field y? integer The top-left corner, in the global space.
 ---@field right_of? string Beside the monitor with this name.
@@ -1962,6 +1963,26 @@ function sol.after(ms, fn) end
 ---@return sol.Timer
 function sol.every(ms, fn) end
 
+---Answer `solium msg <name> [<argument>...]`, run by a script, another program
+---or a person in a terminal (#476): `fn` is called with the arguments, each a
+---string, and what it returns is printed there: a string as it is, anything
+---else as JSON, `nil` as nothing. An error it raises is the command's own, with
+---exit status 1; `error(message, 0)` says it without the file and line. Only a
+---name given here can be called, and `solium msg --list` prints them. Giving a
+---name again replaces its function, and `nil` takes it away. `fn` runs under the
+---handler deadline, at the lock screen too, and what it returns is the answer: it
+---cannot answer later.
+---
+---```lua
+---sol.ipc("volume.up", function(step)
+---    sol.act("audio.step", { by = tonumber(step) or 0.05 })
+---end)
+---```
+---@param name string Not empty, and not starting with `-`.
+---@param fn? fun(...: string): any
+---@return nil
+function sol.ipc(name, fn) end
+
 ---Read a file without holding the compositor (#473): it is read on a thread
 ---of its own, to its end rather than to the size it reports, so `/proc` and
 ---`/sys` files work, and `fn` is called with what it holds, or with `nil`
@@ -2222,6 +2243,12 @@ sol._strikes = {}
 ---@private
 ---@type table<integer, { lines?: fun(line: string, stream: "stdout"|"stderr"), done?: fun(result: sol.RunResult) }>
 sol._runs = {}
+
+---Internal: each `sol.ipc`'s function, by the name it answers (#476). Use
+---`sol.ipc`.
+---@private
+---@type table<string, fun(...: string): any>
+sol._calls = {}
 
 ---Internal: each timer's function, by timer id, until it is cancelled or, for
 ---`sol.after`, has run (#472). Use `sol.after` and `sol.every`.

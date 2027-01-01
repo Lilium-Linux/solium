@@ -127,6 +127,23 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, (ms, run): (f64, mlua::Function)| set_timer(lua, ms, run, true))?,
     )?;
 
+    // `sol.ipc(name, fn)` (#476): `fn` answers `solium msg <name> ...`.
+    // See `solium::calls` and `crate::ipc`.
+    sol.set(
+        "ipc",
+        lua.create_function(|lua, (name, run): (String, Option<mlua::Function>)| {
+            if name.is_empty() || name.starts_with('-') {
+                return Err(mlua::Error::runtime(format!(
+                    "sol.ipc: {name:?} cannot be a name, which is not empty and starts with no -"
+                )));
+            }
+            lua.globals()
+                .get::<Table>("sol")?
+                .get::<Table>("_calls")?
+                .set(name, run)
+        })?,
+    )?;
+
     // `sol.read(path, fn(data, err))` (#473): the whole file, read on a
     // thread of its own up to `files.max_read`, to `fn`. See `solium::files`.
     sol.set(

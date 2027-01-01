@@ -36,7 +36,7 @@
 use smithay::{
     desktop::{Space, Window},
     output::Output,
-    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Size, Transform},
 };
 
 /// Which side of another monitor a screen sits on.
@@ -160,6 +160,9 @@ pub(crate) struct Placement {
     pub(crate) primary: bool,
     /// How many device pixels to a logical one.
     pub(crate) scale: Scaling,
+    /// Whether there is no connector behind it: made because it is named here,
+    /// at the size its `mode` says (`virtual_monitors.rs`).
+    pub(crate) no_connector: bool,
 }
 
 /// Where the monitors went, and what could not be worked out.
@@ -207,6 +210,8 @@ impl Arrangement {
         let mut lit: Vec<_> = self
             .placements
             .iter()
+            // One with no connector is no backend's to light.
+            .filter(|place| !place.no_connector)
             .map(|place| {
                 (
                     place.name.clone(),
@@ -247,6 +252,20 @@ impl Arrangement {
     /// Whether this connector was asked for variable refresh rate.
     pub(crate) fn vrr(&self, name: &str) -> Option<crate::vrr::Vrr> {
         self.find(name)?.vrr
+    }
+
+    /// The monitors with no connector that are on: name, mode and rotation.
+    pub(crate) fn virtuals(&self) -> impl Iterator<Item = (&str, Wanted, Transform)> {
+        self.placements
+            .iter()
+            .filter(|place| place.no_connector && place.enabled)
+            .map(|place| {
+                (
+                    place.name.as_str(),
+                    place.mode,
+                    place.transform.unwrap_or(Transform::Normal),
+                )
+            })
     }
 
     /// The transform this connector was asked for, if any.
@@ -400,6 +419,8 @@ impl Arrangement {
     pub(crate) fn unmatched(&self, monitors: &[(String, Size<i32, Logical>)]) -> Vec<&str> {
         self.placements
             .iter()
+            // One with no connector is not one a cable was expected on.
+            .filter(|placement| !placement.no_connector)
             .map(|placement| placement.name.as_str())
             .filter(|name| !monitors.iter().any(|(each, _)| each == name))
             .collect()
@@ -582,13 +603,11 @@ pub(crate) fn nearest(space: &Space<Window>, point: Point<f64, Logical>) -> Opti
         .map(|(output, _)| output)
 }
 
-/// The smallest rectangle covering every output.
-///
-/// What the pointer may be moved within. Not the same as any one output's
-/// rect, and not the same as the sum of their areas either: an L-shaped
-/// arrangement has a hole in it, which is why the pointer is clamped per
-/// output rather than to this. See `state::clamp_pointer`.
-pub(crate) fn union(space: &Space<Window>) -> Option<Rectangle<i32, Logical>> {
+/// The smallest rectangle covering every output, for the tests that place a
+/// pointer. A nested window's is `Solium::displays_region`, and the pointer is
+/// clamped per output and not to either.
+#[cfg(test)]
+pub(crate) fn union(space: &Space<Window>) -> Option<smithay::utils::Rectangle<i32, Logical>> {
     space
         .outputs()
         .filter_map(|output| space.output_geometry(output))
@@ -613,6 +632,7 @@ mod tests {
             enabled: true,
             primary: false,
             scale: Scaling::default(),
+            no_connector: false,
         }
     }
 

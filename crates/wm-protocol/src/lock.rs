@@ -94,6 +94,8 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::TakeShortcutsBack
         // Nor the pointer: nothing holds it at the lock.
         | C::ReleasePointer
+        // A word to a program that asked.
+        | C::AnswerCall(_)
         | C::Reload => false,
     }
 }

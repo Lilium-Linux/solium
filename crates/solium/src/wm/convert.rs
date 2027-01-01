@@ -446,6 +446,10 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         }
         W::TakeShortcutsBack => Command::TakeShortcutsBack,
         W::ReleasePointer => Command::ReleasePointer,
+        W::AnswerCall(wire::CallAnswer { id, value, error }) => Command::AnswerCall {
+            id,
+            outcome: error.map_or(Ok(value), Err),
+        },
         W::Reload => Command::Reload,
         W::Quit => Command::Quit,
         other => return Err(format!("{other:?} is not applied yet")),

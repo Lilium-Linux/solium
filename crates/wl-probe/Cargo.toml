@@ -21,6 +21,9 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 # and whose work area its exclusive zone comes out of -- is exactly the kind of
 # claim that cannot be checked from inside the compositor.
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# A buffer of its own on the GPU, for a capture into one (`gpu.rs`); the version
+# Smithay already brings.
+gbm = { version = "0.18", default-features = false }
 
 # Not the workspace lints. Those deny `unwrap`, `expect` and `panic` because a
 # compositor crash takes the session with it — there is no supervisor and

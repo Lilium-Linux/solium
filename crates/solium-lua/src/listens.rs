@@ -77,10 +77,20 @@ pub fn listens(lua: &Lua) -> Vec<String> {
             })
         })
         .map(|(_, event)| (*event).to_owned())
+        .chain(answers_calls(lua).then(|| "called".to_owned()))
         .chain(RUNTIME.iter().map(|event| (*event).to_owned()))
         .collect();
     names.sort_unstable();
     names
+}
+
+/// Whether a `sol.ipc` answers anything, so a program that calls a
+/// configuration with none is told so by the compositor.
+fn answers_calls(lua: &Lua) -> bool {
+    lua.globals()
+        .get::<Table>("sol")
+        .and_then(|sol| sol.get::<Table>("_calls"))
+        .is_ok_and(|calls| calls.pairs::<Value, Value>().next().is_some())
 }
 
 /// The list, whole, as a load's answer says it.
@@ -118,6 +128,8 @@ mod tests {
             );
         }
         given.push("save-stores");
+        // For `sol.ipc`, and no `sol.on`.
+        given.push("called");
         given.sort_unstable();
         let mut all = listenable.clone();
         all.sort_unstable();

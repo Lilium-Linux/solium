@@ -15,6 +15,7 @@ mod deadline;
 pub mod dispatch;
 mod files;
 mod found;
+mod ipc;
 mod keep;
 mod listens;
 mod load;

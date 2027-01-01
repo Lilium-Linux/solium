@@ -56,6 +56,9 @@ pub(crate) enum Pending {
     Acquire(DrmSyncPointSource, Client, Weak<WlSurface>, Arc<AtomicBool>),
     Cancel(ObjectId),
     Release(Held),
+    /// A capture the GPU is still drawing into its client's buffer, and the
+    /// fence that says when it has (`capture_target.rs`).
+    Drawn(SyncPoint, Box<crate::screencopy::Capture>),
 }
 
 #[derive(Debug, Default)]
@@ -142,6 +145,24 @@ impl State {
             }
         }
         self.wait(fence, buffers);
+    }
+
+    /// Tell a client its capture is there once `drawn` is reached, without
+    /// holding the loop until then; where there is no loop to tell it from,
+    /// wait.
+    pub(crate) fn answer_when(&self, drawn: SyncPoint, capture: crate::screencopy::Capture) {
+        let pending = Pending::Drawn(drawn, Box::new(capture));
+        let unsent = match &self.sender {
+            Some(sender) => match sender.send(pending) {
+                Ok(()) => return,
+                Err(std::sync::mpsc::SendError(unsent)) => unsent,
+            },
+            None => pending,
+        };
+        if let Pending::Drawn(drawn, capture) = unsent {
+            let _ = drawn.wait();
+            crate::screencopy::answer(&capture);
+        }
     }
 
     fn wait(&mut self, fence: SyncPoint, buffers: Vec<Buffer>) {
@@ -480,6 +501,7 @@ pub(crate) fn install<S: 'static>(
                         }
                     }
                 }
+                Pending::Drawn(drawn, capture) => answer_on(&nested, &drawn, *capture),
                 Pending::Release(mut held) => retire_on(
                     &nested,
                     solium(state),
@@ -508,6 +530,33 @@ impl Drop for Held {
             std::mem::forget(std::mem::take(&mut self.buffers));
         }
     }
+}
+
+/// Answer `capture` when `drawn` is reached: at once if it is, when its fence
+/// becomes readable if it has one, and after waiting for it otherwise.
+fn answer_on<S: 'static>(
+    handle: &LoopHandle<'static, S>,
+    drawn: &SyncPoint,
+    capture: crate::screencopy::Capture,
+) {
+    let capture = Rc::new(capture);
+    if !drawn.is_reached()
+        && let Some(fd) = drawn.export()
+    {
+        let ready = Rc::clone(&capture);
+        let watched = handle.insert_source(
+            Generic::<OwnedFd>::new(fd, Interest::READ, Mode::Level),
+            move |_, _, _| {
+                crate::screencopy::answer(&ready);
+                Ok(PostAction::Remove)
+            },
+        );
+        if watched.is_ok() {
+            return;
+        }
+    }
+    let _ = drawn.wait();
+    crate::screencopy::answer(&capture);
 }
 
 fn retire_on<S: 'static>(
