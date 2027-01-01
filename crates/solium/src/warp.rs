@@ -41,7 +41,9 @@ use smithay::{
 use crate::mat4::Mat4;
 
 mod gl;
-pub(crate) use gl::{BeneathProgram, Draw, Program, bind_texture, scissor_box, triangles};
+pub(crate) use gl::{
+    BeneathProgram, Draw, PictureProgram, Program, bind_texture, scissor_box, triangles,
+};
 
 /// One corner: where it lands, and its projective weight.
 #[derive(Clone, Copy, Debug)]

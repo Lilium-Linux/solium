@@ -145,6 +145,7 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             Command::ShowMinimized { id, shown }
         }
         W::KeepAbove(wire::KeepAbove { id, on }) => Command::KeepAbove { id, on },
+        W::Private(wire::WindowFlag { id, on }) => Command::Private { id, on },
         W::FocusByHand(wire::WindowFlag { id, on }) => Command::FocusByHand { id, on },
         W::Stack(order) => Command::Stack(order),
         W::OperationStart(wire::Operation { cursor, free }) => Command::OperationStart {

@@ -2,6 +2,7 @@
 
 #include "attached.h"
 #include "host.h"
+#include "thumbnail.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -9,6 +10,7 @@
 #include <QtCore/QJsonValue>
 #include <QtGui/QColor>
 #include <QtQml/QJSValue>
+#include <QtQml/qqml.h>
 #include <QtQuick/QQuickItem>
 
 #include <algorithm>
@@ -126,6 +128,7 @@ void solium_region_place(QQuickItem *item, SoliumQmlRegion *out)
         }
     }
     out->opacity = opacity;
+    out->own_opacity = item->opacity();
     out->clipped = clipped ? 1 : 0;
     out->clip[0] = clip.x();
     out->clip[1] = clip.y();
@@ -151,7 +154,8 @@ QQuickItem *SoliumAttached::regionItem() const
  * place to draw at, and the log says so, once. */
 void SoliumAttached::registerRegion()
 {
-    const bool wanted = !m_region.isEmpty() || !m_material_json.isEmpty();
+    const bool wanted =
+        !m_region.isEmpty() || !m_material_json.isEmpty() || !m_picture.isEmpty();
     if (wanted && m_hosting == nullptr) {
         SoliumHosting *hosting = solium_hosting_of(m_item);
         if (hosting == nullptr) {
@@ -231,12 +235,39 @@ void SoliumAttached::setRadius(const QVariant &radius)
     emit radiusChanged();
 }
 
+void SoliumAttached::setPicture(const QByteArray &picture)
+{
+    if (picture != m_picture) {
+        m_picture = picture;
+        registerRegion();
+    }
+}
+
 void SoliumAttached::setDrawn(bool drawn)
 {
     if (drawn != m_drawn) {
         m_drawn = drawn;
         emit materialStateChanged();
     }
+}
+
+namespace {
+
+void radii_of(const SoliumAttached *attached, const QQuickItem *item, double out[4])
+{
+    if (attached == nullptr || !attached->radius().isValid()
+        || !corners_of(attached->radius(), out)) {
+        own_corners(item, out);
+    }
+}
+
+} // namespace
+
+void solium_region_radii(QQuickItem *item, double out[4])
+{
+    radii_of(qobject_cast<SoliumAttached *>(
+                 qmlAttachedPropertiesObject<SoliumAttachedType>(item, false)),
+             item, out);
 }
 
 int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, SoliumQmlRegion *out,
@@ -261,9 +292,15 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
             region.material = each->materialJson().constData();
             region.material_revision = each->materialRevision();
             solium_region_place(item, &region);
-            if (!each->radius().isValid() || !corners_of(each->radius(), region.radii)) {
-                own_corners(item, region.radii);
+            region.picture = each->picture().constData();
+            if (const auto *thumbnail = qobject_cast<const SoliumThumbnail *>(item)) {
+                const QColor under = thumbnail->color();
+                region.picture_color[0] = under.redF() * under.alphaF();
+                region.picture_color[1] = under.greenF() * under.alphaF();
+                region.picture_color[2] = under.blueF() * under.alphaF();
+                region.picture_color[3] = under.alphaF();
             }
+            radii_of(each, item, region.radii);
         }
         ++count;
     }
@@ -275,6 +312,19 @@ void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn)
     for (SoliumAttached *each : std::as_const(hosting->regions)) {
         if (each->regionId() == id) {
             each->setDrawn(drawn);
+            return;
+        }
+    }
+}
+
+void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, double width,
+                          double height)
+{
+    for (SoliumAttached *each : std::as_const(hosting->regions)) {
+        if (each->regionId() == id) {
+            if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
+                thumbnail->setShown(shown, width, height);
+            }
             return;
         }
     }

@@ -2391,6 +2391,7 @@ local defaults = {
     --                on whichever workspace it is.
     --   fullscreen   whether it opens fullscreen, whatever it asks itself.
     --   maximized    whether it opens maximised, whatever it asks itself.
+    --   private      true: in no thumbnail a scene shows (`sol.private`).
     --   frame        "prefer", "force" or "allow": `frames`' policy for the
     --                application.
     --   client_size  false: its own least and largest size are not believed,

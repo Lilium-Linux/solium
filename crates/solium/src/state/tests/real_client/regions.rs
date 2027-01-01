@@ -17,6 +17,8 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         name: name.to_owned(),
         material: material.map(|material| format!("{{\"material\":{material}}}")),
         revision,
+        picture: None,
+        under: [0.0; 4],
         size: (w, h).into(),
         corners: [
             (x, y).into(),
@@ -26,6 +28,7 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         ],
         radii: Corners::all(8.0),
         opacity: 1.0,
+        own_opacity: 1.0,
         clip: None,
     }
 }

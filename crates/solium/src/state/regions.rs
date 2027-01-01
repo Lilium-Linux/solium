@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use super::Solium;
 use crate::effect::host::Problem;
@@ -27,6 +27,9 @@ pub(crate) struct Held {
     problem: Option<Problem>,
     /// Whether its item was last told that something is drawn behind it.
     told: bool,
+    /// How large its item was last told that what it pictures is
+    /// (`state/thumbnails.rs`).
+    pub(crate) pictured: Option<Size<i32, Logical>>,
 }
 
 impl Held {
@@ -62,6 +65,28 @@ impl Regions {
         self.held
             .get(&(id, monitor.to_owned()))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Every region there is, with its surface and its monitor.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (&(SurfaceId, String), &Held)> {
+        self.held
+            .iter()
+            .flat_map(|(at, each)| each.iter().map(move |held| (at, held)))
+    }
+
+    /// What an item was told that it pictures.
+    pub(crate) fn set_pictured(
+        &mut self,
+        id: SurfaceId,
+        monitor: &str,
+        item: u32,
+        of: Option<Size<i32, Logical>>,
+    ) {
+        if let Some(each) = self.held.get_mut(&(id, monitor.to_owned())) {
+            for held in each.iter_mut().filter(|held| held.region.id == item) {
+                held.pictured = of;
+            }
+        }
     }
 
     pub(crate) fn get(&self, id: SurfaceId, monitor: &str, item: u32) -> Option<&Region> {
@@ -169,6 +194,7 @@ impl Solium {
                 rule: None,
                 problem: None,
                 told: before.as_ref().is_some_and(|before| before.told),
+                pictured: before.as_ref().and_then(|before| before.pictured),
             };
             match before {
                 Some(before) if before.region.revision == next.region.revision => {

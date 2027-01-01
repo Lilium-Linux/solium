@@ -466,6 +466,11 @@ impl ShellSurface {
         self.scene.read_regions()
     }
 
+    /// Tell a `Thumbnail` how large what it pictures is, or that it has none.
+    pub(crate) fn set_region_shown(&mut self, item: u32, of: Option<Size<i32, Logical>>) {
+        self.scene.set_region_shown(item, of);
+    }
+
     /// Tell an item whether something is drawn behind it.
     /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
     pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {

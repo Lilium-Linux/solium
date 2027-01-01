@@ -3026,6 +3026,7 @@ return {
 | `above` | kept above the others |
 | `focus` | `false`: without the keyboard, until you go to it, also when the window that had it closes. `true`: with it, and the view goes to its workspace |
 | `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
+| `private` | `true`: in no thumbnail a scene shows, of it, its monitor or its workspace |
 | `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
 | `client_size` | `false`: its own least and largest size are not believed |
 
@@ -3045,8 +3046,8 @@ How see-through a window is belongs to an effect rule, with the same `match`
 ```
 
 All of it is `lua/rules.lua` and `lua/opening.lua`, over calls your own
-handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.keep_above`,
-`sol.place`. Something a rule cannot say is an `open` handler of yours.
+handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.private`,
+`sol.keep_above`, `sol.place`. Something a rule cannot say is an `open` handler of yours.
 
 ### Your own mode
 

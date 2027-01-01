@@ -216,6 +216,12 @@ pub(crate) enum Command {
         id: u64,
         on: bool,
     },
+    /// Keep a window out of every thumbnail, or let it in: `private`. See
+    /// `Solium::private`.
+    Private {
+        id: u64,
+        on: bool,
+    },
     /// One press and release delivered to a window, as a device would
     /// deliver it: `press`. A key gives the window the keyboard first,
     /// and the focus is told with `source`, what the handler that asked was

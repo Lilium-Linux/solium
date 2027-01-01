@@ -40,6 +40,9 @@ pub(crate) enum Kind {
     /// A scene posed in three dimensions, held in [`Scenes`] and never by a
     /// pane: what its warp draws.
     Scene,
+    /// What a thumbnail shows, held in `thumbnail::Thumbnails` and never by a
+    /// pane.
+    Thumbnail,
 }
 
 /// One element a capture was drawn from: what the damage tracker itself
@@ -260,7 +263,7 @@ impl<T: Clone> Captures<T> {
         match kind {
             Kind::Pane => Some(&mut self.pane),
             Kind::Over => Some(&mut self.over),
-            Kind::Xray | Kind::Scene => None,
+            Kind::Xray | Kind::Scene | Kind::Thumbnail => None,
         }
     }
 

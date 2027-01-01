@@ -25,6 +25,7 @@ const MOC_HEADERS: &[&str] = &[
     "qml/keyboard.h",
     "qml/pointer.h",
     "qml/lock.h",
+    "qml/thumbnail.h",
 ];
 
 fn main() {
@@ -42,6 +43,8 @@ fn main() {
     println!("cargo:rerun-if-changed=qml/data.h");
     println!("cargo:rerun-if-changed=qml/region.cpp");
     println!("cargo:rerun-if-changed=qml/region.h");
+    println!("cargo:rerun-if-changed=qml/thumbnail.cpp");
+    println!("cargo:rerun-if-changed=qml/thumbnail.h");
     println!("cargo:rerun-if-changed=qml/exchange.cpp");
     println!("cargo:rerun-if-changed=qml/exchange.h");
     println!("cargo:rerun-if-changed=qml/attached.h");
@@ -94,6 +97,7 @@ fn main() {
         .file("qml/attached.cpp")
         .file("qml/data.cpp")
         .file("qml/region.cpp")
+        .file("qml/thumbnail.cpp")
         .file("qml/exchange.cpp")
         .file("qml/rows.cpp")
         .file("qml/notifications.cpp")

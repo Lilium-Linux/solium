@@ -10,6 +10,7 @@
 #include "keyboard.h"
 #include "lock.h"
 #include "rows.h"
+#include "thumbnail.h"
 
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlEngine>
@@ -743,6 +744,9 @@ void solium_qml_register_types()
     /* Named, since a scene writes one: `Grab { ... }`.
      * `qml::hosted::tests::a_grab_is_held_while_active_and_dismissed_on_request`. */
     qmlRegisterType<SoliumGrab>(SOLIUM_NATIVE_URI, 1, 0, "Grab");
+    /* `Thumbnail { window: row.id }`: a window, a monitor or a workspace, live.
+     * `qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`. */
+    qmlRegisterType<SoliumThumbnail>(SOLIUM_NATIVE_URI, 1, 0, "Thumbnail");
     /* `Keyboard`, unqualified like `Theme`, in every scene.
      * `models::keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`. */
     qmlRegisterSingletonInstance(SOLIUM_NATIVE_URI, 1, 0, "Keyboard", solium_keyboard());

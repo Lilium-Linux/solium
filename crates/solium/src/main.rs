@@ -100,6 +100,7 @@ mod synth;
 mod tearing;
 mod tearing_control;
 mod text_input;
+mod thumbnail;
 mod timers;
 mod toplevels;
 mod tty;

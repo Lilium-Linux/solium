@@ -1319,6 +1319,10 @@ message Command {
     Published publish = 64;
     // Answer a scene's request, which the `scene-asked` event told.
     SceneAnswer answer_scene = 65;
+    // Keep a window out of every thumbnail a scene shows, of itself, of
+    // its monitor and of its workspace, or let it in again. Forgotten
+    // with the window.
+    WindowFlag private = 66;
   }
 }
 

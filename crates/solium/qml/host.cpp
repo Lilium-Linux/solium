@@ -3030,6 +3030,14 @@ extern "C" void solium_qml_scene_set_region_drawn(SoliumQmlScene *scene, unsigne
     }
 }
 
+extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigned int id,
+                                                  int shown, double width, double height)
+{
+    if (scene != nullptr && scene->hosting != nullptr) {
+        solium_regions_shown(scene->hosting, id, shown != 0, width, height);
+    }
+}
+
 extern "C" int solium_qml_scene_render(SoliumQmlScene *scene)
 {
     if (scene == nullptr || scene->control == nullptr || scene->image.isNull()) {

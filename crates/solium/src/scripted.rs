@@ -79,7 +79,7 @@ impl SurfaceId {
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
@@ -709,6 +709,25 @@ impl Surface {
         }
     }
 
+    /// Tell a `Thumbnail` of one instance how large what it pictures is, or
+    /// that it has no picture.
+    /// `state::tests::real_client::thumbnails::a_thumbnail_hears_how_large_its_window_is`.
+    pub(crate) fn set_region_shown(
+        &mut self,
+        monitor: &str,
+        item: u32,
+        of: Option<Size<i32, Logical>>,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.shown.push((item, of));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_shown(item, of);
+        }
+    }
+
     /// Tell an item of one instance whether something is drawn behind it.
     /// `state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`.
     pub(crate) fn set_region_drawn(&mut self, monitor: &str, item: u32, drawn: bool) {
@@ -901,6 +920,8 @@ pub(crate) struct Stand {
     pub(crate) regions: Vec<(String, Option<Vec<crate::qml::region::Region>>)>,
     /// What its items were told of what is drawn behind them, in order.
     pub(crate) told: Vec<(u32, bool)>,
+    /// What its `Thumbnail`s were told that they picture, in order.
+    pub(crate) shown: Vec<(u32, Option<Size<i32, Logical>>)>,
     /// Whether it is a `DropArea` all over, and every drag it was told.
     pub(crate) takes_drop: bool,
     pub(crate) drags: Vec<(
@@ -926,6 +947,7 @@ impl Stand {
             dismissed: 0,
             regions: Vec::new(),
             told: Vec::new(),
+            shown: Vec::new(),
             takes_drop: false,
             drags: Vec::new(),
             pinches: Vec::new(),

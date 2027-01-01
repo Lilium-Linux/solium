@@ -409,8 +409,8 @@ the same names, a `Tray` with no items and a `Media` with no players
 `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`); the types `Grab` ("Popups that hold the
 pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
-`PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
-`KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
+`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), and the keyboard
+pill's `KeyboardPill` and `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
 `Solium` object, which any item can read, with exactly fifteen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
@@ -531,6 +531,60 @@ takes the press from the scene, which hears it cancelled. The function is
 called once with `"copy"`, `"move"`, or `""` when nothing took it, and with an
 error when no drag began
 (`state::tests::real_client::exchange::a_file_dragged_out_of_a_scene_is_dropped_on_an_application`).
+
+<a id="thumbnails"></a>
+### Live thumbnails
+
+`Thumbnail` is a window, a monitor or a workspace, as it is this frame, at the
+size of the item:
+
+```qml
+WindowList { id: windows }
+Repeater {
+    model: windows
+    Thumbnail {
+        required property var model
+        window: model.id
+        width: 240; height: width * sourceHeight / Math.max(1, sourceWidth)
+        radius: 12
+    }
+}
+```
+
+| | |
+|---|---|
+| `window` | a window's `id`, its frame with it and no menus |
+| `monitor` | a monitor's `name`, when `window` is not given |
+| `workspace` | a workspace's `id`, when neither is: its windows where their layout has them, in view or not, over its monitors' background |
+| `radius` | the corners it is cut to, or `Solium.radius` for four of them |
+| `color` | what is under a window that is see-through; the desktop under the scene when it is not given |
+| `shown` | whether there is a picture: `false` for what is not there, and for a private window |
+| `sourceWidth`, `sourceHeight` | the size of what it pictures, and the item's implicit size |
+
+It is an item like any other: turned, scaled, clipped and faded, over what the
+scene draws before it and under what it draws after it. The compositor draws
+the picture through a hole the item keeps in its scene, so a window that draws
+is drawn again in its thumbnails in the same frame and Qt draws nothing. The
+picture is made once however many items show it, and again only when the window
+draws; an item that is hidden or clipped away costs nothing, and a still
+desktop with thumbnails on it sleeps
+(`qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`,
+`state::tests::real_client::thumbnails::only_an_item_that_is_drawn_wants_its_picture`).
+
+A window marked private, with `private = true` in a window rule or
+`sol.private(id)`, is in no thumbnail, not of its monitor either, and behind
+the lock there are none
+(`state::tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`,
+`state::tests::real_client::thumbnails::nothing_is_pictured_behind_the_lock`).
+A scene that pictures a monitor or a workspace is itself left out of those
+pictures, which would otherwise hold themselves.
+
+What a picture does not have: the glass or blur behind a translucent window in
+a picture of that window alone, where `color` is, and the materials of other
+scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
+sees the hole and not the picture. A thumbnail whose own `opacity` is below 1
+over an opaque card lets a little of the desktop through; fade the card with
+it, or put the picture in an item that is faded with what is under it.
 
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is

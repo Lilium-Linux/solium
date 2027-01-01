@@ -440,6 +440,11 @@ public:
     unsigned int regionId() const { return m_region_id; }
     const QByteArray &materialJson() const { return m_material_json; }
     unsigned long long materialRevision() const { return m_material_revision; }
+    /* What its item, a `Thumbnail`, is a picture of (thumbnail.h). */
+    const QByteArray &picture() const { return m_picture; }
+    void setPicture(const QByteArray &picture);
+    /* What the region's item is changed in a way that draws nothing. */
+    void readAgain() { registerRegion(); }
     /* Whether something is drawn behind it, as the compositor found. */
     void setDrawn(bool drawn);
     /* Its scene's hosting record is going, before it is. */
@@ -481,6 +486,7 @@ private:
     QVariant m_material;
     QByteArray m_material_json;
     unsigned long long m_material_revision = 0;
+    QByteArray m_picture;
     QVariant m_radius;
     bool m_drawn = false;
     unsigned int m_region_id = 0;

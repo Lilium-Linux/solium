@@ -515,6 +515,7 @@ impl Solium {
         self.urgent.remove(&id);
         self.urgent.retain(open);
         self.by_hand.retain(open);
+        self.private.retain(open);
 
         // A layout may want to follow: a scroller brings the focused column
         // fully into view, which is the difference between clicking a window

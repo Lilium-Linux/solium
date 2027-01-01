@@ -118,6 +118,7 @@ pub(crate) mod regions;
 mod resize_bridge;
 mod round;
 pub(crate) mod snapshot;
+mod thumbnails;
 mod trees;
 pub(crate) mod window_state;
 mod workspaces;
@@ -344,6 +345,11 @@ pub(crate) struct Solium {
     /// `focus = false`, #56). Gone with the window.
     /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
     pub(crate) by_hand: std::collections::HashSet<u64>,
+
+    /// Windows no thumbnail shows (`private`, a window rule's
+    /// `private = true`). Gone with the window.
+    /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`.
+    pub(crate) private: std::collections::HashSet<u64>,
 
     /// Which toplevels are told they are activated. See `activation`.
     activated: activation::Activated,
@@ -1013,6 +1019,8 @@ pub(crate) struct Solium {
     /// through its group's matrix as a window is, held between passes and
     /// given back once nothing poses it (`render::Gpu::warps`).
     pub(crate) scene_captures: crate::keyed::Scenes,
+    /// What the scenes' `Thumbnail`s show.
+    pub(crate) thumbnails: crate::thumbnail::Thumbnails,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -1720,6 +1728,8 @@ impl Solium {
             store: crate::effect::store::Store::default(),
             xrays: crate::effect::xray::Xrays::default(),
             scene_captures: crate::keyed::Scenes::default(),
+            thumbnails: crate::thumbnail::Thumbnails::default(),
+            private: std::collections::HashSet::new(),
             memos: crate::effect::memo::Memos::default(),
             warm: {
                 let mut warm = crate::warm::Warm::default();

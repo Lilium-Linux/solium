@@ -25,6 +25,13 @@ mod ffi {
             id: c_uint,
             drawn: c_int,
         );
+        pub(super) fn solium_qml_scene_set_region_shown(
+            scene: *mut super::super::ffi::Scene,
+            id: c_uint,
+            shown: c_int,
+            width: f64,
+            height: f64,
+        );
     }
 }
 
@@ -36,11 +43,14 @@ struct Raw {
     name: *const c_char,
     material: *const c_char,
     material_revision: u64,
+    picture: *const c_char,
+    picture_color: [f64; 4],
     width: f64,
     height: f64,
     corners: [f64; 8],
     radii: [f64; 4],
     opacity: f64,
+    own_opacity: f64,
     clip: [f64; 4],
     clipped: c_int,
 }
@@ -51,11 +61,14 @@ impl Raw {
         name: std::ptr::null(),
         material: std::ptr::null(),
         material_revision: 0,
+        picture: std::ptr::null(),
+        picture_color: [0.0; 4],
         width: 0.0,
         height: 0.0,
         corners: [0.0; 8],
         radii: [0.0; 4],
         opacity: 0.0,
+        own_opacity: 0.0,
         clip: [0.0; 4],
         clipped: 0,
     };
@@ -79,6 +92,10 @@ pub(crate) struct Region {
     pub(crate) material: Option<String>,
     /// How many times its material has changed.
     pub(crate) revision: u64,
+    /// What it is a picture of, for a `Thumbnail`.
+    pub(crate) picture: Option<crate::thumbnail::Subject>,
+    /// What is under its picture where that is see-through, premultiplied.
+    pub(crate) under: [f32; 4],
     /// The item's own size, before any transform.
     pub(crate) size: Size<f64, Logical>,
     /// Where its corners are drawn: top-left, top-right, bottom-right and
@@ -88,6 +105,8 @@ pub(crate) struct Region {
     pub(crate) radii: Corners,
     /// Its opacity, its ancestors' included: 0 while it is not visible.
     pub(crate) opacity: f64,
+    /// Its own, its ancestors' left out.
+    pub(crate) own_opacity: f64,
     /// What its ancestors clip it to.
     pub(crate) clip: Option<Rectangle<f64, Logical>>,
 }
@@ -153,6 +172,12 @@ fn text(given: *const c_char) -> String {
         .into_owned()
 }
 
+/// A colour's share, for GL.
+#[expect(clippy::cast_possible_truncation, reason = "a share of one")]
+fn colour(share: f64) -> f32 {
+    share as f32
+}
+
 impl From<&Raw> for Region {
     fn from(raw: &Raw) -> Self {
         let [ax, ay, bx, by, cx, cy, dx, dy] = raw.corners;
@@ -164,6 +189,8 @@ impl From<&Raw> for Region {
             name: text(raw.name),
             material: (!material.is_empty()).then_some(material),
             revision: raw.material_revision,
+            picture: crate::thumbnail::Subject::read(&text(raw.picture)),
+            under: raw.picture_color.map(colour),
             size: (raw.width, raw.height).into(),
             corners: [
                 (ax, ay).into(),
@@ -178,6 +205,7 @@ impl From<&Raw> for Region {
                 bottom_right,
             },
             opacity: raw.opacity,
+            own_opacity: raw.own_opacity,
             clip: (raw.clipped != 0)
                 .then(|| Rectangle::new((x, y).into(), (w.max(0.0), h.max(0.0)).into())),
         }
@@ -218,6 +246,25 @@ impl Scene {
         };
         let held = usize::try_from(held).unwrap_or(0);
         Some(raw.iter().take(held).map(Region::from).collect())
+    }
+
+    /// Tell a `Thumbnail` how large what it pictures is, or that it has no
+    /// picture.
+    /// `tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`.
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn set_region_shown(&mut self, id: u32, of: Option<Size<i32, Logical>>) {
+        super::hosted::touched();
+        let size = of.unwrap_or_default();
+        // SAFETY: the scene lives as long as `self`.
+        unsafe {
+            ffi::solium_qml_scene_set_region_shown(
+                self.scene,
+                id,
+                c_int::from(of.is_some()),
+                f64::from(size.w),
+                f64::from(size.h),
+            );
+        }
     }
 
     /// Say whether something is drawn behind a region's item
@@ -493,6 +540,73 @@ mod tests {
             let _ = std::fs::remove_dir_all(&directory);
             assert!(asked, "nothing asked for a frame");
             assert!(read.is_some());
+        });
+    }
+
+    /// **A thumbnail is a hole in its scene while it is shown**: what the
+    /// scene drew under it is taken out in its rounded shape and as far as it
+    /// is opaque, its corner is left, what the scene draws over it stays, and
+    /// it has the size of what it pictures. With no picture it is nothing.
+    #[test]
+    fn a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-thumbnail",
+                r##"
+                property bool over: false
+                property bool half: false
+                Rectangle { anchors.fill: parent; color: "#ff0000"
+                    Thumbnail { id: picture; window: 12; radius: 20
+                        width: 200; height: 100; opacity: half ? 0.5 : 1
+                        Rectangle { visible: over; x: 90; y: 40; width: 20; height: 20; color: "#00ff00" } } }
+                property string told: picture.shown + " " + picture.sourceWidth + "x" + picture.implicitHeight"##,
+            );
+            // The four bytes of a pixel, blue first.
+            let pixel = |scene: &mut crate::qml::Scene, x: usize, y: usize| {
+                let drawn = scene.render().expect("renders");
+                let at = y * drawn.stride + 4 * x;
+                drawn.pixels[at..at + 4].to_vec()
+            };
+            let red = vec![0, 0, 255, 255];
+            let read = scene.read_regions().expect("new");
+            let whole = pixel(&mut scene, 100, 50);
+            let before = scene.get_string_for_test("told");
+            let id = read[0].id;
+            scene.set_region_shown(id, Some((1600, 800).into()));
+            crate::qml::tick(now() + std::time::Duration::from_millis(16));
+            let hole = pixel(&mut scene, 100, 50);
+            let corner = pixel(&mut scene, 1, 1);
+            let beside = pixel(&mut scene, 300, 150);
+            let told = scene.get_string_for_test("told");
+            scene.set_bool("over", true);
+            crate::qml::tick(now() + std::time::Duration::from_millis(32));
+            let label = pixel(&mut scene, 100, 50);
+            scene.set_bool("over", false);
+            scene.set_bool("half", true);
+            crate::qml::tick(now() + std::time::Duration::from_millis(48));
+            let half = pixel(&mut scene, 100, 50);
+            scene.set_region_shown(id, None);
+            crate::qml::tick(now() + std::time::Duration::from_millis(64));
+            let after = pixel(&mut scene, 100, 50);
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(
+                read[0].picture,
+                Some(crate::thumbnail::Subject::Window(12)),
+                "{read:?}"
+            );
+            assert_eq!(before, "false 0x0");
+            assert_eq!(whole, red, "nothing is taken out with no picture");
+            assert_eq!(told, "true 1600x800");
+            assert_eq!(hole, vec![0; 4]);
+            assert_eq!(corner, red, "outside its rounded corner");
+            assert_eq!(beside, red);
+            assert_eq!(label, vec![0, 255, 0, 255]);
+            assert!(
+                (126..=129).contains(&half[3]) && (126..=129).contains(&half[2]),
+                "{half:?}"
+            );
+            assert_eq!(after, red);
         });
     }
 }

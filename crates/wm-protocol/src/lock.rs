@@ -36,6 +36,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::ShowMinimized(_)
         | C::KeepAbove(_)
         | C::FocusByHand(_)
+        | C::Private(_)
         | C::Press(_)
         | C::Place(_)
         | C::Unplace(_)

@@ -999,5 +999,9 @@ interface commands {
         publish(published),
         /// Answer a scene's request, which the `scene-asked` event told.
         answer-scene(scene-answer),
+        /// Keep a window out of every thumbnail a scene shows, of itself, of
+        /// its monitor and of its workspace, or let it in again. Forgotten
+        /// with the window.
+        private(window-flag),
     }
 }

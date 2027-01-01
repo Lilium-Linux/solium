@@ -115,6 +115,9 @@ render_elements! {
     /// fragment reading it where it is on the monitor (Ruling F37). See
     /// `crate::effect::beneath`.
     Beneath = crate::effect::beneath::Beneath,
+    /// What a scene's `Thumbnail` shows, beneath its scene. See
+    /// `crate::thumbnail`.
+    Picture = crate::thumbnail::Picture,
     /// The hole a warped pane's capture keeps where a slot is drawn beneath
     /// the warp. See `crate::effect::beneath`.
     Hole = crate::effect::beneath::Hole,
@@ -1461,6 +1464,10 @@ pub(crate) trait Phases {
     fn captures(&mut self, slots: &Slots, nest: Nest);
     /// Run one nest's chains on one bound carrier ([`run_slots`]).
     fn chains(&mut self, slots: &mut Slots, nest: Nest);
+    /// Draw again each picture a scene shows a thumbnail of whose window, or
+    /// whose monitor, drew something since (`crate::thumbnail`), with the
+    /// slots' results in it.
+    fn thumbnails(&mut self, slots: &mut Slots);
     /// Build the warp and `over` jobs from `slots` as they are now, draw
     /// them, and place what they made in `Prepared`.
     fn warps(&mut self, slots: &Slots);
@@ -1485,6 +1492,7 @@ pub(crate) fn effect_phases(phases: &mut impl Phases) -> Slots {
         phases.captures(&slots, nest);
         phases.chains(&mut slots, nest);
     }
+    phases.thumbnails(&mut slots);
     phases.warps(&slots);
     phases.sweep();
     slots
@@ -1597,6 +1605,12 @@ impl Phases for Gpu<'_> {
         // And each item told whether something will be behind it, before its
         // scene is drawn in this frame.
         state.tell_regions(&slots);
+        // And each thumbnail whether it has a picture, the program that
+        // draws one compiled when one is first wanted.
+        if state.wants_pictures() {
+            let can = state.programs.picture(self.renderer).is_some();
+            state.tell_thumbnails(can);
+        }
         slots
     }
 
@@ -1836,6 +1850,44 @@ impl Phases for Gpu<'_> {
         if cx.waited {
             state.redraw = true;
         }
+    }
+
+    fn thumbnails(&mut self, slots: &mut Slots) {
+        let (state, renderer) = (&mut *self.state, &mut *self.renderer);
+        let showing = if state.regions.is_empty() {
+            Vec::new()
+        } else {
+            state.thumbnails_shown()
+        };
+        // Every pass of a desktop with no thumbnail.
+        if showing.is_empty() && state.thumbnails.is_empty() {
+            return;
+        }
+        state.thumbnails.keep(&showing, &mut state.pool);
+        let mut subjects: Vec<crate::thumbnail::Subject> = Vec::new();
+        for ((_, monitor, _), subject) in &showing {
+            // As a cut: one only a monitor this pass does not draw shows is
+            // left as it is, for the pass that draws it (`drawing.rs`).
+            let has = state.thumbnails.picture(subject).is_some();
+            if !self.drawing.may_keep(monitor, has) && !subjects.contains(subject) {
+                subjects.push(subject.clone());
+            }
+        }
+        // What is ready goes in with the windows, lent for as long as it takes.
+        let prepared = Prepared {
+            slots: std::mem::take(slots),
+            ..Prepared::default()
+        };
+        let mut jobs = Vec::new();
+        for subject in subjects {
+            if let Some(job) = crate::offscreen::thumbnail_job(state, renderer, &prepared, &subject)
+                && crate::offscreen::kept(state, &job).is_none()
+            {
+                jobs.push((job, ()));
+            }
+        }
+        *slots = prepared.slots;
+        let _ = crate::offscreen::draw(state, renderer, jobs);
     }
 
     fn warps(&mut self, slots: &Slots) {
@@ -6436,6 +6488,7 @@ pub(crate) fn elements(
                 &mut elements,
             );
             if let Some((id, on)) = scene {
+                picture_elements(state, id, on, (screen.loc, scale), 1.0, true, &mut elements);
                 let under = (Slot::Behind, screen, scale);
                 region_elements(state, &prepared.slots, id, on, under, &mut elements);
             }
@@ -6563,6 +6616,94 @@ fn region_elements(
             (drawn, _) => drawn,
         };
         into.extend(drawn);
+    }
+}
+
+/// What the `Thumbnail`s of a scene's instance on `output` show, onto `into`,
+/// topmost first as the scene's other items are: each beneath the scene,
+/// through the hole its item keeps there, where the item is this frame.
+/// `from` is what of the desktop the target's corner is, and its scale;
+/// `alpha` what the scene is drawn at less than its own. `all` false leaves
+/// out the pictures of monitors and workspaces, for a target such a picture
+/// is itself made of.
+pub(crate) fn picture_elements(
+    state: &Solium,
+    id: crate::scripted::SurfaceId,
+    output: &smithay::output::Output,
+    (from, scale): (Point<i32, Logical>, f64),
+    alpha: f32,
+    all: bool,
+    into: &mut Vec<Element>,
+) {
+    use crate::thumbnail::{Picture, Subject};
+    if state.thumbnails.is_empty() {
+        return;
+    }
+    let Some(program) = state.programs.picture_compiled() else {
+        return;
+    };
+    let monitor = output.name();
+    let Some((_, surface_alpha)) = surface_drawn_at(state, id, output) else {
+        return;
+    };
+    for held in state.regions.of(id, &monitor).iter().rev() {
+        let region = &held.region;
+        let Some(subject) = region.picture.as_ref().filter(|subject| {
+            held.pictured.is_some() && (all || matches!(subject, Subject::Window(_)))
+        }) else {
+            continue;
+        };
+        let (Some(placed), Some(capture), Some(drawn_as)) = (
+            state.region_at(id, output, region.id),
+            state.thumbnails.picture(subject),
+            state.thumbnails.id_of(&(id, monitor.clone(), region.id)),
+        ) else {
+            continue;
+        };
+        let origin = from.to_f64();
+        let at = |corner: Point<f64, Logical>| (corner - origin).to_physical(scale);
+        let (size, mesh) = match placed.turned {
+            Some(corners) => (
+                region.size.upscale(region.zoom()),
+                crate::warp::Mesh::between(corners.map(at)),
+            ),
+            None => (
+                placed.bounds.size,
+                crate::warp::Mesh::quad(Rectangle::new(
+                    at(placed.bounds.loc),
+                    placed.bounds.size.to_physical(scale),
+                )),
+            ),
+        };
+        let shape = crate::effect::beneath::Shape::of_part(
+            size.to_physical(scale),
+            radii_of(corners_times(placed.radii, scale)),
+        );
+        let clip = placed.clip.map(|clip| {
+            Rectangle::new(clip.loc - origin, clip.size)
+                .to_physical(scale)
+                .to_i32_round::<i32>()
+        });
+        let inherited = if region.own_opacity > 0.0 {
+            region.opacity / region.own_opacity
+        } else {
+            0.0
+        };
+        let weight = crate::thumbnail::weight(
+            region.own_opacity,
+            inherited,
+            f64::from(surface_alpha * alpha),
+        );
+        into.extend(
+            Picture::new(
+                drawn_as,
+                capture,
+                (mesh, shape, clip),
+                (weight, region.under),
+                program,
+            )
+            .map(Element::Picture),
+        );
     }
 }
 
@@ -13070,6 +13211,9 @@ pub(crate) mod tests {
                 slots.mark_ready(Owner::Pane(self.pane, PaneSlot::Client), Slot::Replace);
             }
         }
+        fn thumbnails(&mut self, _slots: &mut crate::effect::plan::Slots) {
+            self.did.push("thumbnails".to_owned());
+        }
         fn warps(&mut self, slots: &crate::effect::plan::Slots) {
             self.did.push("warps".to_owned());
             self.walked = super::capture_pieces(slots, self.pane);
@@ -13106,6 +13250,7 @@ pub(crate) mod tests {
                 "chains Inner",
                 "captures Whole",
                 "chains Whole",
+                "thumbnails",
                 "warps",
                 "sweep"
             ]

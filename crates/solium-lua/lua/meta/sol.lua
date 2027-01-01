@@ -1839,6 +1839,15 @@ function sol.keep_above(id, on) end
 ---@return nil
 function sol.focus_by_hand(id, on) end
 
+---Keep a window out of every `Thumbnail` a scene shows, of the window, of its
+---monitor and of its workspace, or, with `false`, let it in again. It is still
+---on the screen, and in a screen share. Forgotten with the window. What a
+---window rule's `private = true` is.
+---@param id integer
+---@param on? boolean `true` when left out.
+---@return nil
+function sol.private(id, on) end
+
 ---Read a rule's `match` and answer with a function that says whether a row of
 ---`sol.windows()` is what it asks for. `"*"` is any window. Otherwise every key
 ---given has to match: a word exact, `"*"`, or a prefix ending in `*`, and a flag

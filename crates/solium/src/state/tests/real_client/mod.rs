@@ -17759,6 +17759,7 @@ fn a_window_the_layout_moved_mid_close_comes_back_where_it_was_put() {
 mod exchange;
 mod follow;
 mod regions;
+mod thumbnails;
 
 /// **#364: an X11 window's pointer**, against a real client and a real
 /// cursor surface.

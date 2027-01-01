@@ -175,6 +175,10 @@ pub(crate) struct Programs {
     /// What a backdrop beneath a warped pane and its capture's hole are
     /// drawn with (`warp/gl.rs`, Ruling F37), on the same terms as `warp`.
     beneath: Option<crate::warp::BeneathProgram>,
+    /// What a thumbnail is drawn with (`thumbnail::Picture`).
+    picture: Option<crate::warp::PictureProgram>,
+    /// As `warp_failed`, for the thumbnails' program.
+    picture_failed: bool,
     /// As `warp_failed`, for the beneath program.
     beneath_failed: bool,
     /// Set once an effect this renderer cannot run has been named, for the
@@ -334,6 +338,36 @@ impl Programs {
             }
         })
         .copied()
+    }
+
+    /// What a thumbnail is drawn with, compiled when one is first shown, in
+    /// `render::prepare`, and never again once it failed.
+    #[expect(unsafe_code, reason = "compiling the thumbnails' GL")]
+    pub(crate) fn picture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+    ) -> Option<crate::warp::PictureProgram> {
+        once(&mut self.picture, &mut self.picture_failed, || {
+            // SAFETY: `with_context` makes the renderer's context current, and
+            // this runs between frames (`render::prepare`).
+            match renderer.with_context(|gl| unsafe { crate::warp::PictureProgram::compile(gl) }) {
+                Ok(Ok(program)) => Some(program),
+                Ok(Err(why)) => {
+                    tracing::warn!(why, "no thumbnail is shown");
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(?err, "no thumbnail is shown: no context to compile in");
+                    None
+                }
+            }
+        })
+        .copied()
+    }
+
+    /// [`Programs::picture`], for `render::elements`, which never compiles.
+    pub(crate) fn picture_compiled(&self) -> Option<crate::warp::PictureProgram> {
+        self.picture
     }
 
     /// The beneath program if [`Programs::beneath`] has compiled it, for

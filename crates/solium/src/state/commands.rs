@@ -573,6 +573,14 @@ impl Solium {
                         self.by_hand.remove(&id);
                     }
                 }
+                Command::Private { id, on } => {
+                    if on && self.panes.by_script_id(id).is_some() {
+                        self.private.insert(id);
+                    } else {
+                        self.private.remove(&id);
+                    }
+                    self.redraw = true;
+                }
                 Command::Place {
                     id,
                     rect,
