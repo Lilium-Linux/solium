@@ -515,7 +515,10 @@ impl Solium {
         self.urgent.remove(&id);
         self.urgent.retain(open);
         self.by_hand.retain(open);
-        self.private.retain(open);
+        // As long as anything of it is drawn, its way out included.
+        // `tests::real_client::reflow_on_close::rules::a_private_window_stays_private_as_it_closes`.
+        self.private
+            .retain(|each| panes.by_script_id(*each).is_some());
 
         // A layout may want to follow: a scroller brings the focused column
         // fully into view, which is the difference between clicking a window
