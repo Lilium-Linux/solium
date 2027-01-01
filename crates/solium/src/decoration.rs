@@ -821,10 +821,6 @@ impl Decoration {
         Self::of_layers(style, layers)
     }
 
-    /// A frame of `style` from its layers, built: the end of
-    /// `from_style`, and of a frame built a layer a pass (#226). With the
-    /// `PaneStyle` its client radii are read from: an inline layer's, or the
-    /// pane's own manifest when every layer is a file ([`CornersFrom`]).
     /// A frame that draws nothing and reserves nothing: what one window asked
     /// for with the style `none` of its own (#234), so it can take over from
     /// a frame that does and give way to one again as any other.
@@ -850,6 +846,10 @@ impl Decoration {
         }
     }
 
+    /// A frame of `style` from its layers, built: the end of
+    /// `from_style`, and of a frame built a layer a pass (#226). With the
+    /// `PaneStyle` its client radii are read from: an inline layer's, or the
+    /// pane's own manifest when every layer is a file ([`CornersFrom`]).
     fn of_layers(style: &Style, layers: Vec<LayerScene>) -> Result<Self> {
         let corners_from = match style.layers.iter().position(|spec| spec.source.is_none()) {
             Some(inline) => CornersFrom::Layer(inline),
@@ -2692,6 +2692,12 @@ impl Decorations {
             for id in framed {
                 if let Some(pane) = panes.get_mut(id) {
                     pane.set_frame(Frame::None);
+                    // Nothing is left to give way: the frame it was leaving
+                    // would be kept as it is drawn now, part of the way.
+                    if pane.handover().is_some() {
+                        pane.set_spare(None);
+                        pane.set_handover(None);
+                    }
                 }
             }
         }
@@ -3165,7 +3171,10 @@ impl Decorations {
                     pane.set_spare(Some(gone));
                 }
             }
-            if self.alone.remove(&id) {
+            // And one still on its way between two styles, when every window's
+            // becomes the one it is leaving: it turns round where it is.
+            // `state::tests::real_client::reflow_on_close::styles::every_windows_style_changing_back_turns_one_on_its_way_round`.
+            if self.alone.remove(&id) || pane.handover().is_some() {
                 self.handed.push(id);
             }
             self.let_go_of(id);
@@ -6440,6 +6449,32 @@ mod tests {
                     Some("top"),
                     "the frame each had is kept, to switch back to"
                 );
+            }
+        });
+    }
+
+    /// **A ring does not swell to the next style's titlebar** (#234): on the
+    /// way to a style with one, `border` and `proximity` are told a top far
+    /// above their sides, and their ring stays the narrowest side's.
+    #[test]
+    fn a_ring_does_not_swell_to_the_next_styles_titlebar() {
+        on_the_qt_thread(|| {
+            for style in ["border", "proximity"] {
+                let mut frame = build(Some(style), 300, 200).expect("it builds");
+                let mut ring = |wanted: Option<Insets>| {
+                    frame.set_lead(wanted.unwrap_or_else(|| frame.own_insets()));
+                    frame.layers[0].scene.get_int("ring")
+                };
+                let side = ring(None);
+                assert!(side > 1, "{style}: the premise, a ring of its own");
+                let on_the_way = Insets {
+                    top: 20,
+                    right: 1,
+                    bottom: 1,
+                    left: 1,
+                };
+                assert_eq!(ring(Some(on_the_way)), 1, "{style}");
+                assert_eq!(ring(None), side, "{style}: and alone again");
             }
         });
     }

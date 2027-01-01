@@ -558,3 +558,103 @@ fn a_styles_slot_goes_out_with_its_frame() {
         }
     });
 }
+
+/// **Every window's style changing to the one a window is leaving turns that
+/// window round** (#234): it is on its way from its own style to the common
+/// one as the common one becomes its own, and both frames are kept, so it goes
+/// back from where it is rather than having the two change places at once.
+#[test]
+fn every_windows_style_changing_back_turns_one_on_its_way_round() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        let (all, own) = (style(32, 0, ""), style(20, 6, ""));
+        let mut desk = Desk::new();
+        let opened = floating(&mut desk, &name(&all));
+        for asked in [Some(name(&own)), None] {
+            drawn(&mut desk);
+            ask(&mut desk, opened.pane, asked.as_deref());
+            until(&mut desk, opened.pane, true);
+            if asked.is_some() {
+                until(&mut desk, opened.pane, false);
+            }
+        }
+        frame(&mut desk, 48);
+        drawn(&mut desk);
+        let of = |desk: &Desk, style: &std::path::Path| {
+            let now = desk.state.clock.now();
+            let (is, leaving) = handing(desk, opened.pane)
+                .expect("on its way")
+                .opacities(now);
+            if framed_in(desk, opened.pane) == Some(name(style)) {
+                is
+            } else {
+                leaving
+            }
+        };
+        let before = (of(&desk, &all), of(&desk, &own));
+        let insets = desk.state.insets_of(opened.pane);
+        assert!(before.0 < 1.0 || before.1 < 1.0, "the premise: part way");
+        desk.state.apply(crate::script::Outcome {
+            commands: vec![crate::script::Command::Decoration {
+                name: Some(name(&own)),
+            }],
+            ..crate::script::Outcome::default()
+        });
+        assert_eq!(framed_in(&desk, opened.pane), Some(name(&own)));
+        let after = (of(&desk, &all), of(&desk, &own));
+        assert!(
+            (before.0 - after.0).abs() < 0.05 && (before.1 - after.1).abs() < 0.05,
+            "the frames changed places at once: {before:?}, {after:?}"
+        );
+        let then = desk.state.insets_of(opened.pane);
+        assert!((insets.top - then.top).abs() <= 1, "{insets:?}, {then:?}");
+        until(&mut desk, opened.pane, false);
+        assert_eq!(desk.state.insets_of(opened.pane).left, 6);
+        for folder in [all, own] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    });
+}
+
+/// **A window that changes style while it glides arrives where it is**
+/// (#234, and #438 for a frame that grows): a window let out of its tile and
+/// given another style with it is on both at once, and a glide still aimed at
+/// the rectangle its old frame gave it would end in a jump to the new one's.
+#[test]
+fn a_window_that_changes_style_while_it_glides_is_aimed_where_it_will_be() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        let (all, own) = (style(32, 0, ""), style(20, 6, ""));
+        let mut desk = Desk::new();
+        let opened = floating(&mut desk, &name(&all));
+        drawn(&mut desk);
+        ask(&mut desk, opened.pane, Some(&name(&own)));
+        until(&mut desk, opened.pane, true);
+        let outer = desk.state.pane_outer_of(opened.pane).expect("outer");
+        let away = Rectangle::new((outer.loc.x + 200, outer.loc.y + 100).into(), outer.size);
+        let now = desk.state.clock.now();
+        desk.state.place(
+            opened.pane.get(),
+            crate::state::snapshot::to_rect(away),
+            crate::script::AnimationSpec {
+                duration: Duration::from_millis(900),
+                ..crate::script::AnimationSpec::default()
+            },
+            now,
+            crate::state::placement::Standing::Free,
+        );
+        until(&mut desk, opened.pane, false);
+        let aimed = desk
+            .state
+            .panes
+            .get(opened.pane)
+            .and_then(crate::present::course)
+            .map(|(_, to)| to)
+            .expect("the premise: it is still gliding");
+        let arrives = desk.state.pane_outer_of(opened.pane).expect("outer");
+        assert_eq!(aimed, arrives.to_f64(), "it would jump as it arrived");
+        for folder in [all, own] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    });
+}

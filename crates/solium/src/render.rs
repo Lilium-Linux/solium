@@ -5624,7 +5624,7 @@ fn layer_slots(
                 {
                     cut = Some(Cut {
                         index,
-                        band: rect.to_physical(drawing.scale).to_i32_round(),
+                        band: crate::band::covered_whole(rect.to_physical(drawing.scale)),
                         radii: corners_times(radii, drawing.scale),
                     });
                 }

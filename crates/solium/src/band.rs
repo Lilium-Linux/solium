@@ -107,6 +107,28 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Round<E> {
     }
 }
 
+/// The pixels a band covers whole. At a fractional scale its edges fall
+/// inside a pixel, which the effect then covers in part, and which would show
+/// what is behind the window as a line along the bar if the layer lost it.
+/// `tests::a_band_ending_inside_a_pixel_leaves_it_to_the_layer`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a place on a monitor, in its pixels"
+)]
+pub(crate) fn covered_whole(band: Rectangle<f64, Physical>) -> Rectangle<i32, Physical> {
+    // An edge on a pixel's own, but for what the scale's arithmetic leaves.
+    const ON_IT: f64 = 1.0 / 64.0;
+    let (x0, y0) = (
+        (band.loc.x - ON_IT).ceil() as i32,
+        (band.loc.y - ON_IT).ceil() as i32,
+    );
+    let (x1, y1) = (
+        (band.loc.x + band.size.w + ON_IT).floor() as i32,
+        (band.loc.y + band.size.h + ON_IT).floor() as i32,
+    );
+    Rectangle::new((x0, y0).into(), ((x1 - x0).max(0), (y1 - y0).max(0)).into())
+}
+
 /// What of `layer` lies outside `band`, its corners rounded by `radii`:
 /// disjoint rectangles covering every pixel the band does not cover whole,
 /// and none that it does. One strip for each run of rows a corner insets
@@ -224,6 +246,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// **A band ending inside a pixel leaves it to the layer**: a bar 48
+    /// pixels high from 76.5 at a scale of 1.5 covers 47 rows whole, and one
+    /// on the pixels' own edges, within rounding, every one it has.
+    #[test]
+    fn a_band_ending_inside_a_pixel_leaves_it_to_the_layer() {
+        let at = |x: f64, y: f64, w: f64, h: f64| {
+            super::covered_whole(Rectangle::new((x, y).into(), (w, h).into()))
+        };
+        assert_eq!(at(61.5, 76.5, 601.5, 48.0), rect(62, 77, 601, 47));
+        assert_eq!(at(61.0, 76.000_001, 600.0, 48.0), rect(61, 76, 600, 48));
     }
 
     /// The signed distance of a point to a rounded rectangle's outline.

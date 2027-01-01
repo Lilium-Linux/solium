@@ -2416,8 +2416,9 @@ local defaults = {
     -- Every rule that matches counts, and for one key the last wins. They are
     -- read as the window opens and not again, so what you then do with it
     -- stays done; but for `pane` and `values`, which a reload asks again, so
-    -- a look can be worked on with the windows open. A list, so yours replaces this one whole. A key that cannot
-    -- be read is left out, named by `solium --check` and in the log.
+    -- a look can be worked on with the windows open. A list, so yours replaces
+    -- this one whole. A key that cannot be read is left out, named by
+    -- `solium --check` and in the log.
     windows = {
         rules = {},
     },

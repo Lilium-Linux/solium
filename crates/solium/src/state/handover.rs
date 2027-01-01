@@ -193,6 +193,15 @@ impl Solium {
             self.keep_outers(was, now);
         } else if let Some((_, outer)) = was.first() {
             self.keep_under(id, self.floor_for(*outer), now);
+            self.aim_at_itself(id, now);
+        }
+    }
+
+    /// Where a floating window's glide, if it is on one, arrives: the
+    /// rectangle its frame gives it now.
+    fn aim_at_itself(&self, id: PaneId, now: Duration) {
+        if let Some(pane) = self.panes.get(id) {
+            crate::present::reaim(pane, self.pane_outer(pane), now);
         }
     }
 
@@ -292,6 +301,10 @@ impl Solium {
                 if let Some(floor) = handover.floor {
                     self.keep_under(id, floor, now);
                 }
+                // A glide it is on was aimed at the rectangle the frame
+                // reserved until now.
+                // `tests::real_client::reflow_on_close::styles::a_window_that_changes_style_while_it_glides_is_aimed_where_it_will_be`.
+                self.aim_at_itself(id, now);
             }
         }
     }
