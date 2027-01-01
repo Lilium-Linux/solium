@@ -24,6 +24,7 @@ mod pending;
 #[cfg(test)]
 mod reference;
 mod runs;
+mod scenes;
 mod serve;
 #[cfg(test)]
 mod specs;

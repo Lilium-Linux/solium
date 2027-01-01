@@ -394,6 +394,8 @@ impl Solium {
             self.scripts = Some(scripts);
             self.apply(outcome);
         }
+        // After them, so what a scene sent and then asked about is done.
+        self.settle_asks();
     }
 
     /// One of the compositor's verbs, as the command that does it, or why it

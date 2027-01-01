@@ -280,6 +280,9 @@ pub(crate) struct Solium {
     pub(crate) timers: crate::timers::Timers,
     /// The programs that asked something with `solium msg`, and wait.
     pub(crate) calls: crate::calls::Calls,
+    /// What the configuration tells every scene, and the scenes that asked
+    /// it something and wait (#474).
+    pub(crate) data: crate::models::data::Data,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -1615,6 +1618,7 @@ impl Solium {
             runs: crate::runs::Runs::default(),
             timers: crate::timers::Timers::default(),
             calls: crate::calls::Calls::default(),
+            data: crate::models::data::Data::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),

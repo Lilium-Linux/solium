@@ -1,4 +1,6 @@
 #include "attached.h"
+
+#include "data.h"
 #include "notifications.h"
 #include "audio.h"
 #include "tray.h"
@@ -475,6 +477,29 @@ void SoliumAttached::send(const QString &action, const QJSValue &data)
     hosting->actions.append({action, QJsonDocument(wrapped).toJson(QJsonDocument::Compact)});
 }
 
+QObject *SoliumAttached::data() const
+{
+    return solium_data_of(m_item);
+}
+
+void SoliumAttached::request(const QString &action, const QJSValue &data, const QJSValue &callback)
+{
+    /* A scene no one hosts, the lock's and the pointer's among them, has no
+     * one to ask, and is told so at once.
+     * `qml::data::tests::a_lock_scene_reads_no_published_value`. */
+    const SoliumHosting *hosting = solium_hosting_of(m_item);
+    if (hosting == nullptr || solium_data_redacted(m_item)) {
+        if (callback.isCallable()) {
+            callback.call({QJSValue(QJSValue::UndefinedValue),
+                           QJSValue(QStringLiteral("no one answers a scene that is not a "
+                                                   "sol.surface's or a pane's"))});
+        }
+        return;
+    }
+    const SoliumMonitor *on = monitor();
+    solium_ask(this, on != nullptr ? on->name() : QString(), action, data, callback);
+}
+
 SoliumMonitor *SoliumAttached::monitor() const
 {
     const SoliumHosting *hosting = solium_hosting_of(m_item);
@@ -782,6 +807,9 @@ void solium_qml_name_scope(QQmlContext *context, bool redacted)
         QQmlEngine::setObjectOwnership(store, QQmlEngine::CppOwnership);
         return store;
     };
+    if (redacted) {
+        solium_data_redact(context);
+    }
     context->setContextProperty(QStringLiteral("Windows"), rows(SOLIUM_QML_ROWS_WINDOWS));
     context->setContextProperty(QStringLiteral("Workspaces"), rows(SOLIUM_QML_ROWS_WORKSPACES));
     context->setContextProperty(QStringLiteral("Apps"), rows(SOLIUM_QML_ROWS_APPS));

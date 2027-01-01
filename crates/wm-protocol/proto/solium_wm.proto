@@ -1102,6 +1102,24 @@ message CallAnswer {
   optional string error = 3;
 }
 
+// A value every scene reads as `Solium.data.<name>`.
+message Published {
+  // A plain identifier: letters, digits and `_`, and no digit first.
+  string name = 1;
+  // The value, as JSON text; none takes the name away.
+  optional string value = 2;
+}
+
+// What a `scene-asked` came to.
+message SceneAnswer {
+  // The request's id.
+  uint64 id = 1;
+  // What the scene is handed, as JSON text; none for nothing.
+  optional string value = 2;
+  // Why the request came to nothing, when it did.
+  optional string error = 3;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1293,6 +1311,14 @@ message Command {
     WindowFlag focus_by_hand = 62;
     // Answer a program's call, which the `called` event told.
     CallAnswer answer_call = 63;
+    // Publish a value to every scene, as `Solium.data.<name>`. Only
+    // what changed is told to the scenes, in the next frame, and a
+    // value equal to the one before it changes nothing. Forgotten when
+    // the window manager loads again, unless it is published again as
+    // it does.
+    Published publish = 64;
+    // Answer a scene's request, which the `scene-asked` event told.
+    SceneAnswer answer_scene = 65;
   }
 }
 
@@ -1561,6 +1587,19 @@ message Call {
   repeated string arguments = 3;
 }
 
+// A scene asked something of the window manager by name, with
+// `Solium.request`, and waits to be answered.
+message SceneAsk {
+  // The request's id, which the `answer-scene` names.
+  uint64 id = 1;
+  // The monitor the scene that asked is on.
+  string monitor = 2;
+  // What it asked for.
+  string action = 3;
+  // What it passed, as JSON text.
+  string data = 4;
+}
+
 // The things an application may ask of its own window.
 message Request {
   oneof kind {
@@ -1827,6 +1866,9 @@ message Event {
     // until it does. With no window manager listening, the program is
     // told that nothing answers. Told at the lock screen too.
     Call called = 50;
+    // A scene asked for something and waits for `answer-scene`. With no
+    // window manager listening, the scene is told that nothing answers.
+    SceneAsk scene_asked = 51;
   }
 }
 

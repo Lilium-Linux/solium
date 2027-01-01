@@ -96,6 +96,9 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::ReleasePointer
         // A word to a program that asked.
         | C::AnswerCall(_)
+        // What a scene draws, which is under a lock, or a word to one.
+        | C::Publish(_)
+        | C::AnswerScene(_)
         | C::Reload => false,
     }
 }

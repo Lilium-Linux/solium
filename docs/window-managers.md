@@ -336,6 +336,22 @@ is not asked: the program is told that nothing answers. It is told at the lock
 screen too, where the commands a lock refuses are refused as always. A call
 that is never answered waits until the window manager goes or loads again.
 
+### Values for the scenes
+
+The scenes the compositor hosts, a bar or a window's frame, read what a window
+manager publishes (#474). The command `publish` sets a `name`, a plain
+identifier, to a `value` as JSON text, and every scene reads it as
+`Solium.data.<name>`; no value takes it away. Publish whenever it may have
+changed: a value equal to the one before is not told. They are forgotten when
+the window manager loads again.
+
+A scene asks with `Solium.request(action, data, callback)`. Listen to
+`scene-asked`, and each is told with an `id`, the `monitor` its scene is on,
+the `action` and the `data`, as JSON text. Answer with `answer-scene`, with the
+same `id`, in this answer or any later one: a `value`, as JSON text, or an
+`error`. A window manager that does not listen is not asked, and the scene is
+told that nothing answers.
+
 ### 9. Moving and resizing with the pointer
 
 By default the compositor moves and resizes windows itself, and tells of it

@@ -287,6 +287,18 @@ pub(crate) enum Command {
         id: u64,
         outcome: Result<Option<String>, String>,
     },
+    /// `publish`: a value every scene reads as `Solium.data.<name>`. See
+    /// `crate::models::data`.
+    Publish {
+        name: String,
+        value: Option<crate::json::Json>,
+    },
+    /// `answer-scene`: what a scene's `Solium.request` came to, as JSON text,
+    /// or why it came to nothing.
+    AnswerScene {
+        id: u64,
+        outcome: Result<Option<String>, String>,
+    },
     /// Lock the session, as `lock.*` says: `lock-now`. Only ever locks.
     LockNow,
     /// Pull Solium's own lock scenes this far down over the unlocked

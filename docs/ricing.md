@@ -2159,6 +2159,30 @@ Reloading the configuration kills every command a `sol.run{}` started and
 cancels every timer, so nothing the old configuration set going calls into
 the new one.
 
+### Feeding a scene
+
+`sol.publish` hands a value to every scene, your bar, your popups and your
+window frames alike, and only what reads it runs again:
+
+```lua
+sol.every(2000, function()
+    sol.run({ "nmcli", "-t", "-f", "NAME", "connection", "show", "--active" }, {
+        done = function(result)
+            sol.publish("network", { name = result.stdout:match("[^\n]+") })
+        end,
+    })
+end)
+```
+
+```qml
+Text { text: Solium.data.network?.name ?? "offline" }
+```
+
+A value that is the same as before changes nothing and draws nothing, so a
+timer may publish as often as it likes. What a scene asks for itself, a list
+when a popup opens, say, is `Solium.request` there and `sol.answer` here:
+[shell-boundary.md](shell-boundary.md#data) has both, and the rules.
+
 ### Answering a script
 
 `solium msg` calls into the running session from a script, a terminal or

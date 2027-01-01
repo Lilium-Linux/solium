@@ -385,6 +385,10 @@ class SoliumAttached : public QObject
      * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`,
      * `qml::pointer::tests::the_hotspot_the_root_sets_is_the_scenes`. */
     Q_PROPERTY(SoliumCursor *cursor READ cursor CONSTANT)
+    /* `Solium.data`: what `sol.publish` set, one property a name, undefined
+     * for a name nothing has published (#474).
+     * `qml::data::tests::only_what_reads_a_name_hears_it_change`. */
+    Q_PROPERTY(QObject *data READ data CONSTANT)
     /* `Solium.region`: a name for this item, which a rule of the user's
      * names as `region:<name>`. `Solium.material`: an effect the compositor
      * draws behind the item, inside its rounded shape, wherever it is this
@@ -414,6 +418,7 @@ public:
     QString status() const;
     QVariantMap groups() const;
     SoliumDirs *dirs() const;
+    QObject *data() const;
     SoliumCursor *cursor();
     /* The object's `Solium.cursor` if anything has made it, else null.
      * `qml::pointer::tests::the_hotspot_the_root_sets_is_the_scenes`. */
@@ -444,6 +449,12 @@ public:
      * its next settle, after every one sent before it. Ruling 15.
      * `qml::hosted::tests::solium_send_queues_every_action_with_its_data_in_order`. */
     Q_INVOKABLE void send(const QString &action, const QJSValue &data = QJSValue());
+    /* `Solium.request(action, data, callback)`: as `send`, and `callback` is
+     * called with what the configuration answers, `callback(value, error)`
+     * (#474).
+     * `qml::data::tests::a_request_is_queued_and_its_callback_hears_the_answer`. */
+    Q_INVOKABLE void request(const QString &action, const QJSValue &data = QJSValue(),
+                             const QJSValue &callback = QJSValue());
 
 signals:
     void inputChanged();

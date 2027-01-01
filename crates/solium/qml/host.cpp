@@ -2996,6 +2996,11 @@ void solium_qml_touched()
     ++g_dirtied;
 }
 
+QJSEngine *solium_qml_js_engine()
+{
+    return g_engine;
+}
+
 extern "C" int solium_qml_scene_read_regions(SoliumQmlScene *scene, SoliumQmlRegion *out, int cap,
                                              int again)
 {

@@ -5,6 +5,7 @@
 //! `qml::hosted::tests::a_published_monitor_reaches_solium_monitor_in_its_scene`.
 
 pub(crate) mod apps;
+pub(crate) mod data;
 pub(crate) mod diff;
 pub(crate) mod folder;
 pub(crate) mod groups;
@@ -326,6 +327,10 @@ impl crate::state::Solium {
             workspaces,
             crate::qml::hosted::apply_rows,
         );
+        // `Solium.data` and the scenes' answers (#474):
+        // `data::tests::only_a_changed_value_is_told`.
+        self.data
+            .tell(crate::qml::data::set, crate::qml::data::answer);
         let status = self.status.as_str();
         if self.published.status.as_deref() != Some(status)
             && crate::qml::hosted::set_status(status)

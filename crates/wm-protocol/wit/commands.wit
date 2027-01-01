@@ -777,6 +777,24 @@ interface commands {
         error: option<string>,
     }
 
+    /// A value every scene reads as `Solium.data.<name>`.
+    record published {
+        /// A plain identifier: letters, digits and `_`, and no digit first.
+        name: string,
+        /// The value, as JSON text; none takes the name away.
+        value: option<string>,
+    }
+
+    /// What a `scene-asked` came to.
+    record scene-answer {
+        /// The request's id.
+        id: u64,
+        /// What the scene is handed, as JSON text; none for nothing.
+        value: option<string>,
+        /// Why the request came to nothing, when it did.
+        error: option<string>,
+    }
+
     /// One thing asked of the compositor.
     variant command {
         /// A settings section, as a document: `idle`, `input`, `effects`,
@@ -973,5 +991,13 @@ interface commands {
         focus-by-hand(window-flag),
         /// Answer a program's call, which the `called` event told.
         answer-call(call-answer),
+        /// Publish a value to every scene, as `Solium.data.<name>`. Only
+        /// what changed is told to the scenes, in the next frame, and a
+        /// value equal to the one before it changes nothing. Forgotten when
+        /// the window manager loads again, unless it is published again as
+        /// it does.
+        publish(published),
+        /// Answer a scene's request, which the `scene-asked` event told.
+        answer-scene(scene-answer),
     }
 }

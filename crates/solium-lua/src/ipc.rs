@@ -83,7 +83,7 @@ fn returned(
 
 /// An error as the program is told it: what was said, without the traceback,
 /// which is in the log.
-fn said(err: &mlua::Error) -> String {
+pub(crate) fn said(err: &mlua::Error) -> String {
     let text = err.to_string();
     let text = text.strip_prefix("runtime error: ").unwrap_or(&text);
     text.split("\nstack traceback:")

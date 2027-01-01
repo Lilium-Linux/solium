@@ -6485,8 +6485,7 @@ pub(crate) fn elements(
 /// ancestors clip it to; one that is turned or sheared is cut out of the
 /// upright box its result was made for, by the item's own outline.
 /// `state::tests::real_client::regions::a_region_is_placed_where_its_surface_is_carried`
-/// pins where; the pictures are `dev/wirecheck` case 13i's and 12h's, and the
-/// nested checks'.
+/// pins where.
 fn region_elements(
     state: &Solium,
     slots: &Slots,

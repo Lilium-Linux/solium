@@ -450,6 +450,29 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             id,
             outcome: error.map_or(Ok(value), Err),
         },
+        W::Publish(wire::Published { name, value }) => {
+            let plain = |name: &str| {
+                name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+                    && name
+                        .chars()
+                        .all(|each| each.is_ascii_alphanumeric() || each == '_')
+            };
+            if !plain(&name) {
+                return Err(format!("{name:?} is no name to publish under"));
+            }
+            let value = match value {
+                None => None,
+                Some(text) => Some(
+                    crate::json::Json::parse(&text)
+                        .ok_or_else(|| format!("what is published as {name} is not JSON"))?,
+                ),
+            };
+            Command::Publish { name, value }
+        }
+        W::AnswerScene(wire::SceneAnswer { id, value, error }) => Command::AnswerScene {
+            id,
+            outcome: error.map_or(Ok(value), Err),
+        },
         W::Reload => Command::Reload,
         W::Quit => Command::Quit,
         other => return Err(format!("{other:?} is not applied yet")),

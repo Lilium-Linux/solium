@@ -1988,6 +1988,64 @@ function sol.every(ms, fn) end
 ---@return nil
 function sol.ipc(name, fn) end
 
+---Tell every scene a value: each hosted scene, each window frame and each
+---loading scene reads it as `Solium.data.<name>`, as the object, the list, the
+---number, the text or the boolean it is. Only the bindings that read the name
+---run again, in the next frame, and a value equal to the one before it changes
+---nothing and draws nothing, so it can be published from a timer. `nil` takes
+---the name away: it reads `undefined`, as a name nothing has published does.
+---A reload starts with none. The lock screen's scenes read none at all.
+---
+---```lua
+---sol.every(5000, function()
+---    sol.read("/sys/class/thermal/thermal_zone0/temp", function(text)
+---        sol.publish("cpu", { degrees = tonumber(text) / 1000 })
+---    end)
+---end)
+---```
+---
+---```qml
+---Text { text: Math.round(Solium.data.cpu?.degrees ?? 0) + "°" }
+---```
+---@param name string A plain identifier: letters, digits and `_`, no digit first.
+---@param value any What JSON can hold; a function or a number that is not finite inside it is an error that says where it is. An empty table is an object unless `sol.list` made it.
+---@return nil
+function sol.publish(name, value) end
+
+---Answer what a scene asks with `Solium.request(action, data, callback)`:
+---`fn` is called with the data, and what it returns is what the callback is
+---called with. One that returns nothing answers later, by calling `reply` with
+---the value, or with `nil` and what went wrong; only the first answer counts.
+---An error it raises is the callback's second argument. Giving an action again
+---replaces its function, and `nil` takes it away.
+---
+---```lua
+---sol.answer("wifi.scan", function(data, reply)
+---    sol.run({ "nmcli", "-t", "-f", "SSID,SIGNAL", "dev", "wifi" }, { done = function(result)
+---        if result.code ~= 0 then return reply(nil, "nmcli failed") end
+---        local found = sol.list()
+---        for ssid, signal in result.stdout:gmatch("([^:\n]+):(%d+)") do
+---            found[#found + 1] = { ssid = ssid, signal = tonumber(signal) }
+---        end
+---        reply(found)
+---    end })
+---end)
+---```
+---
+---```qml
+---Solium.request("wifi.scan", {}, (found, error) => { if (!error) list.model = found })
+---```
+---@param action string
+---@param fn? fun(data: any, reply: fun(value: any, error?: string), from: { monitor: string }): any
+---@return nil
+function sol.answer(action, fn) end
+
+---Mark a table as a list, so that it reaches a scene as `[]` and not as `{}`
+---while it is empty; with no table, a new one. Returns the table.
+---@param table? table
+---@return table
+function sol.list(table) end
+
 ---Read a file without holding the compositor (#473): it is read on a thread
 ---of its own, to its end rather than to the size it reports, so `/proc` and
 ---`/sys` files work, and `fn` is called with what it holds, or with `nil`
@@ -2254,6 +2312,12 @@ sol._runs = {}
 ---@private
 ---@type table<string, fun(...: string): any>
 sol._calls = {}
+
+---Internal: each `sol.answer`'s function, by the action it answers (#474).
+---Use `sol.answer`.
+---@private
+---@type table<string, fun(data: any, reply: fun(value: any, error?: string), from: table): any>
+sol._answers = {}
 
 ---Internal: each timer's function, by timer id, until it is cancelled or, for
 ---`sol.after`, has run (#472). Use `sol.after` and `sol.every`.

@@ -3457,6 +3457,7 @@ fn a_point_nothing_covers_still_descends() {
 mod real_client;
 
 mod calls;
+mod scenes;
 
 /// **#100, the Wayland half: a menu near a screen edge was drawn off it.**
 ///

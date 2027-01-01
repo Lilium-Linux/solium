@@ -411,7 +411,7 @@ pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
 `PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
 `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly twelve members:
+`Solium` object, which any item can read, with exactly fourteen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
@@ -423,6 +423,9 @@ what it asks Lua to do
 ([below](#what-a-hosted-shell-is-given)); `Solium.cursor`, the pointer, and
 the hotspot a pointer scene sets
 ([What a pointer scene is given](#what-a-pointer-scene-is-given));
+`Solium.data` and `Solium.request(action, data, callback)`, what the
+configuration tells a scene and answers it
+("[Data of your own](#data)", below);
 and `Solium.region`, `Solium.radius`, `Solium.material` and
 `Solium.materialState`, an effect drawn behind an item
 ("[Materials](#materials)", below)
@@ -461,6 +464,46 @@ reserves nothing, and `Solium.keyboard` and a `Grab` hold nothing
 `Solium.input` changes nothing there either, since what reaches a pane's
 layers is decided by the pane, not by the scene's item tree. `Theme` and
 `Keyboard` are the same in every scene.
+
+<a id="data"></a>
+**Data of your own.** `sol.publish(name, value)` in Lua is
+`Solium.data.<name>` in every scene, on every monitor and in every window
+frame ([#474](https://github.com/Lilium-Linux/solium/issues/474)): a table is
+the object or the list it is, and a name nothing has published is
+`undefined`, so a scene can be written before the Lua that feeds it. Only the
+bindings that read a name run when it changes, in the next frame, and a value
+equal to the one before it changes nothing
+(`qml::data::tests::only_what_reads_a_name_hears_it_change`,
+`models::data::tests::only_a_changed_value_is_told`). A reload starts with
+none, and a value the new configuration publishes again, the same, was never
+gone
+(`models::data::tests::a_reload_takes_away_what_is_not_published_again`).
+A scene drawn over the lock reads none of them.
+
+A scene asks with `Solium.request(action, data, callback)`, and
+`sol.answer(action, fn)` in Lua answers it, at once or later:
+
+```lua
+sol.publish("uptime", { days = 3 })
+sol.answer("files.recent", function(data, reply)
+    sol.read(data.list, function(text, err) reply(text, err) end)
+end)
+```
+
+```qml
+Text { text: (Solium.data.uptime?.days ?? 0) + " days" }
+Button { onClicked: Solium.request("files.recent", { list: "~/recent" },
+                                   (text, error) => view.text = error ?? text) }
+```
+
+The callback hears the value, or `undefined` and what went wrong: the
+function raised an error, nothing answers that action, or the configuration
+was loaded again first
+(`qml::data::tests::a_request_is_queued_and_its_callback_hears_the_answer`,
+`script::tests::scenes::a_scenes_request_is_answered_now_or_later`,
+`state::tests::scenes::a_request_nothing_answers_is_refused`). An item that is
+gone by then hears nothing. A window manager that is no Lua has the same
+([window-managers.md](window-managers.md#values-for-the-scenes)).
 
 <a id="materials"></a>
 **Materials.** An item names an effect, and the compositor draws it behind
