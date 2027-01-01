@@ -27,6 +27,7 @@ const MOC_HEADERS: &[&str] = &[
     "thumbnail.h",
     "morph.h",
     "popout.h",
+    "system.h",
 ];
 
 /// The repository this harness belongs to: two levels up from `dev/wirecheck`.
@@ -99,6 +100,7 @@ fn main() {
         "flight",
         "popout",
         "exchange",
+        "system",
     ] {
         for kind in ["cpp", "h"] {
             let path = qml.join(format!("{each}.{kind}"));
@@ -138,6 +140,7 @@ fn main() {
         .file(qml.join("flight.cpp"))
         .file(qml.join("popout.cpp"))
         .file(qml.join("exchange.cpp"))
+        .file(qml.join("system.cpp"))
         .file(qml.join("rows.cpp"))
         .file(qml.join("notifications.cpp"))
         .file(qml.join("audio.cpp"))
