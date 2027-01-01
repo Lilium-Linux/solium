@@ -392,6 +392,9 @@ struct Client {
     /// Every global the registry has taken away, by name. A monitor
     /// that is only off must never be one.
     globals_removed: Vec<u32>,
+    /// What this client was told of monitors, in order: each `wl_surface`
+    /// `enter` and `leave`, and each global taken away.
+    monitors_told: Vec<&'static str>,
     /// For a hosted grab: what a game locks the pointer with.
     pointer_constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     /// Every `wl_pointer.button` this client was sent, as the evdev code
@@ -785,6 +788,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             } => (name, interface, version),
             wl_registry::Event::GlobalRemove { name } => {
                 state.globals_removed.push(name);
+                state.monitors_told.push("global gone");
                 return;
             }
             _ => return,
@@ -1019,7 +1023,23 @@ impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, ()> for Client {
 }
 wayland_client::delegate_noop!(Client: ignore xdg_activation_v1::XdgActivationV1);
 wayland_client::delegate_noop!(Client: ignore wl_compositor::WlCompositor);
-wayland_client::delegate_noop!(Client: ignore wl_surface::WlSurface);
+/// See [`Client::monitors_told`].
+impl Dispatch<wl_surface::WlSurface, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { .. } => state.monitors_told.push("enter"),
+            wl_surface::Event::Leave { .. } => state.monitors_told.push("leave"),
+            _ => {}
+        }
+    }
+}
 wayland_client::delegate_noop!(Client: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);

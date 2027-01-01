@@ -1330,10 +1330,7 @@ impl State {
         let screen = self.screens.remove(index);
         tracing::info!(monitor = screen.output.name(), "monitor gone");
         self.solium
-            .display_handle
-            .remove_global::<Solium>(screen.global.clone());
-        self.solium.space.unmap_output(&screen.output);
-        crate::layer::close_all(&screen.output);
+            .monitor_gone(&screen.output, screen.global.clone());
         drop(screen);
     }
 

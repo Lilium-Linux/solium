@@ -334,9 +334,7 @@ impl Session {
     /// the output unmapped, and `settle_monitors`.
     fn unplug(&mut self, index: usize) {
         let (output, global) = self.monitors.remove(index);
-        self.display.handle().remove_global::<Solium>(global);
-        crate::layer::close_all(&output);
-        self.state.space.unmap_output(&output);
+        self.state.monitor_gone(&output, global);
         self.state.settle_monitors();
     }
 
@@ -2302,6 +2300,53 @@ fn a_switched_off_monitor_does_not_hold_locked_back() {
         session.told_locked(&lock),
         "the monitor still on showed the lock, and `locked` waits for \
          the one switched off"
+    );
+}
+
+/// **Every surface leaves a monitor before its global goes** (#446): the
+/// client is told of the `leave` while it still holds the `wl_output`, since
+/// kitty, told of the global first, lets go of it and exits on the `leave`
+/// that then names nothing. The global is freed at a later unplug, and not at
+/// once: a client that had yet to hear of it may still bind it.
+#[test]
+fn every_surface_leaves_a_monitor_before_its_global_goes() {
+    let mut session = Session::with_monitors(3);
+    let (window, ..) = session.app.open(&mut session.display, &mut session.state);
+    session
+        .state
+        .space
+        .map_element(window.clone(), (1920 * 2, 0), false);
+    session.state.space.refresh();
+    session.app.pump(&mut session.display, &mut session.state);
+    let on = session.state.space.outputs_for_element(&window);
+    assert_eq!(
+        on,
+        [session.output(2)],
+        "the premise: it is on the last one"
+    );
+    session.app.client.monitors_told.clear();
+
+    session.unplug(2);
+    session.state.space.refresh();
+    session.app.pump(&mut session.display, &mut session.state);
+    let told = &session.app.client.monitors_told;
+    assert_eq!(
+        told.iter().take(2).copied().collect::<Vec<_>>(),
+        ["leave", "global gone"],
+        "all of it: {told:?}"
+    );
+    assert_eq!(
+        told.iter().filter(|each| **each == "leave").count(),
+        1,
+        "left once: {told:?}"
+    );
+    assert_eq!(session.state.globals_gone.len(), 1);
+    session.state.clock.advance(Duration::from_secs(6));
+    session.unplug(1);
+    assert_eq!(
+        session.state.globals_gone.len(),
+        1,
+        "the first was freed at the next unplug"
     );
 }
 

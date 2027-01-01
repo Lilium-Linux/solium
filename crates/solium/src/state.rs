@@ -493,6 +493,12 @@ pub(crate) struct Solium {
     /// connector order" — right about half the time, and wrong in a way that
     /// is obvious and one line to fix.
     pub(crate) arrangement: monitor::Arrangement,
+    /// The globals of monitors that have gone, and when: disabled, and freed
+    /// at a later unplug ([`Solium::monitor_gone`]).
+    pub(crate) globals_gone: Vec<(
+        std::time::Duration,
+        smithay::reexports::wayland_server::backend::GlobalId,
+    )>,
 
     /// What the compositor thinks its windows are. See `pane.rs`.
     ///
@@ -1617,6 +1623,7 @@ impl Solium {
             pending_captures: Vec::new(),
             space: Space::default(),
             arrangement: monitor::Arrangement::default(),
+            globals_gone: Vec::new(),
             panes: crate::pane::Panes::default(),
             popups: PopupManager::default(),
             popup_grab: None,

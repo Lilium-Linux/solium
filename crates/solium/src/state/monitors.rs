@@ -529,6 +529,56 @@ impl Solium {
         self.settle_monitors();
     }
 
+    /// A monitor has gone: taken from the clients, then from the space. Both
+    /// backends' half of an unplug; [`Self::settle_monitors`] follows.
+    ///
+    /// **Every surface leaves it before its global goes** (#446). A client
+    /// told of the global first lets go of its `wl_output`, and a `leave`
+    /// sent after that names nothing: kitty exited on it, with every shell
+    /// in it, when a screen slept.
+    ///
+    /// The global is only disabled, so a client that binds it before it has
+    /// read that it went is not killed for it; the ones disabled by an
+    /// earlier unplug, long read by now, are freed.
+    /// `tests::real_client::lock_focus::every_surface_leaves_a_monitor_before_its_global_goes`.
+    pub(crate) fn monitor_gone(
+        &mut self,
+        output: &Output,
+        global: smithay::reexports::wayland_server::backend::GlobalId,
+    ) {
+        use smithay::desktop::space::SpaceElement;
+        use smithay::desktop::utils::with_surfaces_surface_tree;
+        for window in self
+            .panes
+            .iter()
+            .filter_map(crate::pane::Pane::client)
+            .chain(self.space.elements())
+        {
+            // Through the window, which else remembers it was on this monitor
+            // and has its surfaces enter it once more before the space says
+            // it has gone.
+            SpaceElement::output_leave(window, output);
+        }
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.with_surfaces(|surface, _| output.leave(surface));
+        }
+        for surface in self.lock.iter().flat_map(crate::lock::Lock::surfaces) {
+            with_surfaces_surface_tree(surface.wl_surface(), |surface, _| output.leave(surface));
+        }
+        let now = self.clock.now();
+        self.globals_gone.retain(|(at, old)| {
+            let held = now.saturating_sub(*at) < std::time::Duration::from_secs(5);
+            if !held {
+                self.display_handle.remove_global::<Self>(old.clone());
+            }
+            held
+        });
+        self.display_handle.disable_global::<Self>(global.clone());
+        self.globals_gone.push((now, global));
+        crate::layer::close_all(output);
+        self.space.unmap_output(output);
+    }
+
     pub(crate) fn settle_monitors(&mut self) {
         self.place_outputs();
         // A monitor that has gone is not off, it is gone, and its power

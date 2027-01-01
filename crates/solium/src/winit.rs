@@ -729,9 +729,7 @@ pub(crate) fn run() -> Result<()> {
                     };
                     tracing::info!(monitor = output.name(), "monitor gone");
                     dark.retain(|each| each != &output);
-                    state.display_handle.remove_global::<Solium>(global);
-                    crate::layer::close_all(&output);
-                    state.space.unmap_output(&output);
+                    state.monitor_gone(&output, global);
                 }
                 while outputs.len() < wanted {
                     let index = outputs.len();
