@@ -351,6 +351,44 @@ impl ShellSurface {
         self.scene.touch_event(local.x, local.y, event);
     }
 
+    /// Whether a `DropArea` of the scene is at a point in compositor
+    /// coordinates.
+    pub(crate) fn takes_drop(
+        &self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene.takes_drop(local.x, local.y)
+    }
+
+    /// A drag over the scene, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        (buttons, modifiers): (u32, u32),
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene
+            .drag(local.x, local.y, kind, dragged, buttons, modifiers)
+    }
+
+    /// Two fingers on a touchpad over the scene.
+    pub(crate) fn pinch(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        let local = location - area.loc.to_f64();
+        self.scene.pinch(local.x, local.y, pinch, fingers, time);
+    }
+
     /// What the scene claims at a point in compositor coordinates. One item
     /// walk per point until Qt next runs: the press, the pointer's shape and
     /// the cursor's every-frame check all ask, and a still pointer is walked

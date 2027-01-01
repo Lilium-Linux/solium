@@ -411,7 +411,7 @@ pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
 `PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
 `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly fourteen members:
+`Solium` object, which any item can read, with exactly fifteen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
@@ -423,6 +423,8 @@ what it asks Lua to do
 ([below](#what-a-hosted-shell-is-given)); `Solium.cursor`, the pointer, and
 the hotspot a pointer scene sets
 ([What a pointer scene is given](#what-a-pointer-scene-is-given));
+`Solium.startDrag(data, callback)`, a drag out of the scene
+([Fingers, files and the clipboard](#exchange));
 `Solium.data` and `Solium.request(action, data, callback)`, what the
 configuration tells a scene and answers it
 ("[Data of your own](#data)", below);
@@ -464,6 +466,71 @@ reserves nothing, and `Solium.keyboard` and a `Grab` hold nothing
 `Solium.input` changes nothing there either, since what reaches a pane's
 layers is decided by the pane, not by the scene's item tree. `Theme` and
 `Keyboard` are the same in every scene.
+
+<a id="exchange"></a>
+### Fingers, files and the clipboard
+
+What Qt Quick does with input it does here, with nothing to set up:
+
+- **An item outside its parent's bounds** hears the pointer: a menu that is a
+  child of the button that opens it, drawn above the bar's row, is pressed
+  and hovered where it is drawn. An ancestor that clips ends it, as in Qt, and
+  so does the edge of the surface itself
+  (`qml::exchange::tests::a_child_outside_its_parents_bounds_hears_presses_and_hover`).
+- **Fingers** reach `TapHandler`, `DragHandler`, `Flickable`,
+  `MultiPointTouchArea` and the rest, each finger for itself, and two of them
+  a `PinchHandler`, on a touchscreen or on a touchpad. A pinch on a touchpad
+  is the scene's under the pointer as it begins, until the fingers lift
+  (`qml::exchange::tests::two_fingers_on_a_touchscreen_pinch`,
+  `state::tests::real_client::exchange::a_touchpad_pinch_is_the_scenes_it_began_over`).
+- **Dead keys and the compose key** type into a field what they type into an
+  application, with the sequences of the locale (`LC_ALL`, `LC_CTYPE`, then
+  `LANG`) and of `~/.XCompose`, and into the password of Solium's own lock. A
+  sequence part of the way shows nothing
+  (`input::tests::a_dead_key_types_its_letter_into_the_scene_once`).
+- **The clipboard** is the session's. While a scene has the keyboard, the text
+  an application copied is in Qt's clipboard before the paste that asks for
+  it, and what a field copies, or a `TextEdit.copy()` does, is offered to
+  applications, clipboard managers among them. An application is asked for
+  nothing while no scene has the keyboard, a text longer than
+  `clipboard.max_text` is not taken, and behind the lock there is no clipboard
+  at all
+  (`state::tests::real_client::exchange::what_an_application_copied_is_in_a_scenes_clipboard_before_it_pastes`,
+  `state::tests::real_client::exchange::nothing_of_the_clipboard_is_behind_the_lock`).
+
+**Something dragged out of an application** is dropped on a `DropArea`:
+
+```qml
+DropArea {
+    anchors.fill: parent
+    onDropped: drop => Solium.send("open", { files: drop.urls.map(String), text: drop.text })
+}
+```
+
+`drag.formats`, `drag.hasUrls` and `drag.hasText` are known as it enters, so
+`keys: ["text/uri-list"]` takes files and nothing else; `urls` and `text` are
+there as it is dropped, which waits for the application to have written them.
+Files and text are what is read; of any other format a scene knows only that it
+is offered. The application is told its drag was called off, since it is no
+other application that took it: a file is copied here, never moved.
+
+**Something dragged out of a scene** goes to whatever takes it, an application
+or another scene's `DropArea`:
+
+```qml
+DragHandler {
+    target: null
+    onActiveChanged: if (active)
+        Solium.startDrag({ uris: ["file:///home/me/a.png"], text: "a.png" },
+                         how => { if (how === "move") entry.remove() })
+}
+```
+
+It is asked for while the item is pressed, with the pointer or a finger, and
+takes the press from the scene, which hears it cancelled. The function is
+called once with `"copy"`, `"move"`, or `""` when nothing took it, and with an
+error when no drag began
+(`state::tests::real_client::exchange::a_file_dragged_out_of_a_scene_is_dropped_on_an_application`).
 
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is
@@ -1083,21 +1150,13 @@ then `qml/cursor.qml`, as before
 
 Said plainly, because a shell that loads is easy to mistake for one that works:
 
-- **No compose or dead keys** in a hosted field, and no input method: a
-  field types what the key types.
-- **No clipboard of the session's.** `ctrl+c` and `ctrl+v` in a hosted
-  field copy and paste within the compositor's own Qt: what a window copied
-  cannot be pasted into it, nor the other way round.
-- **No icons.** There is no `image://` provider for the icon theme.
-  Driving the compositor goes through `Solium.send` and Lua.
-- **No touch.** A scene takes no touch: a tap where it takes a press triggers
-  nothing there, and neither reaches nor focuses the window under it;
-  elsewhere a touch reaches the window under the shell, as the pointer would
-  (`state::tests::real_client::reflow_on_close::hosted::a_touch_on_a_shell_button_neither_reaches_nor_focuses_the_window_under_it`).
-  Scenes getting touch is
-  [#181](https://github.com/Lilium-Linux/solium/issues/181); gestures are the
-  touch epic [#7](https://github.com/Lilium-Linux/solium/issues/7), after
-  v0.1.0.
+- **No input method**: a hosted field composes dead keys and sequences, and
+  an IME window such as fcitx5's talks to applications only.
+- **No primary selection, and no pictures on the clipboard.** What a scene
+  copies and pastes is text, with `ctrl+c` and `ctrl+v`; a middle click pastes
+  nothing.
+- **No drag from an X11 application**, which Smithay does not give the
+  compositor.
 
 ## What is still a client
 

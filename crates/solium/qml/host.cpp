@@ -58,6 +58,7 @@
 #include "attached.h"
 #include "icon.h"
 #include "lock.h"
+#include "exchange.h"
 #include "region.h"
 
 #include <QtCore/QJsonArray>
@@ -620,6 +621,7 @@ static bool start_common(const char *import_path)
     always->start();
 
     solium_qml_register_types();
+    solium_exchange_start();
     g_engine = new QQmlEngine();
     solium_qml_name_scope(g_engine->rootContext(), false);
     add_import_paths(g_engine, import_path);
@@ -3795,6 +3797,11 @@ extern "C" int solium_qml_scene_cursor(const SoliumQmlScene *scene)
     }
 #endif
     return static_cast<int>(Qt::ArrowCursor);
+}
+
+QQuickWindow *solium_scene_window(const SoliumQmlScene *scene)
+{
+    return scene != nullptr ? scene->window : nullptr;
 }
 
 extern "C" int solium_qml_scene_hit(const SoliumQmlScene *scene, double x, double y)

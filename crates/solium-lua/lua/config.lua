@@ -824,6 +824,16 @@ local defaults = {
         store_max = 1048576,
     },
 
+    -- The clipboard of the session in a scene of yours (#369): a field there
+    -- pastes what an application copied, and the other way round, with
+    -- nothing to set up. What is dragged from an application onto a scene is
+    -- read by the same limit.
+    clipboard = {
+        -- How many bytes of a text a scene takes at most. A longer one is
+        -- left where it is: nothing is pasted. 0 or more.
+        max_text = 4194304,
+    },
+
     -- The window manager, which this configuration runs in, is a program of
     -- its own: the compositor tells it what happens and waits for what it
     -- answers. These are how long.

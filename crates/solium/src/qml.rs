@@ -25,6 +25,7 @@
 
 pub(crate) mod buffers;
 pub(crate) mod data;
+pub(crate) mod exchange;
 pub(crate) mod hosted;
 pub(crate) mod keys;
 pub(crate) mod paint;

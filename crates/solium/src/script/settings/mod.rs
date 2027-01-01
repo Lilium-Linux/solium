@@ -3,6 +3,7 @@
 //! whatever language the document was written in.
 
 pub(crate) mod client_sizes;
+pub(crate) mod clipboard;
 pub(crate) mod cursor;
 pub(crate) mod effects;
 pub(crate) mod files;

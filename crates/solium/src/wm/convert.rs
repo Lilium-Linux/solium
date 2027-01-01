@@ -594,6 +594,9 @@ fn configure(
         ))],
         "workspaces" => vec![Command::Workspaces(settings::workspaces::parse(options)?)],
         "output_management" => vec![Command::OutputManagement(flag(options)?)],
+        "clipboard" => vec![Command::ClipboardMax(settings::clipboard::max_text(
+            options,
+        ))],
         "files" => vec![Command::StoreInterval(settings::files::store_interval(
             options,
         ))],

@@ -455,6 +455,12 @@ public:
      * `qml::data::tests::a_request_is_queued_and_its_callback_hears_the_answer`. */
     Q_INVOKABLE void request(const QString &action, const QJSValue &data = QJSValue(),
                              const QJSValue &callback = QJSValue());
+    /* `Solium.startDrag({ text, uris }, callback)`, while the item is pressed:
+     * what is in it goes with the pointer, or the finger, to whatever
+     * application or scene takes it, and `callback` is called with "copy",
+     * "move", or "" when nothing took it (#369).
+     * `state::tests::real_client::exchange::a_file_dragged_out_of_a_scene_is_dropped_on_an_application`. */
+    Q_INVOKABLE void startDrag(const QJSValue &data, const QJSValue &callback = QJSValue());
 
 signals:
     void inputChanged();

@@ -232,6 +232,9 @@ pub(crate) enum Command {
     /// How long a pass may spend building the frames of a new pane style:
     /// `config.pane_build` (#226).
     PaneBuild(Duration),
+    /// How many bytes of text a scene takes from an application:
+    /// `clipboard.max_text` (#369).
+    ClipboardMax(usize),
     /// Hand every pane's layers these values, merged into what they have.
     /// `decoration::tests::pane_values_merge_by_key_and_count_only_changes`.
     PaneValues(std::collections::BTreeMap<String, crate::json::Json>),

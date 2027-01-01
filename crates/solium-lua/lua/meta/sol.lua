@@ -562,6 +562,9 @@
 ---@class sol.LayerShellOptions
 ---@field input_below? boolean|string[] Which client layer surfaces on the bottom and background layers take the pointer and touch: `true` every one (the default), `false` none, so a press passes through to what is under them, or a list of namespaces, each exact, `*`, or a prefix ending in `*`. Surfaces above the windows always take input.
 
+---@class sol.ClipboardOptions
+---@field max_text? integer How many bytes of a text a scene takes, from the clipboard or a drag; 4194304 when left out.
+
 ---@class sol.X11Options
 ---@field hidden? string[] WM_CLASS names to hide, matched case-insensitively against either field a client sets (`class` or `instance` on `sol.Window`). Replaces the whole default list rather than adding to it; default `{ "xwaylandvideobridge" }`.
 
@@ -1267,6 +1270,12 @@ function sol.frames(options) end
 ---@param options? sol.LayerShellOptions
 ---@return nil
 function sol.layer_shell(options) end
+
+---What scenes take from the clipboard (#369): `config.clipboard`. A whole
+---section, so a key left out is its default.
+---@param options? sol.ClipboardOptions
+---@return nil
+function sol.clipboard(options) end
 
 ---Override the focus input policy: `config.focus`, which `lua/modes.lua`
 ---hands over on every mode change as well as at load. See #219.

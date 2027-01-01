@@ -283,6 +283,8 @@ pub(crate) struct Solium {
     /// What the configuration tells every scene, and the scenes that asked
     /// it something and wait (#474).
     pub(crate) data: crate::models::data::Data,
+    /// The clipboard and the drags scenes and applications share.
+    pub(crate) exchange: crate::exchange::Exchange,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -441,6 +443,8 @@ pub(crate) struct Solium {
     /// built for every script event -- every window move, every focus change.
     /// Refreshed where it changes instead, which is one place.
     pub(crate) keyboard: crate::keymap::State,
+    /// The dead keys and sequences of what is typed into a scene.
+    pub(crate) compose: crate::compose::Compose,
     /// The layout and the locks as the configuration and the scenes were last
     /// told them: `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
     pub(crate) keyboard_told: crate::keyboard_change::Told,
@@ -1619,6 +1623,7 @@ impl Solium {
             timers: crate::timers::Timers::default(),
             calls: crate::calls::Calls::default(),
             data: crate::models::data::Data::default(),
+            exchange: crate::exchange::Exchange::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),
@@ -1650,6 +1655,7 @@ impl Solium {
             groups: crate::group::Groups::default(),
             keymap: None,
             keyboard: crate::keymap::State::initial(),
+            compose: crate::compose::Compose::default(),
             keyboard_told: crate::keyboard_change::Told::default(),
             text_inputs: crate::text_input::TextInputs::new(&display_handle),
             session_lock_state: crate::lock::state(&display_handle),
@@ -3130,7 +3136,10 @@ impl Solium {
                 let area = surface.area_on(output, geometry, primary.as_ref())?;
                 Some((surface, self.carried(surface.id(), output, area)))
             })
-            .find(|(surface, area)| surface.hit(output, *area, location).claims(asking))
+            .find(|(surface, area)| match asking {
+                Asking::Drop => surface.takes_drop(output, *area, location),
+                _ => surface.hit(output, *area, location).claims(asking),
+            })
             .map(|(surface, area)| (surface.id(), area))
     }
 

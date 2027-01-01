@@ -2227,6 +2227,19 @@ can use the socket itself: one line of JSON, `{"call":"focused","args":[]}` or
 `{"list":true}`, answered by one line, `{"ok":true,"value":...}` or
 `{"ok":false,"error":"why"}`.
 
+### The clipboard and drags in a scene
+
+A scene pastes what an application copied and the other way round, takes files
+and text dropped on a `DropArea`, and starts a drag of its own with
+`Solium.startDrag`; docs/shell-boundary.md, "Fingers, files and the
+clipboard", has the QML. The longest text an application's clipboard or drag
+may give a scene is a setting, in bytes (4 MiB); a longer one is not taken, and
+the log says so:
+
+```lua
+return { clipboard = { max_text = 65536 } }
+```
+
 ### Files, and settings that survive a restart
 
 Lua's own `io.open` reads on the compositor's thread, so a slow disk holds

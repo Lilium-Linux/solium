@@ -26,6 +26,7 @@ mod clocks;
 mod colour;
 #[cfg(test)]
 mod commit;
+mod compose;
 mod cursor;
 mod decoration;
 mod dev;
@@ -33,6 +34,7 @@ mod direct;
 mod drawing;
 mod edge;
 mod effect;
+mod exchange;
 mod explicit_sync;
 mod ext_workspace;
 mod files;

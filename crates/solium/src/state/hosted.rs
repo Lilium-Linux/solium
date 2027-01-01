@@ -837,7 +837,7 @@ impl Solium {
 
     /// Whether a scene holds the keys: a hosted surface's holding the
     /// keyboard (Ruling 14), or a window frame's holding a grab (#417).
-    fn holds_keys(&self) -> bool {
+    pub(crate) fn holds_keys(&self) -> bool {
         self.hosted_keyboard.is_some() || self.decorations.holding.is_some()
     }
 
@@ -865,6 +865,7 @@ impl Solium {
     /// `state::tests::real_client::reflow_on_close::hosted::clicking_a_window_ends_the_shells_hold`,
     /// `state::tests::real_client::reflow_on_close::hosted::a_window_closed_while_the_shell_holds_the_keyboard_is_not_given_it_back`.
     pub(crate) fn end_keyboard_hold(&mut self, give_back: bool) {
+        self.compose.reset();
         let Some(held) = self.hosted_keyboard.take() else {
             return;
         };

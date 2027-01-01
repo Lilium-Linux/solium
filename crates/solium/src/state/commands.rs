@@ -958,6 +958,7 @@ impl Solium {
                     self.apply_style_rules();
                 }
                 Command::PaneBuild(budget) => self.decorations.set_budget(budget),
+                Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {
                         self.redraw = true;

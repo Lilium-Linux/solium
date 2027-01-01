@@ -42,6 +42,8 @@ fn main() {
     println!("cargo:rerun-if-changed=qml/data.h");
     println!("cargo:rerun-if-changed=qml/region.cpp");
     println!("cargo:rerun-if-changed=qml/region.h");
+    println!("cargo:rerun-if-changed=qml/exchange.cpp");
+    println!("cargo:rerun-if-changed=qml/exchange.h");
     println!("cargo:rerun-if-changed=qml/attached.h");
     println!("cargo:rerun-if-changed=qml/rows.cpp");
     println!("cargo:rerun-if-changed=qml/rows.h");
@@ -92,6 +94,7 @@ fn main() {
         .file("qml/attached.cpp")
         .file("qml/data.cpp")
         .file("qml/region.cpp")
+        .file("qml/exchange.cpp")
         .file("qml/rows.cpp")
         .file("qml/notifications.cpp")
         .file("qml/audio.cpp")

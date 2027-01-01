@@ -107,7 +107,9 @@ impl crate::state::Solium {
     /// `state::tests::scenes::a_request_nothing_answers_is_refused`.
     pub(crate) fn settle_asks(&mut self) {
         for ask in crate::qml::data::take_asks() {
-            self.ask(ask);
+            if !self.scene_drags(&ask) {
+                self.ask(ask);
+            }
         }
     }
 

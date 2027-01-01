@@ -740,6 +740,7 @@ impl Solium {
         // allowed at the lock: its key went down before there was one.
         // `state::tests::real_client::lock_focus::held::the_lock_stops_a_held_binding_repeating`.
         self.held_binding = None;
+        self.seal_exchange();
         // Input is pointed at whatever the user was doing a moment ago, and it
         // stays pointed there until something moves. Between the lock and the
         // client's first surface -- which is a client starting up, so tens of

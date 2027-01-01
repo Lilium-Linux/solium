@@ -441,6 +441,67 @@ impl Surface {
             .map_or(Hit::Nothing, |instance| instance.hit(area, location))
     }
 
+    /// Whether a `DropArea` of this surface's scene on one monitor is at a
+    /// point.
+    /// `state::tests::real_client::exchange::a_file_dragged_out_of_an_application_is_dropped_in_a_scene`.
+    pub(crate) fn takes_drop(
+        &self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        if !area.to_f64().contains(location) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_ref() {
+            return stand.takes_drop;
+        }
+        self.instances
+            .get(&output.name())
+            .is_some_and(|instance| instance.takes_drop(area, location))
+    }
+
+    /// A drag over this surface's scene on one monitor, with the buttons and
+    /// the modifiers held, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        held: (u32, u32),
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.drags.push((kind, dragged.clone()));
+            return stand.takes_drop;
+        }
+        self.instance_mut(output)
+            .is_some_and(|instance| instance.drag(area, location, kind, dragged, held))
+    }
+
+    /// Two fingers on a touchpad over this surface's scene on one monitor.
+    pub(crate) fn pinch(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.pinches.push(pinch);
+            return;
+        }
+        if let Some(instance) = self.instance_mut(output) {
+            instance.pinch(area, location, pinch, fingers, time);
+        }
+    }
+
     /// The shape this surface's scene on one monitor asks the pointer to be
     /// (#373), `None` with no scene there.
     /// `state::tests::real_client::reflow_on_close::hosted::the_pointer_is_the_shape_the_scene_under_it_asks_for`.
@@ -840,6 +901,14 @@ pub(crate) struct Stand {
     pub(crate) regions: Vec<(String, Option<Vec<crate::qml::region::Region>>)>,
     /// What its items were told of what is drawn behind them, in order.
     pub(crate) told: Vec<(u32, bool)>,
+    /// Whether it is a `DropArea` all over, and every drag it was told.
+    pub(crate) takes_drop: bool,
+    pub(crate) drags: Vec<(
+        crate::qml::exchange::DragKind,
+        crate::qml::exchange::Dragged,
+    )>,
+    /// What two fingers on a touchpad did over it.
+    pub(crate) pinches: Vec<crate::qml::exchange::Pinch>,
 }
 
 #[cfg(test)]
@@ -857,6 +926,9 @@ impl Stand {
             dismissed: 0,
             regions: Vec::new(),
             told: Vec::new(),
+            takes_drop: false,
+            drags: Vec::new(),
+            pinches: Vec::new(),
             hosts: true,
             keyboard: None,
             let_go: 0,

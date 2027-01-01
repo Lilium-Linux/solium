@@ -1797,3 +1797,32 @@ fn sol_files_reads_the_store_settings() {
     let _ = std::fs::remove_dir_all(&directory);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+/// `sol.clipboard` hands `clipboard.max_text` over (#369), and a value that is
+/// no number of bytes leaves the default.
+#[test]
+fn sol_clipboard_says_how_much_text_a_scene_takes() {
+    let directory = std::env::temp_dir().join("solium-script-test-clipboard");
+    let _ = std::fs::create_dir_all(&directory);
+    let config = directory.join("init.lua");
+    let max = |source: &str| {
+        std::fs::write(&config, source).expect("writing the test script");
+        Scripts::load(&config)
+            .expect("loading the test script")
+            .startup()
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::ClipboardMax(bytes) => Some(bytes),
+                _ => None,
+            })
+            .expect("one Command::ClipboardMax")
+    };
+    assert_eq!(max("sol.clipboard({ max_text = 10 })"), 10);
+    for wrong in ["{}", "{ max_text = -1 }", "{ max_text = \"much\" }"] {
+        assert_eq!(
+            max(&format!("sol.clipboard({wrong})")),
+            crate::exchange::MAX_TEXT
+        );
+    }
+}

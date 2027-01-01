@@ -500,6 +500,11 @@ void SoliumAttached::request(const QString &action, const QJSValue &data, const 
     solium_ask(this, on != nullptr ? on->name() : QString(), action, data, callback);
 }
 
+void SoliumAttached::startDrag(const QJSValue &data, const QJSValue &callback)
+{
+    request(QStringLiteral("solium:drag"), data, callback);
+}
+
 SoliumMonitor *SoliumAttached::monitor() const
 {
     const SoliumHosting *hosting = solium_hosting_of(m_item);
