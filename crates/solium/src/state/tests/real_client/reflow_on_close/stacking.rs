@@ -1779,3 +1779,24 @@ fn the_tearing_hint_counts_from_the_commit_and_goes_with_its_object() {
     desk.pump();
     assert!(tears(&desk));
 }
+
+/// **A game's next buffer is newer than the one shown, and a commit without
+/// one is not** (#37): what ends the rest of a monitor whose game had nothing
+/// new, so its frame is shown at once and a mouse moving over it draws none.
+#[test]
+fn a_games_next_buffer_is_newer_than_the_one_shown() {
+    use smithay::backend::renderer::utils::with_renderer_surface_state;
+    let mut desk = Desk::new();
+    let game = a_game_over_a_desktop(&mut desk);
+    let surface = owner(&desk).expect("owned").surface;
+    let shown = with_renderer_surface_state(&surface, |state| state.buffer().cloned())
+        .flatten()
+        .expect("a buffer");
+    assert!(!crate::tearing::newer(&surface, &shown));
+    game.surface.commit();
+    desk.pump();
+    assert!(!crate::tearing::newer(&surface, &shown), "no new buffer");
+    commit_buffer(&desk.client, &desk.qh, &game.surface, 1920, 1080);
+    desk.pump();
+    assert!(crate::tearing::newer(&surface, &shown));
+}

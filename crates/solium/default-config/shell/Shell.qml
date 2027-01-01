@@ -27,7 +27,9 @@ Item {
 
     // Banners that come under a fullscreen window are kept until it goes.
     // Off, they time out there as anywhere:
-    // `shell = { properties = { holdForFullscreen = false } }`.
+    // `shell = { properties = { holdForFullscreen = false } }`. Wanted off with
+    // `fullscreen = { covers = "none" }`, which leaves the banners over the
+    // window: held, they would stay there until it goes.
     property bool holdForFullscreen: true
 
     readonly property int barHeight: 40

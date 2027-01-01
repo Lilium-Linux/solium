@@ -55,7 +55,8 @@ pub(crate) enum Why {
     Format,
     /// The driver refused it.
     Refused,
-    /// Drawn once so that the frames after it can tear.
+    /// Drawn once so that the frames after it can tear, or to switch the
+    /// monitor's variable refresh.
     Entering,
 }
 

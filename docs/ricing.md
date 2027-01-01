@@ -934,7 +934,9 @@ itself, which is where a frame rate wanders: on with the first frame that covers
 the monitor, off with the first that does not. A notification or the pointer
 over the window switches nothing. A display that goes dark for a moment at every
 switch is not switched: there it stays on, or off with `vrr_modeset = "off"`,
-and the log says so.
+and the log says so. Some displays show that they are one of those only when the
+first switch is refused; such a display goes dark that once, and is then left
+alone in the same way.
 
 ```lua
 return {
@@ -2261,7 +2263,8 @@ window's own buffer and `torn` the same without waiting; `desktop` is a monitor
 no window owns; and anything else is what was in the way, `over:` and a name for
 something drawn over it, `pointer`, `parts` (a menu or a second surface),
 `see-through`, `format`, `refused` by the driver, `configured` by `scanout =
-false`, and `entering`, the one frame before tearing starts.
+false`, and `entering`, the one frame drawn as tearing starts or as variable
+refresh is switched.
 
 See **[shell-boundary.md](shell-boundary.md)** for why hosting is the design,
 and for both ways a shell attaches.

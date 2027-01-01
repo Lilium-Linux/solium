@@ -97,9 +97,37 @@ pub(crate) struct Live {
     pub(crate) asked: Option<Vrr>,
     pub(crate) offer: Offer,
     pub(crate) on: bool,
+    /// A switch whose frame the display has not taken yet.
+    switching: Option<Switching>,
+}
+
+/// A switch on its way.
+#[derive(Clone, Copy, Debug)]
+struct Switching {
+    /// What the display had before it.
+    from: bool,
+    /// It was refused between two frames, and goes with a modeset now.
+    modeset: bool,
+}
+
+/// What to do about a switch whose frame the display refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retry {
+    /// Once more, with a modeset.
+    Modeset,
+    /// Back to this, and no switching until the monitor is lit again.
+    Back(bool),
 }
 
 impl Live {
+    /// A monitor just lit, asked for `asked` and offering nothing yet.
+    pub(crate) fn new(asked: Option<Vrr>) -> Self {
+        Self {
+            asked,
+            ..Self::default()
+        }
+    }
+
     /// What to switch it to for a frame `owner` owns or nobody does, `None`
     /// when it is so already. Asked before every frame, so it is switched
     /// with the first frame of a window that has just covered the monitor.
@@ -107,6 +135,49 @@ impl Live {
     pub(crate) fn change(&self, owner: Option<bool>) -> Option<bool> {
         let on = self.asked?.on(self.offer, owner);
         (on != self.on).then_some(on)
+    }
+
+    /// It is being switched to `on`, with the next frame.
+    pub(crate) fn switch(&mut self, on: bool) {
+        self.switching = Some(Switching {
+            from: self.switching.map_or(self.on, |switching| switching.from),
+            modeset: false,
+        });
+        self.on = on;
+    }
+
+    /// Whether the next frame carries a switch.
+    pub(crate) const fn switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    /// The display took a frame, and the switch it carried if it did.
+    pub(crate) fn took(&mut self) {
+        self.switching = None;
+    }
+
+    /// The display refused the frame: what to do, when it carried a switch.
+    ///
+    /// No question asked beforehand finds this out. Smithay's test of a switch
+    /// is made with the value the display has already, so a driver that wants
+    /// a modeset for it says so only to the frame, and would say it to every
+    /// frame after: the monitor would stand still from the moment a game
+    /// covered it. So it is switched with a modeset, once, and is from then on
+    /// a display that goes dark at a switch ([`Offer::Modeset`]).
+    /// `tests::a_refused_switch_is_made_with_a_modeset_and_not_made_again`.
+    pub(crate) fn refused(&mut self) -> Option<Retry> {
+        let switching = self.switching.take()?;
+        if switching.modeset {
+            self.on = switching.from;
+            self.asked = None;
+            return Some(Retry::Back(switching.from));
+        }
+        self.offer = Offer::Modeset;
+        self.switching = Some(Switching {
+            modeset: true,
+            ..switching
+        });
+        Some(Retry::Modeset)
     }
 
     /// Whether a frame in which only the pointer moved waits for the window's
@@ -151,7 +222,7 @@ mod tests {
         let mut live = Live {
             asked: Some(Vrr::new(When::Fullscreen)),
             offer: Offer::Yes,
-            on: false,
+            ..Live::default()
         };
         let changes = [None, Some(true), Some(true), None, None].map(|owner| {
             let change = live.change(owner);
@@ -174,11 +245,54 @@ mod tests {
             }),
             offer: Offer::Yes,
             on,
+            ..Live::default()
         };
         assert!(live(false, true).pointer_waits(true));
         assert!(!live(false, true).pointer_waits(false), "a desktop");
         assert!(!live(false, false).pointer_waits(true), "not on");
         assert!(!live(true, true).pointer_waits(true), "the default");
+    }
+
+    /// **A switch the display refuses is made once more with a modeset, and
+    /// the display is not switched again after it**: it stays on, or goes back
+    /// off under `vrr_modeset = "off"`. One refused even then is given up, and
+    /// a refused frame that carried no switch is none of this.
+    #[test]
+    fn a_refused_switch_is_made_with_a_modeset_and_not_made_again() {
+        let refused = |fallback_on| {
+            let mut live = Live {
+                asked: Some(Vrr {
+                    fallback_on,
+                    ..Vrr::new(When::Fullscreen)
+                }),
+                offer: Offer::Yes,
+                ..Live::default()
+            };
+            assert_eq!(live.refused(), None, "no switch was on its way");
+            assert_eq!(live.change(Some(true)), Some(true));
+            live.switch(true);
+            assert!(live.switching());
+            assert_eq!(live.refused(), Some(Retry::Modeset));
+            assert!(live.switching(), "still on its way");
+            live
+        };
+        let mut live = refused(true);
+        live.took();
+        assert!(live.on && !live.switching());
+        assert_eq!(live.change(None), None, "it stays on after the game");
+        assert_eq!(live.change(Some(true)), None);
+
+        let mut live = refused(true);
+        assert_eq!(live.refused(), Some(Retry::Back(false)));
+        assert!(!live.on);
+        assert_eq!(live.change(Some(true)), None, "asked for again");
+
+        let mut live = refused(false);
+        assert_eq!(live.change(Some(true)), Some(false), "and goes back off");
+        live.switch(false);
+        live.took();
+        assert_eq!(live.change(Some(true)), None);
+        assert_eq!(live.change(None), None);
     }
 
     /// **A display that goes dark to switch is not switched as windows come

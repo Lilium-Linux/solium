@@ -900,6 +900,13 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // reported it. See `settle_resize`.
             // And a move drag's last motion, told once (#452).
             crate::input::operation::end_of_pass(&mut state.solium);
+            // A game that tears waits out no rest: its frame is shown as soon as
+            // there is one (`Tearing::fresh`).
+            for screen in &mut state.screens {
+                if screen.tearing.fresh() {
+                    screen.cadence.wake();
+                }
+            }
             // What this pass told the window manager without waiting (its
             // fingers, its drags), sent, and answered in time for the
             // frame when one is about to be drawn: `wm::before_frame`.
@@ -1098,17 +1105,17 @@ impl Screen {
 
     /// Switch variable refresh for a frame `owner` owns, or nobody does
     /// (#243): on the very pass that draws it, so the change goes with the
-    /// frame. Whether it was switched. The rule is
+    /// frame. Whether this frame carries a switch. The rule is
     /// `vrr::tests::it_is_switched_once_as_a_window_comes_and_once_as_it_goes`;
     /// the switch needs a display, and no test reaches it.
     fn follow(&mut self, owner: Option<&crate::owner::Owner>) -> bool {
         let Some(on) = self.vrr.change(owner.map(|owner| owner.vrr)) else {
-            return false;
+            return self.vrr.switching();
         };
         match self.compositor.use_vrr(on) {
             Ok(()) => {
                 tracing::info!(monitor = self.output.name(), on, "variable refresh rate");
-                self.vrr.on = on;
+                self.vrr.switch(on);
             }
             Err(err) => {
                 // Not asked again until the monitor is lit again: it would be
@@ -1116,6 +1123,35 @@ impl Screen {
                 tracing::warn!(?err, monitor = self.output.name(), "could not set vrr");
                 self.vrr.asked = None;
             }
+        }
+        self.vrr.switching()
+    }
+
+    /// The display refused a frame: whether that was for the switch of
+    /// variable refresh it carried, and is put right for the next frame. What
+    /// is done is `Live::refused`'s; the modeset is Smithay's, which makes one
+    /// of the next frame once what the display has is not what it is to have.
+    fn unswitch(&mut self) -> bool {
+        let Some(retry) = self.vrr.refused() else {
+            return false;
+        };
+        tracing::warn!(
+            monitor = self.output.name(),
+            ?retry,
+            "the display would not switch its variable refresh between two frames; from here it \
+             stays as vrr_modeset says"
+        );
+        if let crate::vrr::Retry::Back(on) = retry
+            && let Err(err) = self.compositor.use_vrr(on)
+        {
+            tracing::warn!(?err, monitor = self.output.name(), "could not set vrr back");
+        }
+        if let Err(err) = self.compositor.reset_state() {
+            tracing::warn!(
+                ?err,
+                monitor = self.output.name(),
+                "could not read the display's state"
+            );
         }
         true
     }
@@ -1476,10 +1512,7 @@ impl State {
     ) -> crate::vrr::Live {
         use crate::vrr::{Offer, When};
         let asked = self.solium.arrangement.vrr(name);
-        let mut live = crate::vrr::Live {
-            asked,
-            ..crate::vrr::Live::default()
-        };
+        let mut live = crate::vrr::Live::new(asked);
         let Some(vrr) = asked.filter(|vrr| vrr.when != When::Never) else {
             return live;
         };
@@ -2082,11 +2115,14 @@ impl State {
                         pace.drew();
                         continue;
                     }
-                    // Nothing new of the game's. No rest, which would hold its
-                    // next frame back to a blank.
+                    // Nothing new of the game's: a rest, as after any pass
+                    // that queues nothing, or a game standing still would have
+                    // a pass drawn for every event of a mouse. Its next frame
+                    // ends it (`Tearing::fresh`).
                     crate::tearing::Flip::Same => {
                         screen.owed = false;
                         self.answer_unqueued(index);
+                        self.rest(index);
                         continue;
                     }
                     crate::tearing::Flip::Refused => {
@@ -2143,6 +2179,16 @@ impl State {
             if screen.vrr.pointer_waits(owner.is_some()) {
                 flags |= FrameFlags::SKIP_CURSOR_ONLY_UPDATES;
             }
+            // A switch of variable refresh goes with a frame of the pipeline's
+            // own, so that one the display refuses was refused for the switch:
+            // over a window's buffer, the buffer would take the blame and not
+            // be tried again.
+            if switched {
+                flags.remove(
+                    FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
+                        | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
+                );
+            }
             if step == crate::tearing::Step::Enter {
                 flags = FrameFlags::empty();
             }
@@ -2169,8 +2215,8 @@ impl State {
             // How it reached the monitor, asked before the frame is queued:
             // the answer borrows the pipeline.
             let outcome = match &rendered {
-                Ok(result) if !result.is_empty && crate::direct::wanted() => {
-                    Some(if step == crate::tearing::Step::Enter {
+                Ok(result) if !result.is_empty && crate::direct::wanted() => Some(
+                    if step == crate::tearing::Step::Enter || (switched && owner.is_some()) {
                         crate::direct::Outcome::Drawn(crate::direct::Why::Entering)
                     } else {
                         crate::direct::judge(
@@ -2178,8 +2224,8 @@ impl State {
                             crate::direct::Planes::of(result, &elements),
                             |owner| self.solium.over_owner(owner, area, now),
                         )
-                    })
-                }
+                    },
+                ),
                 _ => None,
             };
             let empty = matches!(&rendered, Ok(result) if result.is_empty);
@@ -2200,6 +2246,7 @@ impl State {
                     }
                     match screen.compositor.queue_frame(built_under) {
                         Ok(()) => {
+                            screen.vrr.took();
                             screen.pending = true;
                             screen.queued = Some(crate::pacing::Queued {
                                 at: crate::pacing::monotonic_now(),
@@ -2223,6 +2270,9 @@ impl State {
                                 monitor = output.name(),
                                 "could not queue a frame"
                             );
+                            if screen.unswitch() {
+                                self.solium.redraw = true;
+                            }
                             false
                         }
                     }
@@ -2234,8 +2284,9 @@ impl State {
                 }
             };
             // An empty result is a display that already shows this frame, so
-            // a game may follow it as it may one that was queued.
-            if queued || empty {
+            // a game may follow it as it may one that was queued. Not so after
+            // `Back`, which must put another buffer in the place of the game's.
+            if queued || (empty && step != crate::tearing::Step::Back) {
                 screen.tearing.drawn(step);
             }
             if let Some(outcome) = outcome.filter(|_| queued) {

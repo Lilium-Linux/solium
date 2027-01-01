@@ -46,7 +46,7 @@ use smithay::{
             buffer_dimensions, buffer_y_inverted,
             element::{Element as _, RenderElement as _, UnderlyingStorage},
             gles::GlesRenderer,
-            utils::Buffer,
+            utils::{Buffer, with_renderer_surface_state},
         },
     },
     output::Output,
@@ -144,6 +144,12 @@ pub(crate) struct Tearing {
     stage: Stage,
     shown: Option<Held>,
     flying: Option<Held>,
+    /// What was shown when the display went away from here. Kept until the
+    /// next frame of ours is on it: the kernel takes a display down when the
+    /// framebuffer it is reading goes.
+    left: Vec<Held>,
+    /// Whose buffer was last flipped in.
+    game: Option<Weak<WlSurface>>,
     refused: Option<Weak<WlSurface>>,
 }
 
@@ -178,6 +184,20 @@ impl Tearing {
         self.stage = Stage::after(step);
     }
 
+    /// Whether the game has a buffer newer than the one on the display: what
+    /// ends the rest a monitor was given for having nothing new
+    /// ([`Flip::Same`]), so that its frame does not wait out the refresh.
+    /// The question is [`newer`]'s.
+    pub(crate) fn fresh(&self) -> bool {
+        self.stage == Stage::Shown
+            && self.shown.as_ref().is_some_and(|shown| {
+                self.game
+                    .as_ref()
+                    .and_then(|game| game.upgrade().ok())
+                    .is_some_and(|game| newer(&game, &shown.buffer))
+            })
+    }
+
     /// Flip `buffer` in as `step` says: [`Step::Show`] or [`Step::Tear`].
     pub(crate) fn flip(
         &mut self,
@@ -204,6 +224,7 @@ impl Tearing {
                     _framebuffer: framebuffer,
                     torn,
                 });
+                self.game = Some(game.downgrade());
                 self.stage = Stage::after(step);
                 Flip::Queued
             }
@@ -227,6 +248,7 @@ impl Tearing {
         // Either way another buffer is on the display now, so the client may
         // have the last one back.
         self.shown = landed;
+        self.left.clear();
         torn
     }
 
@@ -234,9 +256,18 @@ impl Tearing {
     /// nothing shown from here is on it any more.
     pub(crate) fn forget(&mut self) {
         self.stage = Stage::Pipeline;
-        self.shown = None;
-        self.flying = None;
+        self.left.extend(self.shown.take());
+        self.left.extend(self.flying.take());
     }
+}
+
+/// Whether `game` has committed another buffer than `shown`.
+/// `state::tests::real_client::reflow_on_close::stacking::a_games_next_buffer_is_newer_than_the_one_shown`.
+pub(crate) fn newer(game: &WlSurface, shown: &Buffer) -> bool {
+    with_renderer_surface_state(game, |state| {
+        state.buffer().is_some_and(|buffer| **buffer != **shown)
+    })
+    .unwrap_or(false)
 }
 
 /// The primary plane's `FB_ID`.
@@ -279,8 +310,9 @@ fn commit(
     Ok(framebuffer)
 }
 
-/// The buffer `elements` come to on `output`, when they are one client's buffer, shown whole, upright and pixel for pixel: the frame
-/// that needs no display pipeline.
+/// The buffer `elements` come to on `output`, when they are one client's
+/// buffer, shown whole, upright and pixel for pixel: the frame that needs no
+/// display pipeline.
 pub(crate) fn whole(
     elements: &[Element],
     renderer: &mut GlesRenderer,
