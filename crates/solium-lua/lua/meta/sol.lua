@@ -809,13 +809,6 @@ function sol.problems() end
 ---@field move? sol.Transition While it is dragged: the effect reads `sol_grab` and `sol_lag`.
 ---@field resize? sol.Transition When a layout, a maximise or a fullscreen changes its size: the effect may read `sol_old`.
 
----What `sol.effects` takes: the rules, and the engine's own numbers and
----policies beside them, each with its default. A key it does not know,
----`limits`, `present`, `xray` or `memo` given anything but a
----table, a number outside its bounds (`1/0` and `0/0` included) or a word
----outside its words refuses the whole set, its rules too, named by
----`sol.problems()` under `"settings"`, and what ran stays; `solium --check`
----fails on it.
 ---A part that stands bent (`effects.bend`), and what turns it. It bends from
 ---flat and goes back to flat when nothing bends it any more; a param given
 ---another value goes there on its spring, from where it is.
@@ -836,8 +829,15 @@ function sol.problems() end
 ---@field min? number|"width"|"height" Where it ends; `"height"` is the part's own.
 ---@field max? number|"width"|"height"
 ---@field step? number It comes to rest at a whole number of these.
----@field keys? string[] Two keys that move it back and on by one `per`, such as `{ "Up", "Down" }`: a menu's while it is open, a window's while it is focused.
+---@field keys? string[] Two keys that move it back and on by one `per`, such as `{ "Up", "Down" }`: a menu's or a window's while it has the keyboard, which an open menu takes and a tooltip does not.
 
+---What `sol.effects` takes: the rules, and the engine's own numbers and
+---policies beside them, each with its default. A key it does not know,
+---`limits`, `present`, `xray` or `memo` given anything but a
+---table, a number outside its bounds (`1/0` and `0/0` included) or a word
+---outside its words refuses the whole set, its rules too, named by
+---`sol.problems()` under `"settings"`, and what ran stays; `solium --check`
+---fails on it.
 ---@class sol.EffectsOptions
 ---@field rules? sol.Rule[] The rules; left out, none.
 ---@field load? string[] Effect folders to load with the configuration, before anything plays them: what your `sol.present` deforms will name, which nothing else names up front, so the first one finds its folder compiled rather than drawing the window flat. Each a folder's name; a bad one refuses the set.

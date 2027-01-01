@@ -153,6 +153,55 @@ fn the_wheel_turns_what_stands_under_it_and_nobody_else_hears_it() {
     crate::input::key(&mut desk.state, 133_u32.into(), KeyState::Released, 60);
 }
 
+/// **What lies over a bent part keeps the wheel from it**: a bar over a bent
+/// window, and a window over a panel that stands bent below the windows.
+#[test]
+fn what_lies_over_a_bent_part_keeps_the_wheel() {
+    let drive = r#"drive = { amount = { by = "wheel", per = 10 } }"#;
+    let mut desk = desk(&format!(
+        r#"{{ {{ effect = {{ "curve", amount = 0 }}, at_once = true, {drive} }} }}"#
+    ));
+    let _opened = window(&mut desk);
+    let held = crate::effect::bend::Held::default();
+    let wheel = |desk: &mut Desk, at: (f64, f64)| desk.state.bend_wheel(at.into(), held, 1.0);
+    let place = Rectangle::new((500, 300).into(), (200, 200).into());
+    stand_in(&mut desk.state, "bar", Layer::Top, place, Stand::solid());
+    settled(&mut desk);
+    assert!(wheel(&mut desk, (900.0, 400.0)), "the window's own");
+    assert!(!wheel(&mut desk, (600.0, 400.0)), "the bar's over it");
+
+    bends(
+        &mut desk,
+        &format!(
+            r#"{{ {{ part = "surface:clock", effect = "curve", at_once = true, {drive} }} }}"#
+        ),
+    );
+    let place = Rectangle::new((1100, 300).into(), (300, 400).into());
+    let scene = stand_in(
+        &mut desk.state,
+        "clock",
+        Layer::Bottom,
+        place,
+        Stand::solid(),
+    );
+    settled(&mut desk);
+    let monitor = desk
+        .state
+        .space
+        .outputs()
+        .next()
+        .map(smithay::output::Output::name);
+    let key = Key::Surface(scene, monitor.expect("a monitor"));
+    bend_by_hand(
+        &mut desk,
+        &key,
+        place.to_f64(),
+        crate::warp::Grid::identity(place.to_f64(), crate::warp::UnitRect::WHOLE),
+    );
+    assert!(wheel(&mut desk, (1300.0, 400.0)), "where the panel shows");
+    assert!(!wheel(&mut desk, (1150.0, 400.0)), "a window is over it");
+}
+
 /// **A drag turns it under the hand, and let go of it goes on**, and the
 /// application under it is not pressed.
 #[test]
@@ -315,8 +364,10 @@ fn a_press_on_a_drum_takes_the_item_in_front() {
     );
 }
 
-/// **A menu's own keys turn it**, a step at a time and to its ends, and any
-/// other key goes on to its application.
+/// **A menu's own keys turn it while it has the keyboard**, a step at a time
+/// and to its ends, and any other key goes on to its application. One that
+/// does not have it, a tooltip or a list of completions, takes none from
+/// whoever is typed in.
 #[test]
 fn a_menus_keys_turn_it() {
     let mut desk = desk(
@@ -336,6 +387,22 @@ fn a_menus_keys_turn_it() {
             .expect("its second param")
     };
     use smithay::input::keyboard::Keysym;
+    assert!(
+        !desk.state.bend_key(Keysym::Down),
+        "the keyboard is elsewhere"
+    );
+    let window = desk
+        .state
+        .panes
+        .get(opened.pane)
+        .and_then(Pane::client)
+        .cloned()
+        .expect("a client");
+    let surface = crate::bend::draw::menus(&desk.state, &window)
+        .first()
+        .map(|menu| menu.surface.clone());
+    desk.state
+        .give_keyboard(surface, smithay::utils::SERIAL_COUNTER.next_serial());
     assert!(desk.state.bend_key(Keysym::Down) && desk.state.bend_key(Keysym::Down));
     settled(&mut desk);
     assert!((front(&desk) - 70.0).abs() < 1e-2, "{}", front(&desk));

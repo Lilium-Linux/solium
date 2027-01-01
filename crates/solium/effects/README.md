@@ -769,14 +769,15 @@ and a hand on it does as well:
 | `with` | the modifiers held for it, such as `"super"`. Without any, the wheel or the press over the part is this one's, and its application does not hear it |
 | `per` | how far a notch or a dragged pixel moves the param; 1 |
 | `min`, `max` | where it ends, in the param's own units, or `"width"` and `"height"`, the part's own |
-| `step` | it comes to rest at a whole number of these |
-| `keys` | two keys that take it one `per` back and on: a menu's while it is open, a window's while it has the keyboard. Only the two are taken |
+| `step` | it comes to rest at a whole number of these; a touchpad's pixels add up to one |
+| `keys` | two keys that take it one `per` back and on: a menu's or a window's while it has the keyboard, which an open context menu takes and a tooltip does not. Only the two are taken |
 
 The mesh is placed again for each frame the params moved in and for no other,
 and the picture on it is captured again only when the part draws something
-new; still, a bent part costs its warp and the desktop sleeps. Anything else that
-deforms a window, a transition of its own or a `sol.present`'s `deform`,
-draws instead of its bend while it plays, and a bent window closes by fading.
+new; still, a bent part costs its warp and the desktop sleeps. One effect is
+drawn on a window at a time: a `sol.present`'s `deform`, and the `open` of
+`effects.on`, draw instead of its bend while they play, while `move` and
+`resize` play nothing on a window that stands bent, and it closes by fading.
 A menu of a window that is itself bent or tilted stays on that window's mesh.
 A menu whose application holds the pointer cannot be turned by a drag.
 

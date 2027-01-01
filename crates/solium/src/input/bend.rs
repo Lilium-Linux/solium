@@ -49,7 +49,7 @@ pub(super) fn wheel<B: InputBackend>(
     pointer: &PointerHandle<Solium>,
     event: &impl PointerAxisEvent<B>,
 ) -> bool {
-    if !state.any_bend() || state.lock.is_some() {
+    if !state.any_bend() || state.lock.is_some() || state.operation.is_some() {
         return false;
     }
     let way = if !state.input.handled(&event.device().id()) && state.profile.natural_scroll {
@@ -67,10 +67,14 @@ pub(super) fn wheel<B: InputBackend>(
 }
 
 /// A key on its own; one pressed with a modifier is a binding's or the
-/// application's.
+/// application's. Nor while a scene has the keyboard, or a frame a grab: a
+/// launcher's arrows are the launcher's.
+/// `state::tests::real_client::reflow_on_close::bends::a_menus_keys_turn_it`.
 pub(super) fn key(state: &mut Solium, modifiers: &ModifiersState, key: Keysym) -> bool {
     state.any_bend()
         && !state.script_grab
+        && state.hosted_keyboard.is_none()
+        && state.decorations.holding.is_none()
         && held(modifiers) == Held::default()
         && state.bend_key(key)
 }

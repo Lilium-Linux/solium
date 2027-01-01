@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::*;
+use super::{hit_test::Above, *};
 use crate::{
     bend::{Bending, Key, Made},
     effect::{
@@ -128,6 +128,10 @@ impl Solium {
                 part.bending
                     .pointer(pointer.and_then(|at| share(at, *rect)));
                 part.bending.step(now, (rect.size.w, rect.size.h));
+                // Flat, it is pressed where it lies.
+                if part.bending.geometry().is_none() {
+                    part.bent = None;
+                }
             }
         }
         // One that has gone, and one that is flat again.
@@ -351,27 +355,63 @@ impl Solium {
         self.redraw |= !bends.is_empty();
     }
 
-    /// The bent part under `at`, of those the pointer can turn: a menu, then
-    /// the window, then a panel or a layer surface.
+    /// The bent part under `at`, if what a press there is on is one: what
+    /// lies over it, or in front of it, keeps the wheel and the drag from it.
+    /// `tests::real_client::reflow_on_close::bends::what_lies_over_a_bent_part_keeps_the_wheel`.
     fn turned_at(&self, at: Point<f64, Logical>) -> Option<Turned> {
-        let under = |menu: bool| {
+        // A scene or a frame that holds the pointer has the whole of it.
+        if self.scene_press.is_some()
+            || self.hosted_grab.is_some()
+            || self.decorations.pressed.is_some()
+        {
+            return None;
+        }
+        let part = |key: Key| {
             self.parts
-                .iter()
-                .filter(|part| matches!(part.key, Key::Popup(_)) == menu && part.key != Key::Drag)
-                .find(|part| {
-                    part.bent
-                        .as_ref()
-                        .is_some_and(|bent| bent.touched(at).is_some())
-                })
+                .get(&key)
                 .map(|part| Turned::Part(part.key.clone()))
         };
-        under(true)
-            .or_else(|| {
-                let (window, _) = self.window_under(at)?;
-                let pane = self.panes.of(&window)?;
-                pane.bending().map(|_| Turned::Pane(pane.id()))
+        let of = |surface: &WlSurface| {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            match self.pane_holding(&root) {
+                Some((_, true)) if self.parts.get(&Key::Popup(root.id())).is_some() => {
+                    part(Key::Popup(root.id()))
+                }
+                Some((pane, _)) => {
+                    let pane = self.panes.get(pane)?;
+                    pane.bending().map(|_| Turned::Pane(pane.id()))
+                }
+                None => part(Key::LayerShell(root.id())),
+            }
+        };
+        match self.topmost_above(at, Some(crate::qml::hosted::Asking::Press)) {
+            Some(Above::Client(surface, _)) => return of(&surface),
+            Some(Above::Script(output, id, _)) => return part(Key::Surface(id, output.name())),
+            Some(Above::Lifted) | None => {}
+        }
+        if let Some((surface, _)) = self.surface_under(at) {
+            return of(&surface);
+        }
+        if let Some((window, _)) = self.window_under(at) {
+            let pane = self.panes.of(&window)?;
+            return pane.bending().map(|_| Turned::Pane(pane.id()));
+        }
+        if self.windows_have(at) {
+            return None;
+        }
+        // No window there: a panel drawn where it takes no press.
+        self.parts
+            .iter()
+            .filter(|part| matches!(part.key, Key::Surface(..) | Key::LayerShell(_)))
+            .find(|part| {
+                part.bent
+                    .as_ref()
+                    .is_some_and(|bent| bent.touched(at).is_some())
             })
-            .or_else(|| under(false))
+            .map(|part| Turned::Part(part.key.clone()))
     }
 
     pub(crate) fn turned_mut(&mut self, turned: &Turned) -> Option<&mut Bending> {
@@ -411,28 +451,24 @@ impl Solium {
         bending.dragged_with(held).then_some(turned)
     }
 
-    /// A key pressed with nothing held: what stands bent and has it, the
-    /// topmost menu before the window the keyboard is on.
+    /// A key pressed with nothing held: what the keyboard is on, a menu that
+    /// has it or a window, when that stands bent and has the key. A tooltip
+    /// or a list of completions has no keyboard, and takes none.
     /// `tests::real_client::reflow_on_close::bends::a_menus_keys_turn_it`.
     pub(crate) fn bend_key(&mut self, key: smithay::input::keyboard::Keysym) -> bool {
-        let menus: Vec<Key> = self
-            .parts
-            .iter()
-            .filter(|part| matches!(part.key, Key::Popup(_)))
-            .map(|part| part.key.clone())
-            .collect();
-        let focused = self
-            .focused_window()
-            .and_then(|window| self.panes.id_of(&window))
-            .map(Turned::Pane);
-        let took = menus
-            .into_iter()
-            .map(Turned::Part)
-            .chain(focused)
-            .any(|turned| {
-                self.turned_mut(&turned)
-                    .is_some_and(|bending| bending.key(key))
-            });
+        let focus = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let turned = focus.and_then(|surface| {
+            Some(match self.pane_holding(&surface)? {
+                (_, true) => Turned::Part(Key::Popup(surface.id())),
+                (pane, false) => Turned::Pane(pane),
+            })
+        });
+        let took = turned
+            .and_then(|turned| self.turned_mut(&turned))
+            .is_some_and(|bending| bending.key(key));
         self.redraw |= took;
         took
     }

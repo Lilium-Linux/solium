@@ -79,7 +79,7 @@ impl Solium {
 
     /// The pane `surface` is one of, its client's, a subsurface's or a menu's,
     /// and whether it is a menu's.
-    fn pane_holding(&self, surface: &WlSurface) -> Option<(PaneId, bool)> {
+    pub(crate) fn pane_holding(&self, surface: &WlSurface) -> Option<(PaneId, bool)> {
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
             root = parent;

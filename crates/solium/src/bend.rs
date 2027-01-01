@@ -98,6 +98,10 @@ struct Driven {
     /// What the configuration has it at, which it goes back to.
     base: f64,
     drive: Drive,
+    /// What the wheel asked for past the `step` it rests at: a touchpad's
+    /// pixels come to a whole one.
+    /// `tests::a_touchpads_pixels_come_to_a_step`.
+    left: f64,
 }
 
 impl Driven {
@@ -148,8 +152,46 @@ pub(crate) struct Bending {
     last: Option<Duration>,
     /// What the part's own size is, for a range that ends at it.
     size: (f64, f64),
-    /// Which of `driven` a hand holds, and when it last moved it.
-    held: Option<Duration>,
+    /// The hand that holds what of `driven` a hand moves.
+    held: Option<Hand>,
+    /// Whether the last step left all of it still.
+    rested: bool,
+}
+
+/// How long a hand's way is measured over before it is a speed: a mouse of
+/// eight thousand reports a second, or a burst of them read at once, has no
+/// speed from one to the next.
+const STROKE: Duration = Duration::from_millis(4);
+
+/// A hand on a part: when it last moved, and how fast, in logical pixels a
+/// second.
+#[derive(Clone, Copy, Debug)]
+struct Hand {
+    last: Duration,
+    speed: (f64, f64),
+    /// How far it went since `from`, which is no speed yet.
+    way: (f64, f64),
+    from: Duration,
+}
+
+impl Hand {
+    /// It went `way` by `now`.
+    /// `tests::a_hands_speed_is_the_same_at_any_rate_it_reports`.
+    fn moved(&mut self, way: (f64, f64), now: Duration) {
+        self.last = now;
+        self.way = (self.way.0 + way.0, self.way.1 + way.1);
+        let passed = now.saturating_sub(self.from);
+        if passed >= STROKE {
+            // Half of what it was: one stroke is not the whole throw.
+            let over = passed.as_secs_f64();
+            self.speed = (
+                (self.speed.0 + self.way.0 / over) / 2.0,
+                (self.speed.1 + self.way.1 / over) / 2.0,
+            );
+            self.way = (0.0, 0.0);
+            self.from = now;
+        }
+    }
 }
 
 impl Bending {
@@ -175,6 +217,7 @@ impl Bending {
             last: None,
             size: (0.0, 0.0),
             held: None,
+            rested: false,
             bend,
         };
         new.driven = new.drives(&made.names);
@@ -191,6 +234,7 @@ impl Bending {
                     at,
                     base: f64::from(*self.geometry.params.as_slice().get(at)?),
                     drive: drive.clone(),
+                    left: 0.0,
                 })
             })
             .collect()
@@ -276,7 +320,8 @@ impl Bending {
 
     /// Move everything on to `now`, a pass's instant, for a part of `size`;
     /// whether anything still moves. Exact, so it is at the same place at
-    /// 60 Hz and at 260. `tests::a_turn_is_the_same_at_any_rate`.
+    /// 60 Hz and at 260. `tests::a_turn_is_the_same_at_any_rate`,
+    /// `tests::a_turn_after_a_rest_begins_where_it_stood`.
     pub(crate) fn step(&mut self, now: Duration, size: (f64, f64)) -> bool {
         self.size = size;
         let moving = self.moves();
@@ -284,36 +329,38 @@ impl Bending {
             return moving;
         };
         if !moving {
+            self.rested = true;
             return false;
         }
-        // Found still, it has been moving for about a frame.
-        let passed = now.saturating_sub(last);
-        let seconds = passed.min(FIRST * 12).as_secs_f64();
+        // Found still, it has been moving for about a frame, however long
+        // ago the desktop last drew.
+        let most = if self.rested { FIRST } else { FIRST * 12 };
+        let seconds = now.saturating_sub(last).min(most).as_secs_f64();
         if seconds <= 0.0 {
             self.last = Some(last);
             return true;
         }
         let spring = self.bend.spring;
         let mut moves = self.progress.step(spring, seconds);
-        let held = self.held.is_some();
+        let (held, driven) = (self.held.is_some(), &self.driven);
         for (at, number) in self.numbers.iter_mut().enumerate() {
-            let in_hand = held
-                && self
-                    .driven
-                    .iter()
-                    .any(|driven| driven.at == at && by_hand(driven.drive.by));
-            if !in_hand {
+            if !(held && in_hand(driven, at)) {
                 moves |= number.step(spring, seconds);
             }
         }
+        self.rested = !moves;
         moves
     }
 
-    /// Whether anything of it is on its way. A hand that holds it still is
-    /// not. `tests::a_part_at_rest_asks_for_nothing`.
+    /// Whether anything of it is on its way. What a hand holds still is not,
+    /// and the rest of it goes on while it does.
+    /// `tests::a_part_at_rest_asks_for_nothing`,
+    /// `tests::what_no_hand_holds_goes_on_under_one`.
     pub(crate) fn moves(&self) -> bool {
         self.progress.lag != Lag::NONE
-            || (self.held.is_none() && self.numbers.iter().any(|number| number.lag != Lag::NONE))
+            || self.numbers.iter().enumerate().any(|(at, number)| {
+                number.lag != Lag::NONE && !(self.held.is_some() && in_hand(&self.driven, at))
+            })
     }
 
     pub(crate) const fn bleed(&self) -> f64 {
@@ -347,12 +394,16 @@ impl Bending {
     pub(crate) fn turn(&mut self, by: By, held: crate::effect::bend::Held, much: f64) -> bool {
         let (numbers, size) = (&mut self.numbers, self.size);
         let mut turned = false;
-        for driven in &self.driven {
+        for driven in &mut self.driven {
             if driven.drive.by == by
                 && driven.drive.with == held
                 && let Some(number) = numbers.get_mut(driven.at)
             {
-                number.send(driven.rests(number.goal + much * driven.drive.per, size));
+                let asked =
+                    driven.within(number.goal + driven.left + much * driven.drive.per, size);
+                let goal = driven.rests(asked, size);
+                driven.left = asked - goal;
+                number.send(goal);
                 turned = true;
             }
         }
@@ -394,35 +445,38 @@ impl Bending {
     /// has the hand's speed for when it is let go of.
     /// `tests::a_throw_goes_on_at_the_hands_speed_and_lands_on_a_step`.
     pub(crate) fn drag(&mut self, way: (f64, f64), now: Duration) {
-        let passed = self
-            .held
-            .replace(now)
-            .map_or(FIRST, |last| now.saturating_sub(last))
-            .max(Duration::from_millis(1))
-            .as_secs_f64();
+        let hand = self.held.get_or_insert_with(|| Hand {
+            last: now,
+            speed: (0.0, 0.0),
+            way: (0.0, 0.0),
+            from: now.saturating_sub(FIRST),
+        });
+        hand.moved(way, now);
         for driven in &self.driven {
-            let way = match driven.drive.by {
-                By::DragX => way.0,
-                By::DragY => way.1,
+            let (way, speed) = match driven.drive.by {
+                By::DragX => (way.0, hand.speed.0),
+                By::DragY => (way.1, hand.speed.1),
                 _ => continue,
-            } * driven.drive.per;
+            };
             if let Some(number) = self.numbers.get_mut(driven.at) {
-                let at = driven.within(number.now() + way, self.size);
-                // Half of what it was: two motions a pass apart are not two
-                // speeds.
-                let speed = (number.lag.speed + way / passed) / 2.0;
-                number.carry(at, speed);
+                let to = number.now() + way * driven.drive.per;
+                let at = driven.within(to, self.size);
+                // Against its end it goes nowhere, however the hand does.
+                let free = (at - to).abs() < f64::EPSILON;
+                number.carry(at, if free { speed * driven.drive.per } else { 0.0 });
             }
         }
     }
 
     /// Let go of it: it goes on at the speed it has, as far as its spring
-    /// stops it without turning back, and rests there or at its `step`.
+    /// stops it without turning back, and rests there or at its `step`, and
+    /// at its end if that is nearer, which it does not go past.
+    /// `tests::a_throw_at_an_end_stops_there`.
     pub(crate) fn let_go(&mut self, now: Duration) {
-        let Some(last) = self.held.take() else {
+        let Some(hand) = self.held.take() else {
             return;
         };
-        let still = now.saturating_sub(last) > Duration::from_millis(60);
+        let still = now.saturating_sub(hand.last) > Duration::from_millis(60);
         let glide = 2.0 / self.bend.spring.damping.max(1e-6);
         for driven in &self.driven {
             if by_hand(driven.drive.by)
@@ -431,9 +485,15 @@ impl Bending {
                 if still {
                     number.lag.speed = 0.0;
                 }
-                let on = number.now() + number.lag.speed * glide;
-                let speed = number.lag.speed;
-                number.send(driven.rests(on, self.size));
+                let (at, speed) = (number.now(), number.lag.speed);
+                let on = at + speed * glide;
+                let rests = driven.rests(on, self.size);
+                let speed = if (driven.within(on, self.size) - on).abs() > 0.0 {
+                    (rests - at) / glide
+                } else {
+                    speed
+                };
+                number.send(rests);
                 number.lag.speed = speed;
                 number.grain = number.grain.max(speed.abs() * glide * 1e-3);
             }
@@ -472,6 +532,13 @@ impl Bending {
 
 const fn by_hand(by: By) -> bool {
     matches!(by, By::DragX | By::DragY)
+}
+
+/// Whether the number at `at` is one a hand moves.
+fn in_hand(driven: &[Driven], at: usize) -> bool {
+    driven
+        .iter()
+        .any(|driven| driven.at == at && by_hand(driven.drive.by))
 }
 
 /// A part that is no window.
@@ -758,6 +825,93 @@ mod tests {
             "{last}"
         );
         assert!(!bending.moves());
+    }
+
+    /// **A throw at its end stops there**, and does not swing past it and
+    /// back; nor does one begun against it go anywhere.
+    #[test]
+    fn a_throw_at_an_end_stops_there() {
+        let mut bending =
+            bending(r#"drive = { turn = { by = "drag_x", per = 1, min = -50, max = 50 } }"#);
+        run(&mut bending, 0, 10, 250);
+        for frame in 1..=10 {
+            bending.drag((3.0, 0.0), Duration::from_millis(10 + frame * 4));
+        }
+        bending.let_go(Duration::from_millis(50));
+        assert!(bending.numbers[1].lag.speed > 0.0, "it goes on");
+        for frame in 1..=500 {
+            bending.step(Duration::from_millis(50 + frame * 4), (800.0, 600.0));
+            assert!(turn(&bending) <= 50.0 + 1e-3, "{}", turn(&bending));
+        }
+        assert!((turn(&bending) - 50.0).abs() < 1e-3 && !bending.moves());
+        for frame in 1..=10 {
+            bending.drag((9.0, 0.0), Duration::from_millis(3000 + frame * 4));
+        }
+        bending.let_go(Duration::from_millis(3040));
+        assert!(!bending.moves(), "it is at its end");
+    }
+
+    /// **A hand's speed is the same at any rate it reports**, a thousand
+    /// times a second or eight, one at a time or a frame's worth at once.
+    #[test]
+    fn a_hands_speed_is_the_same_at_any_rate_it_reports() {
+        // A pixel a millisecond, for 40 ms.
+        let thrown = |reports: u32, at_once: u32| {
+            let mut bending = bending(r#"drive = { turn = { by = "drag_x", per = 1 } }"#);
+            run(&mut bending, 0, 10, 250);
+            for report in 1..=40 * reports {
+                let read = report.div_ceil(at_once) * at_once;
+                let now = Duration::from_millis(10) + Duration::from_millis(1) * read / reports;
+                bending.drag((1.0 / f64::from(reports), 0.0), now);
+            }
+            bending.numbers[1].lag.speed
+        };
+        for (reports, at_once) in [(1, 1), (8, 1), (1, 4), (8, 32)] {
+            let speed = thrown(reports, at_once);
+            assert!(
+                (speed - 1000.0).abs() < 30.0,
+                "{reports} {at_once}: {speed}"
+            );
+        }
+    }
+
+    /// **A turn after a rest begins where it stood**: how long the desktop
+    /// slept is no part of the way.
+    #[test]
+    fn a_turn_after_a_rest_begins_where_it_stood() {
+        let mut bending = bending(r#"drive = { turn = { by = "wheel", per = 100 } }"#);
+        run(&mut bending, 0, 20, 250);
+        bending.turn(By::Wheel, Held::default(), 1.0);
+        bending.step(Duration::from_secs(5), (800.0, 600.0));
+        let first = turn(&bending) - 10.0;
+        assert!(first > 0.0 && first < 1.0, "{first} of a hundred");
+    }
+
+    /// **A touchpad's pixels come to a step**, where each alone is less than
+    /// half of one.
+    #[test]
+    fn a_touchpads_pixels_come_to_a_step() {
+        let mut bending = bending(r#"drive = { turn = { by = "wheel", per = 30, step = 30 } }"#);
+        for _ in 0..40 {
+            bending.turn(By::Wheel, Held::default(), 0.1);
+        }
+        assert!((bending.numbers[1].goal - 120.0).abs() < 1e-9);
+    }
+
+    /// **What no hand holds goes on under one**: the pointer's own number is
+    /// still pulled while the other is held.
+    #[test]
+    fn what_no_hand_holds_goes_on_under_one() {
+        let mut bending = bending(
+            r#"drive = { turn = { by = "drag_x", per = 1 }, tilt = { by = "wheel", per = 20 } }"#,
+        );
+        run(&mut bending, 0, 10, 250);
+        bending.drag((5.0, 0.0), Duration::from_millis(12));
+        assert!(!bending.moves(), "held still");
+        bending.turn(By::Wheel, Held::default(), 1.0);
+        assert!(bending.moves() && run(&mut bending, 12, 40, 250));
+        run(&mut bending, 40, 3000, 250);
+        assert!((bending.numbers[0].now() - 20.0).abs() < 1e-3 && !bending.moves());
     }
 
     #[test]
