@@ -136,6 +136,12 @@ SoliumMonitor *solium_monitor_row(const QString &name)
 SoliumHosting::~SoliumHosting()
 {
     solium_morph_forget(this);
+    for (SoliumPopout *popout : std::as_const(popouts)) {
+        popout->detach();
+    }
+    if (inside != nullptr) {
+        inside->setItem(nullptr);
+    }
     for (const QPointer<SoliumGrab> &grab : grabs) {
         if (grab != nullptr) {
             grab->detach();
@@ -767,6 +773,9 @@ void solium_qml_register_types()
     /* `Thumbnail { window: row.id }`: a window, a monitor or a workspace, live.
      * `qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`. */
     qmlRegisterType<SoliumThumbnail>(SOLIUM_NATIVE_URI, 1, 0, "Thumbnail");
+    /* `Popout { open: ...; Menu { } }`: a scene of its own beside an item.
+     * `qml::popout::tests::what_is_in_a_popout_is_a_scene_of_its_own`. */
+    qmlRegisterType<SoliumPopout>(SOLIUM_NATIVE_URI, 1, 0, "Popout");
     /* `Keyboard`, unqualified like `Theme`, in every scene.
      * `models::keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`. */
     qmlRegisterSingletonInstance(SOLIUM_NATIVE_URI, 1, 0, "Keyboard", solium_keyboard());

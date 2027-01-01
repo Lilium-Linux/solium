@@ -88,19 +88,24 @@ impl Scene {
     /// show (`redacted`).
     /// `tests::a_scene_sized_by_its_root_keeps_its_own_size`,
     /// `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`.
-    #[expect(unsafe_code, reason = "calling into the Qt host")]
     pub(crate) fn sized_by_root(qml_path: &Path, default: i32) -> Result<Self> {
         let default = default.max(1);
-        // SAFETY: touches only process-global state, consumed by the next
-        // build.
-        unsafe { ffi::solium_qml_host_next_sized_by_root(default, default) };
+        Self::next_sized_by_its_root(default);
         let built = redacted(|| Self::for_host(qml_path, default, default, None));
         // Cleared whether or not the scene was built, so no later scene is
         // sized by its root by accident, as `for_monitor` clears its monitor.
         // `tests::a_scene_built_after_one_sized_by_its_root_is_sized_by_the_host`.
-        // SAFETY: as above; zero is the documented "none".
-        unsafe { ffi::solium_qml_host_next_sized_by_root(0, 0) };
+        Self::next_sized_by_its_root(0);
         built
+    }
+
+    /// The next scene built is as large as its root says, `default` logical
+    /// pixels square where it says nothing; 0 for one the host sizes.
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(super) fn next_sized_by_its_root(default: i32) {
+        // SAFETY: touches only process-global state, consumed by the next
+        // build.
+        unsafe { ffi::solium_qml_host_next_sized_by_root(default, default) };
     }
 
     /// The root item's own size, in logical pixels.

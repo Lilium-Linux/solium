@@ -33,6 +33,7 @@
 #include "drag.h"
 #include "morph.h"
 #include "pointer.h"
+#include "popout.h"
 
 class QQmlContext;
 
@@ -324,6 +325,10 @@ struct SoliumHosting
     /* What is drawn under the scene for the flight it is an end of
      * (flight.cpp). */
     QHash<QString, QPointer<QQuickItem>> lifted;
+    /* Its Popouts, open or not (popout.h). */
+    QList<SoliumPopout *> popouts;
+    /* What the scene is in, when it is a popout's. */
+    QPointer<SoliumPopout> inside;
 };
 
 /* What `sol.status` last set, for `Solium.status`: one per process, made on

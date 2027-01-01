@@ -137,10 +137,51 @@ impl<T: Clone> Thumbnails<T> {
 /// fades with the thumbnail on it.
 /// `tests::a_picture_fades_with_the_card_it_is_on`.
 #[expect(clippy::cast_possible_truncation, reason = "an opacity, given to GL")]
-pub(crate) fn weight(own: f64, inherited: f64, surface: f64) -> f32 {
+fn weight(own: f64, inherited: f64, surface: f64) -> f32 {
     let shown = own * inherited;
     let left = 1.0 - surface * (1.0 - shown) * inherited * own;
     (surface * shown / left.max(1e-3)).clamp(0.0, 1.0) as f32
+}
+
+/// How opaque a picture is drawn, pixel by pixel.
+///
+/// Through a hole that takes `s` out of a card as opaque as `card`, the
+/// picture shows as `s` of what is there when it is drawn `s` over what the
+/// card then leaves uncovered. On an opaque card that is whole wherever the
+/// hole is at all, its smoothed edge with it: any less, and a line of the
+/// desktop showed round every thumbnail. A card there may be and none is known
+/// of is [`weight`]'s, and the larger of the two is drawn.
+/// `tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Share {
+    weight: f32,
+    /// How much of the item there is, the card's opacity, and the surface's.
+    card: [f32; 3],
+}
+
+impl Share {
+    /// Of an item at `own` under ancestors at `inherited`, in a scene drawn
+    /// at `surface`.
+    #[expect(clippy::cast_possible_truncation, reason = "opacities, given to GL")]
+    pub(crate) fn of((own, inherited, surface): (f64, f64, f64), card: f64) -> Self {
+        Self {
+            weight: weight(own, inherited, surface),
+            card: [(own * inherited) as f32, card as f32, surface as f32],
+        }
+    }
+
+    /// What the program draws where `coverage` of the pixel is the item's.
+    #[cfg(test)]
+    fn at(self, coverage: f32) -> f32 {
+        let [shown, card, surface] = self.card;
+        let shown = shown * coverage;
+        let on_card = surface * shown / (1.0 - surface * card * (1.0 - shown)).max(1e-3);
+        (self.weight * coverage).max(on_card).clamp(0.0, 1.0)
+    }
+
+    fn numbers(self) -> [f32; 4] {
+        [self.weight, self.card[0], self.card[1], self.card[2]]
+    }
 }
 
 /// How many samples a picture is read with along a side that is `from` pixels
@@ -164,7 +205,7 @@ pub(crate) struct Picture {
     texture: GlesTexture,
     mesh: Mesh,
     shape: Shape,
-    alpha: f32,
+    share: Share,
     under: [f32; 4],
     samples: [f32; 2],
     program: PictureProgram,
@@ -173,17 +214,18 @@ pub(crate) struct Picture {
 
 impl Picture {
     /// `capture` under `id`, drawn as `mesh`, an item's corners in the frame's
-    /// pixels, and only inside `clip`, over `under` where it is see-through. Its commit moves with the capture's and
-    /// with how it is drawn.
+    /// pixels, and only inside `clip`, over `under` where it is see-through.
+    /// Its commit moves with the capture's and with how it is drawn.
     pub(crate) fn new(
         id: Id,
         capture: &Capture<Target<GlesTexture>>,
         (mesh, shape, clip): (Mesh, Shape, Option<Rectangle<i32, Physical>>),
-        (alpha, under): (f32, [f32; 4]),
+        (share, under): (Share, [f32; 4]),
         program: PictureProgram,
     ) -> Option<Self> {
         use std::hash::{Hash as _, Hasher as _};
         let texture = capture.target()?.texture().clone();
+        let mesh = mesh.with_room(shape.size);
         let bounds = match clip {
             Some(clip) => mesh.bounds().intersection(clip)?,
             None => mesh.bounds(),
@@ -193,7 +235,7 @@ impl Picture {
             .interleaved()
             .iter()
             .chain(&shape.radii)
-            .chain([&alpha])
+            .chain(&share.numbers())
             .chain(&under)
         {
             value.to_bits().hash(&mut hasher);
@@ -209,7 +251,7 @@ impl Picture {
             texture,
             mesh,
             shape,
-            alpha,
+            share,
             under,
             program,
             bounds,
@@ -240,7 +282,7 @@ impl Element for Picture {
     }
 
     fn alpha(&self) -> f32 {
-        self.alpha
+        self.share.weight
     }
 
     fn kind(&self) -> Kind {
@@ -281,7 +323,11 @@ impl RenderElement<GlesRenderer> for Picture {
                     self.texture.tex_id(),
                     &vertices,
                     (self.shape.size, self.shape.radii),
-                    (self.alpha, self.under, self.samples),
+                    (
+                        (self.share.weight, self.share.card),
+                        self.under,
+                        self.samples,
+                    ),
                     &scissors,
                 );
             }
@@ -296,7 +342,7 @@ impl RenderElement<GlesRenderer> for Picture {
 
 #[cfg(test)]
 mod tests {
-    use super::{Subject, Thumbnails, samples, weight};
+    use super::{Share, Subject, Thumbnails, samples, weight};
     use crate::pool::Pool;
 
     #[test]
@@ -336,6 +382,23 @@ mod tests {
             assert!(now >= last, "a fade never turns back: {now} after {last}");
             last = now;
         }
+    }
+
+    /// **Nothing of the desktop shows round a picture on an opaque card**:
+    /// in the smoothed edge of its hole, and through an item that is itself
+    /// see-through, all that is not the card's is the picture's. On no card
+    /// the edge is as smooth as it was.
+    #[test]
+    fn nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card() {
+        for (own, coverage) in [(1.0, 0.5), (1.0, 0.1), (1.0, 1.0), (0.4, 1.0), (0.4, 0.5)] {
+            let drawn = Share::of((own, 1.0, 1.0), 1.0).at(coverage);
+            assert!((drawn - 1.0).abs() < 1e-5, "{own} {coverage}: {drawn}");
+        }
+        let bare = Share::of((1.0, 1.0, 1.0), 0.0);
+        assert!((bare.at(0.5) - 0.5).abs() < 1e-6 && bare.at(0.0).abs() < 1e-6);
+        // Half way through a fade, as the card's own fade has it.
+        let (fading, faded) = (Share::of((1.0, 0.5, 1.0), 0.5), weight(1.0, 0.5, 1.0));
+        assert!((fading.at(1.0) - faded).abs() < 1e-6);
     }
 
     #[test]

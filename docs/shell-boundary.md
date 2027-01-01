@@ -409,7 +409,7 @@ the same names, a `Tray` with no items and a `Media` with no players
 `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`); the types `Grab` ("Popups that hold the
 pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
-`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), and the keyboard
+`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), `Popout` ([below](#popouts)), and the keyboard
 pill's `KeyboardPill` and `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
 `Solium` object, which any item can read, with exactly seventeen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
@@ -586,9 +586,11 @@ pictures, which would otherwise hold themselves.
 What a picture does not have: the glass or blur behind a translucent window in
 a picture of that window alone, where `color` is, and the materials of other
 scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
-sees the hole and not the picture. A thumbnail whose own `opacity` is below 1
-over an opaque card lets a little of the desktop through; fade the card with
-it, or put the picture in an item that is faded with what is under it.
+sees the hole and not the picture. On a card, a `Rectangle` of one colour the
+item is in, nothing of the desktop shows through the edge of the picture or
+through one whose own `opacity` is below 1
+(`thumbnail::tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`);
+over anything else the scene draws under it, a little does.
 
 <a id="morphs"></a>
 ### One thing in two scenes
@@ -625,8 +627,10 @@ exactly as the item it leaves and lands exactly as the one it reaches
 (`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
 `qml::morph::tests::a_material_goes_with_the_thing`). Sent back half way, it
 turns round from where it is with the speed it has
-(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`). Both ends may
-move meanwhile.
+(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`), and sent on
+to a third item it goes there with what of that speed is toward it
+(`qml::morph::tests::a_thing_sent_on_to_a_third_keeps_its_speed`). Both ends may
+move meanwhile. A spring that never comes to rest is ended after ten seconds.
 
 The item the thing is not at is not drawn and takes no press or key, so it
 needs no `visible` or `opacity` of its own, and while the thing is on its way
@@ -709,8 +713,7 @@ closes as any other
 (`state::tests::real_client::reflow_on_close::flights::with_the_item_gone_the_window_fades_on_its_way_back`).
 
 `config.morph` is how long each way takes, when the pictures blend, how far its
-height is ahead and how far
-the body leans: see [ricing.md](ricing.md#widget-window).
+height is ahead and how far the body leans: see [ricing.md](ricing.md#widget-window).
 
 A window of `sol.window` is a window in everything: a layout places it, rules
 match its `app_id` (`"solium."` and its name when it has none of its own), it is
@@ -731,12 +734,71 @@ What it does not do:
 - A part is drawn as the scene draws it. A rule that replaces the `client` of
   the window with something else, a transparency say, is not applied to a part
   until it lands, so leave such a window out of it.
-- The corners of the scene are its own to round.
 - Name an item on a surface that covers where the item is drawn, and nothing of
   the item outside its bounds.
 
 [`examples/widget-window`](../examples/widget-window/README.md) is a bar's clock
 that opens so, in three short files.
+
+<a id="popouts"></a>
+### A menu that leaves its scene
+
+A bar is a strip, and its menu is not: what is in a `Popout` is a scene of its
+own, as large as it is, which the compositor puts beside an item and over every
+window and every other surface, whatever the bounds of the scene it is written
+in.
+
+```qml
+Rectangle {
+    id: button
+    property bool menu: false
+    TapHandler { onTapped: button.menu = true }
+
+    Popout {
+        open: button.menu || (item?.opacity ?? 0) > 0
+        edge: "bottom"; align: "end"; gap: 8
+        onDismissed: button.menu = false
+
+        Rectangle { width: 240; height: 320; radius: 16
+            color: "#50101218"; Solium.material: "glass"
+            opacity: button.menu ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+        }
+    }
+}
+```
+
+| | |
+|---|---|
+| `open` | whether it is there. Its scene is made when it opens and goes when it closes, so one that fades away stays open until it has, as above |
+| `anchor` | the item it is beside; the one it is written in when not given. It follows it, in the same frame |
+| `edge` | the side of the anchor it is on: `"bottom"` (the default), `"top"`, `"left"` or `"right"` |
+| `align` | where along that side: `"start"` (the default), `"center"` or `"end"` |
+| `gap` | how far from the anchor, in pixels |
+| `side` | the side it came to be on, to point an arrow or to grow from |
+| `grab` | whether it holds the pointer while it is open; `true` when not given |
+| `dismissed` | a press fell outside it, and the scene closes it or does not |
+| `item` | what is in it, while it is open |
+
+It is on its monitor whole. With no room on the side it asks for it goes to the
+other, when there is more there, and along the monitor's edges it slides until
+it fits
+(`state::popouts::tests::a_popout_flips_and_slides_to_stay_on_its_monitor`).
+
+What is in it is written in the scene round it and reads everything of it, its
+ids and its properties, and is otherwise a scene like any: materials,
+thumbnails, `Solium.send`, which Lua hears from the surface it is written in,
+and the keyboard
+(`qml::popout::tests::what_is_in_a_popout_is_a_scene_of_its_own`,
+`state::tests::real_client::reflow_on_close::hosted::a_popout_speaks_as_the_surface_it_is_written_in`).
+The surface's own `outside_click` says what becomes of a press that dismisses
+it. A popout in a popout is a submenu: it has no grab of its own, since a press
+in it is inside the first one's
+(`state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`).
+
+What is drawn outside its root item's bounds, a shadow, is cut off, and so is a
+morph on its way into it: give the root room for either. A window's frame and
+the lock's scenes open none.
 
 <a id="data"></a>
 **Data of your own.** `sol.publish(name, value)` in Lua is

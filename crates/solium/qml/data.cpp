@@ -102,6 +102,8 @@ struct Ask {
 struct Waiting {
     QPointer<QObject> by;
     QJSValue callback;
+    /* Forgets the request with `by`, for as long as it waits. */
+    QMetaObject::Connection gone;
 };
 
 QList<Ask> &asked()
@@ -129,9 +131,10 @@ void solium_ask(QObject *by, const QString &monitor, const QString &action, cons
         {QStringLiteral("data"),
          QJsonValue::fromVariant(data.toVariant(QJSValue::ConvertJSObjects))}};
     if (callback.isCallable()) {
-        waiting().insert(id, {by, callback});
         // Its callback goes with the item, whether or not it is answered.
-        QObject::connect(by, &QObject::destroyed, by, [id] { waiting().remove(id); });
+        const auto gone =
+            QObject::connect(by, &QObject::destroyed, by, [id] { waiting().remove(id); });
+        waiting().insert(id, {by, callback, gone});
     }
     asked().append({id, monitor.toUtf8(), action.toUtf8(),
                     QJsonDocument(wrapped).toJson(QJsonDocument::Compact)});
@@ -160,6 +163,7 @@ extern "C" void solium_qml_answer(unsigned long long id, const char *json, const
     }
     const Waiting wait = found.value();
     waiting().erase(found);
+    QObject::disconnect(wait.gone);
     if (wait.by.isNull()) {
         return;
     }

@@ -16,6 +16,7 @@ fn item(id: u32, subject: Subject) -> Region {
         revision: 0,
         picture: Some(subject),
         under: [0.0; 4],
+        card: 0.0,
         size: (w, h).into(),
         corners: [
             (x, y).into(),

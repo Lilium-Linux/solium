@@ -241,11 +241,7 @@ fn target(state: &mut Solium, location: Point<f64, Logical>) -> TouchTarget {
         }
         return TouchTarget::Lock;
     }
-    if let Some(grab) = state.hosted_grab.clone() {
-        let inside = state
-            .surfaces
-            .get(grab.surface)
-            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, location));
+    if let Some((grab, inside)) = state.grab_at(location) {
         if inside {
             return TouchTarget::Grab(ScenePress {
                 surface: grab.surface,

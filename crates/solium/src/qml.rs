@@ -33,6 +33,7 @@ pub(crate) mod keys;
 mod morph;
 pub(crate) mod paint;
 pub(crate) mod pointer;
+pub(crate) mod popout;
 pub(crate) mod region;
 pub(crate) mod renderer;
 mod target;

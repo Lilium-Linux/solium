@@ -241,6 +241,32 @@ impl ShellSurface {
         Self::with_monitor(source, properties, Some(monitor))
     }
 
+    /// What is in the popout `id`, on `monitor` (`qml::popout`). Its scene is
+    /// written in another, so no file of its own is watched.
+    pub(crate) fn for_popout(id: u32, monitor: &str) -> Result<Self> {
+        qml::start()?;
+        let scene = qml::Scene::for_popout(id, monitor)?;
+        Ok(Self::around(
+            scene,
+            PathBuf::from("popout"),
+            Some(""),
+            "{}",
+            Some(monitor),
+            None,
+        ))
+    }
+
+    /// Its scene's open popouts.
+    pub(crate) fn popouts(&mut self) -> Vec<crate::qml::popout::Popout> {
+        self.scene.popouts()
+    }
+
+    /// How large its root item is, in whole logical pixels.
+    pub(crate) fn root_size(&self) -> Size<i32, Logical> {
+        let (width, height) = self.scene.root_size();
+        Size::from((width, height)).to_i32_ceil()
+    }
+
     /// One of Solium's own lock's scenes, from `source`, on `monitor`
     /// (`qml::Scene::for_lock`).
     pub(crate) fn for_lock(source: PathBuf, monitor: &str) -> Result<Self> {
@@ -487,6 +513,11 @@ impl ShellSurface {
     pub(crate) fn set_stance(&mut self, height: i32, place: Rectangle<i32, Logical>) {
         self.stance = (height, place);
         self.scene.set_stance(height, place);
+    }
+
+    /// [`Self::set_stance`], its place as it was.
+    pub(crate) fn set_height(&mut self, height: i32) {
+        self.set_stance(height, self.stance.1);
     }
 
     /// Tell an item whether something is drawn behind it.

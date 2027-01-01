@@ -346,6 +346,7 @@ uniform vec4 mask_radii;
 uniform vec2 mask_size;
 uniform vec2 samples;
 uniform vec4 under;
+uniform vec3 card;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
 void main() {
@@ -368,7 +369,12 @@ void main() {
         }
     }
     vec4 picture = sum / (samples.x * samples.y);
-    gl_FragColor = (picture + under * (1.0 - picture.a)) * (alpha * coverage);
+    // As much as leaves nothing of the desktop in the smoothed edge of a hole
+    // in the card the picture is on (`thumbnail::Share`).
+    float shown = card.x * coverage;
+    float on_card = card.z * shown / max(1.0 - card.z * card.y * (1.0 - shown), 1e-3);
+    float share = clamp(max(alpha * coverage, on_card), 0.0, 1.0);
+    gl_FragColor = (picture + under * (1.0 - picture.a)) * share;
 }
 ";
 
@@ -383,6 +389,7 @@ pub(crate) struct PictureProgram {
     mask_size: ffi::types::GLint,
     samples: ffi::types::GLint,
     under: ffi::types::GLint,
+    card: ffi::types::GLint,
     position: ffi::types::GLuint,
     uvq: ffi::types::GLuint,
     buffer: ffi::types::GLuint,
@@ -416,6 +423,7 @@ impl PictureProgram {
                 mask_size: at(c"mask_size"),
                 samples: at(c"samples"),
                 under: at(c"under"),
+                card: at(c"card"),
                 position,
                 uvq,
                 buffer,
@@ -424,8 +432,8 @@ impl PictureProgram {
     }
 
     /// Draw `texture` over `vertices` (as [`BeneathProgram::draw`]'s), cut to
-    /// the rounded rectangle of `size` and `radii`, at `alpha`, under each of
-    /// `scissors`.
+    /// the rounded rectangle of `size` and `radii`, as `thumbnail::Share` has
+    /// it, under each of `scissors`.
     ///
     /// # Safety
     /// A GL context is current, and every name is this context's.
@@ -440,7 +448,7 @@ impl PictureProgram {
         texture: ffi::types::GLuint,
         vertices: &[f32],
         (size, radii): ([f32; 2], [f32; 4]),
-        (alpha, under, samples): (f32, [f32; 4], [f32; 2]),
+        ((alpha, card), under, samples): ((f32, [f32; 3]), [f32; 4], [f32; 2]),
         scissors: &[[i32; 4]],
     ) {
         // SAFETY: the caller's contract.
@@ -452,6 +460,7 @@ impl PictureProgram {
             gl.Uniform2f(self.samples, samples[0], samples[1]);
             gl.Uniform1f(self.alpha, alpha);
             gl.Uniform4f(self.under, under[0], under[1], under[2], under[3]);
+            gl.Uniform3f(self.card, card[0], card[1], card[2]);
             bind_texture(gl, 0, texture);
             gl.Uniform1i(self.tex, 0);
             gl.Enable(ffi::BLEND);

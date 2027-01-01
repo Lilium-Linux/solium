@@ -318,6 +318,37 @@ impl Mesh {
         }
     }
 
+    /// The mesh of a part of `size` pixels a pixel larger all round, its
+    /// texture coordinates going on past 0 and 1: for what smooths the part's
+    /// edge itself, over the pixels that are less than half in it as well.
+    /// One that is no flat rectangle's is as it was.
+    /// `tests::a_mesh_with_room_reaches_a_pixel_past_its_part`.
+    pub(crate) fn with_room(mut self, size: [f32; 2]) -> Self {
+        let flat = self.vertices.iter().all(|each| (each.q - 1.0).abs() < 1e-6);
+        let [a, b, _, _, _, d] = self.vertices[..] else {
+            return self;
+        };
+        if !flat || size.iter().any(|side| *side < 1.0) {
+            return self;
+        }
+        let [w, h] = size;
+        let (across, down) = (
+            ((b.x - a.x) / w, (b.y - a.y) / w),
+            ((d.x - a.x) / h, (d.y - a.y) / h),
+        );
+        for each in &mut self.vertices {
+            let (right, below) = (
+                if each.u > 0.5 { 1.0 } else { -1.0 },
+                if each.v > 0.5 { 1.0 } else { -1.0 },
+            );
+            each.x += right * across.0 + below * down.0;
+            each.y += right * across.1 + below * down.1;
+            each.u += right / w;
+            each.v += below / h;
+        }
+        self
+    }
+
     /// Whether nothing of it is in front of the viewer, so nothing is drawn.
     pub(crate) fn is_empty(&self) -> bool {
         self.vertices.is_empty()
@@ -1521,6 +1552,32 @@ mod tests {
         assert_eq!(
             mesh.bounds(),
             Rectangle::new((0, 0).into(), (400, 300).into())
+        );
+    }
+
+    /// **A mesh with room reaches a pixel past its part** on every side, turned
+    /// or not, and the part is where it was in it.
+    #[test]
+    fn a_mesh_with_room_reaches_a_pixel_past_its_part() {
+        let rect = Rectangle::new((10.0, 20.0).into(), (40.0, 20.0).into());
+        let room = super::Mesh::quad(rect).with_room([40.0, 20.0]);
+        assert_eq!(
+            room.bounds(),
+            Rectangle::new((9, 19).into(), (42, 22).into())
+        );
+        let first = room.vertices()[0];
+        assert!((first.u + 0.025).abs() < 1e-6 && (first.v + 0.05).abs() < 1e-6);
+        // A quarter turn: across is down the screen.
+        let turned = super::Mesh::between([
+            (30.0, 0.0).into(),
+            (30.0, 40.0).into(),
+            (10.0, 40.0).into(),
+            (10.0, 0.0).into(),
+        ])
+        .with_room([40.0, 20.0]);
+        assert_eq!(
+            turned.bounds(),
+            Rectangle::new((9, -1).into(), (22, 42).into())
         );
     }
 

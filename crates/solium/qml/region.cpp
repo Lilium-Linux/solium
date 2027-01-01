@@ -102,6 +102,42 @@ void own_corners(const QQuickItem *item, double out[4])
     }
 }
 
+/* Whether a `Rectangle` is filled with a gradient: its property is a script's
+ * value, which a null one is inside. */
+bool has_gradient(const QQuickItem *rectangle)
+{
+    const QVariant gradient = rectangle->property("gradient");
+    if (gradient.userType() == qMetaTypeId<QJSValue>()) {
+        const auto value = gradient.value<QJSValue>();
+        return !value.isNull() && !value.isUndefined();
+    }
+    return !gradient.isNull();
+}
+
+/* How opaque the cards an item is on are where it is, each at the opacity its
+ * ancestors leave it: every `Rectangle` of one colour the item is in whole.
+ * What else the scene draws there is not known.
+ * `qml::region::tests::a_thumbnail_knows_how_opaque_the_card_it_is_on_is`. */
+double card_under(const QQuickItem *item)
+{
+    const QRectF own(0.0, 0.0, item->width(), item->height());
+    double through = 1.0;
+    for (const QQuickItem *each = item->parentItem(); each != nullptr; each = each->parentItem()) {
+        if (!each->inherits("QQuickRectangle")
+            || has_gradient(each)
+            || !QRectF(0.0, 0.0, each->width(), each->height())
+                    .contains(item->mapRectToItem(each, own))) {
+            continue;
+        }
+        double alpha = each->property("color").value<QColor>().alphaF();
+        for (const QQuickItem *over = each; over != nullptr; over = over->parentItem()) {
+            alpha *= over->opacity();
+        }
+        through *= 1.0 - alpha;
+    }
+    return 1.0 - through;
+}
+
 } // namespace
 
 void solium_region_place(QQuickItem *item, SoliumQmlRegion *out)
@@ -301,6 +337,7 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                 region.picture_color[1] = under.greenF() * under.alphaF();
                 region.picture_color[2] = under.blueF() * under.alphaF();
                 region.picture_color[3] = under.alphaF();
+                region.picture_card = card_under(item);
             }
             radii_of(each, item, region.radii);
             solium_morph_region(item, &region, region.radii);

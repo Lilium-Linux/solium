@@ -32,6 +32,9 @@ struct SoliumQmlRegion
     /* What is under a picture that is see-through: premultiplied red, green,
      * blue and alpha. */
     double picture_color[4];
+    /* How opaque what the scene draws under a picture is, as far as the
+     * `Rectangle`s the item is in say: 1 on an opaque card, 0 on none. */
+    double picture_card;
     /* The item's own size, before any transform. */
     double width, height;
     /* Its corners where it is drawn: top-left, top-right, bottom-right,

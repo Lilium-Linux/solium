@@ -337,6 +337,8 @@ struct SoliumQmlScene
     QQuickRenderControl *control = nullptr;
     QQuickWindow *window = nullptr;
     QQmlComponent *component = nullptr;
+    /* Whether that is what is in a `Popout`, which is another scene's. */
+    bool component_is_a_popouts = false;
     /* What the QML file built, and what its properties are read from and
      * written to. The same object as `root` unless the file's root is shaped
      * like a window, in which case it is the window and `root` is its content
@@ -781,6 +783,24 @@ extern "C" void solium_qml_host_next_sized_by_root(int width, int height)
 }
 
 namespace {
+/* What solium_qml_host_next_popout handed over, for the next scene only. */
+unsigned int g_next_popout = 0;
+} // namespace
+
+extern "C" void solium_qml_host_next_popout(unsigned int id)
+{
+    g_next_popout = id;
+}
+
+extern "C" int solium_qml_scene_popouts(SoliumQmlScene *scene, SoliumQmlPopout *out, int cap)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->hosting->popouts.isEmpty()) {
+        return 0;
+    }
+    return solium_popouts_read(scene->hosting, out, cap);
+}
+
+namespace {
 /* What solium_qml_host_next_from handed over, for the next scene only: the
  * QML text it is compiled from, when it is not read from its file. */
 bool g_next_from_set = false;
@@ -906,9 +926,20 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
     /* Taken now, whatever happens below: a build that fails must not leave
      * its monitor for the next scene.
      * `qml::hosted::tests::the_host_consumes_the_monitor_even_for_a_build_that_fails`. */
+    SoliumPopout *popout = solium_popout(std::exchange(g_next_popout, 0u));
     if (g_next_hosted) {
         scene->hosting = new SoliumHosting(g_next_monitor, g_next_lock);
-        scene->context = new QQmlContext(g_engine->rootContext());
+        /* What is in a popout reads what is round it in the scene it is
+         * written in, and is hosted on its own. */
+        QQmlContext *round = g_engine->rootContext();
+        if (popout != nullptr) {
+            scene->hosting->inside = popout;
+            QQmlContext *written =
+                popout->content() != nullptr ? popout->content()->creationContext() : nullptr;
+            written = written != nullptr ? written : qmlContext(popout);
+            round = written != nullptr ? written : round;
+        }
+        scene->context = new QQmlContext(round);
         solium_hosting_mark(scene->context, scene->hosting);
         if (g_next_lock) {
             solium_qml_name_scope(scene->context, true);
@@ -942,7 +973,13 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
     g_next_from.clear();
 
     const QUrl url = QUrl::fromLocalFile(QString::fromUtf8(qml_path));
-    if (from_text) {
+    if (popout != nullptr) {
+        if (popout->content() == nullptr) {
+            return fail("there is nothing in the Popout");
+        }
+        scene->component = popout->content();
+        scene->component_is_a_popouts = true;
+    } else if (from_text) {
         scene->component = new QQmlComponent(g_engine);
         scene->component->setData(text, url);
     } else {
@@ -1023,6 +1060,21 @@ static bool load_component(SoliumQmlScene *scene, const char *qml_path,
         }
     }
     size_root(scene, scene->width, scene->height);
+
+    if (popout != nullptr) {
+        popout->setItem(scene->root);
+        /* Its grab, of everything in it. One in another popout is inside that
+         * one's, which a press outside both dismisses. */
+        const SoliumHosting *from = popout->hosting();
+        if (popout->grab() && from != nullptr && from->inside == nullptr) {
+            auto *grab = new SoliumGrab(scene->root);
+            QQmlEngine::setContextForObject(grab, scene->context);
+            grab->setTarget(scene->root);
+            QObject::connect(grab, &SoliumGrab::dismissed, popout, &SoliumPopout::dismissed);
+            grab->componentComplete();
+            grab->setActive(true);
+        }
+    }
 
     /* A hosted scene's window is active from the start, so an item with
      * `focus: true` has active focus and `Solium.keyboard.wants: activeFocus`
@@ -1882,7 +1934,9 @@ extern "C" void solium_qml_scene_free(SoliumQmlScene *scene)
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     delete scene->context;
     delete scene->hosting;
-    delete scene->component;
+    if (!scene->component_is_a_popouts) {
+        delete scene->component;
+    }
     delete scene->window;
     delete scene->control;
     delete scene;
