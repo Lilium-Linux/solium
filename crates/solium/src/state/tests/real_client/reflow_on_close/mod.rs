@@ -4608,6 +4608,12 @@ mod stacking;
 
 mod hosted;
 
+/// A scene that is an ordinary window (`crate::window_scene`).
+mod window_scenes;
+
+/// A window on its way out of an item of a scene and back (`crate::flight`).
+mod flights;
+
 /// **#417: a frame that does more than draw**, against a real client
 /// and real QML: what its layers are told of their window, what they
 /// send to Lua, the right button and the wheel on the titlebar, and a

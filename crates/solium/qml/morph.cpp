@@ -262,7 +262,17 @@ struct SoliumMorphs
     };
 
     QList<SoliumMorph *> ends;
+    /* Every `Solium.morph` there is, with a name or without. */
+    QList<SoliumMorph *> every;
     QHash<QString, Thing> things;
+    /* The things that are a window now, or on their way to or from one: how
+     * much of each is at the window, and whether it is on its way. */
+    struct Window
+    {
+        double way = 0.0;
+        bool flying = false;
+    };
+    QHash<QString, Window> windows;
     bool changed = false;
 
     static SoliumMorphs &all()
@@ -281,7 +291,7 @@ struct SoliumMorphs
     {
         const QQuickItem *item = end != nullptr ? end->m_item.data() : nullptr;
         return item != nullptr && end->m_hosting != nullptr && !end->m_name.isEmpty()
-            && item->window() != nullptr;
+            && !end->m_hosting->windowed && item->window() != nullptr;
     }
 
     void join(SoliumMorph *end)
@@ -566,8 +576,14 @@ struct SoliumMorphs
                 }
             }
         }
-        for (Thing &thing : things) {
+        for (auto each = things.begin(); each != things.end(); ++each) {
+            Thing &thing = *each;
             if (!thing.flying) {
+                continue;
+            }
+            /* One flight at a time: the window's. */
+            if (windows.contains(each.key())) {
+                land(thing);
                 continue;
             }
             if (!placed(thing.at) || !placed(thing.from)) {
@@ -594,6 +610,11 @@ struct SoliumMorphs
             if (!ends.contains(end) || !placed(end)) {
                 continue;
             }
+            const auto window = windows.constFind(key(end));
+            if (window != windows.constEnd()) {
+                tell(end, 1.0 - window->way, window->flying);
+                continue;
+            }
             const Thing thing = things.value(key(end));
             const bool flies = thing.flying && (end == thing.at || end == thing.from);
             const double here = end == thing.at ? (flies ? thing.way : 1.0)
@@ -607,9 +628,14 @@ struct SoliumMorphs
                 continue;
             }
             const Thing &thing = things[key(end)];
-            const bool flies = thing.flying && (end == thing.at || end == thing.from);
-            const bool away = end != thing.at;
-            hide(end, (flies || away) && !end->m_keep, away && !end->m_keep);
+            const bool out = windows.contains(key(end));
+            const bool flies = !out && thing.flying && (end == thing.at || end == thing.from);
+            const bool away = out || end != thing.at;
+            /* A window nearer its item than its own place is still pressed as
+             * the item.
+             * `state::tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`. */
+            const bool deaf = out ? windows.value(key(end)).way >= 0.5 : away;
+            hide(end, (flies || away) && !end->m_keep, deaf && !end->m_keep);
             if (!flies && end->m_shot != nullptr && end->m_shot->isVisible()) {
                 end->m_shot->setVisible(false);
                 end->m_hosting->regions_dirty = true;
@@ -726,6 +752,11 @@ struct SoliumMorphs
 
     void forget(SoliumHosting *hosting)
     {
+        for (SoliumMorph *each : std::as_const(every)) {
+            if (each->m_hosting == hosting && !ends.contains(each)) {
+                each->m_hosting = nullptr;
+            }
+        }
         for (SoliumMorph *end : std::as_const(ends)) {
             if (end->m_hosting == hosting) {
                 end->m_hosting = nullptr;
@@ -749,10 +780,16 @@ struct SoliumMorphs
 SoliumMorph::SoliumMorph(QQuickItem *item, SoliumHosting *hosting)
     : QObject(item), m_item(item), m_hosting(hosting)
 {
+    SoliumMorphs::all().every.append(this);
+    if (hosting != nullptr && hosting->windowed) {
+        m_progress = std::clamp(hosting->way, 0.0, 1.0);
+        m_flying = hosting->on_its_way;
+    }
 }
 
 SoliumMorph::~SoliumMorph()
 {
+    SoliumMorphs::all().every.removeAll(this);
     SoliumMorphs::all().leave(this);
     if (m_shot != nullptr) {
         m_shot->setVisible(false);
@@ -770,6 +807,14 @@ void SoliumMorph::setName(const QString &name)
         SoliumMorphs::all().join(this);
     }
     emit nameChanged();
+}
+
+void SoliumMorph::setPart(const QString &part)
+{
+    if (part != m_part) {
+        m_part = part;
+        emit partChanged();
+    }
 }
 
 void SoliumMorph::setActive(bool active)
@@ -848,4 +893,67 @@ void solium_morph_region(QQuickItem *item, SoliumQmlRegion *region, double radii
 void solium_morph_forget(SoliumHosting *hosting)
 {
     SoliumMorphs::all().forget(hosting);
+}
+
+SoliumMorph *solium_morph_holder(const SoliumHosting *hosting, const QString &name)
+{
+    const SoliumMorphs &all = SoliumMorphs::all();
+    for (SoliumMorph *end : all.ends) {
+        if (end->hosting() != hosting || end->name() != name || !SoliumMorphs::placed(end)) {
+            continue;
+        }
+        const auto thing = all.things.constFind(SoliumMorphs::key(end));
+        if (thing != all.things.constEnd() && thing->at == end) {
+            return end;
+        }
+    }
+    return nullptr;
+}
+
+QList<SoliumMorph *> solium_morphs_of(const SoliumHosting *hosting)
+{
+    QList<SoliumMorph *> found;
+    for (SoliumMorph *each : std::as_const(SoliumMorphs::all().every)) {
+        if (each->hosting() == hosting && each->item() != nullptr) {
+            found.append(each);
+        }
+    }
+    return found;
+}
+
+extern "C" void solium_qml_window_end(const char *monitor, const char *name, double way, int flying)
+{
+    SoliumMorphs &all = SoliumMorphs::all();
+    const QString key = QLatin1Char('S') + QString::fromUtf8(monitor) + QLatin1Char('\n')
+        + QString::fromUtf8(name);
+    if (way < 0.0) {
+        all.changed |= all.windows.remove(key) > 0;
+        return;
+    }
+    SoliumMorphs::Window &window = all.windows[key];
+    const double share = std::clamp(way, 0.0, 1.0);
+    if (!all.changed && window.way == share && window.flying == (flying != 0)) {
+        return;
+    }
+    window.way = share;
+    window.flying = flying != 0;
+    all.changed = true;
+}
+
+extern "C" void solium_qml_hosting_way(SoliumHosting *hosting, double way, int flying)
+{
+    if (hosting == nullptr) {
+        return;
+    }
+    hosting->way = std::clamp(way, 0.0, 1.0);
+    hosting->on_its_way = flying != 0;
+    if (!std::exchange(hosting->windowed, true)) {
+        SoliumMorphs::all().changed = true;
+    }
+    for (SoliumMorph *each : solium_morphs_of(hosting)) {
+        /* One may take another with it. */
+        if (SoliumMorphs::all().every.contains(each)) {
+            SoliumMorphs::tell(each, hosting->way, hosting->on_its_way);
+        }
+    }
 }

@@ -1,0 +1,397 @@
+#![expect(
+    unsafe_code,
+    reason = "a body makes its GL calls itself, as the warp does"
+)]
+
+//! A window drawn as one body with the item of a scene it comes out of
+//! (`crate::flight`): what is beneath the window, its picture, the item's,
+//! and the parts both have, each through the one lean.
+
+use smithay::{
+    backend::renderer::{
+        element::{Element, Id, Kind, RenderElement, UnderlyingStorage},
+        gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture, ffi},
+        utils::{CommitCounter, OpaqueRegions},
+    },
+    utils::{Buffer, Logical, Physical, Rectangle, Scale},
+};
+
+use crate::effect::beneath::{Over, ScreenMap, Under};
+use crate::flight::{blend, eased, item_lies, lies, mix, window_lies};
+use crate::mat4::Mat4;
+use crate::qml::flight::{Fit, Lifted};
+use crate::warp::{Body as What, BodyProgram, Lies, Mesh, UnitRect};
+
+/// How far in from its edge a window's picture is read along the edge, in
+/// logical pixels: a border drawn inside it.
+const EDGE: f64 = 3.0;
+
+/// A scene's whole picture, and the scale it is drawn at.
+#[derive(Clone, Debug)]
+pub(crate) struct Sheet {
+    pub(crate) texture: GlesTexture,
+    pub(crate) size: (i32, i32),
+    pub(crate) scale: f64,
+}
+
+/// Where a part is, in the compositor's space, and its picture.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Piece {
+    pub(crate) at: Rectangle<f64, Logical>,
+    pub(crate) lifted: Lifted,
+}
+
+/// A body as this pass draws it, in the compositor's space.
+#[derive(Clone, Debug)]
+pub(crate) struct Body {
+    pub(crate) id: Id,
+    pub(crate) commit: CommitCounter,
+    pub(crate) program: BodyProgram,
+    pub(crate) way: f64,
+    pub(crate) blend: (f64, f64),
+    pub(crate) rect: Rectangle<f64, Logical>,
+    /// Top-left, top-right, bottom-left and bottom-right.
+    pub(crate) radii: [f64; 4],
+    pub(crate) matrix: Mat4,
+    pub(crate) opacity: f32,
+    /// The window: its size and corners, its capture, the part of its unit
+    /// square that holds, and what is beneath it on each monitor.
+    pub(crate) pane: (f64, f64),
+    pub(crate) pane_radii: [f64; 4],
+    pub(crate) capture: Option<(GlesTexture, UnitRect, Vec<Under>)>,
+    /// The item, while there is one, and both ends of every part.
+    pub(crate) item: Option<(Sheet, Lifted)>,
+    pub(crate) parts: Vec<(Piece, Sheet, Piece, Sheet)>,
+}
+
+/// One draw: its mesh, the span its texture coordinates run over, the size
+/// and corners of its place, what it is, its textures and its opacity.
+#[derive(Clone, Debug)]
+struct Layer {
+    mesh: Mesh,
+    span: [f32; 4],
+    size: [f32; 2],
+    radii: [f32; 4],
+    what: What,
+    textures: (GlesTexture, Option<GlesTexture>),
+    alpha: f32,
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "pixels, given to GL")]
+fn given<const N: usize>(of: [f64; N]) -> [f32; N] {
+    of.map(|each| each as f32)
+}
+
+/// A lifted picture lying as `place` has it, in its sheet.
+fn lying(sheet: &Sheet, lifted: &Lifted, place: [f64; 4]) -> Lies {
+    Lies {
+        sheet: given([f64::from(sheet.size.0), f64::from(sheet.size.1)]),
+        tile: given(lifted.tile),
+        inner: given(lifted.inner),
+        lies: given(place),
+    }
+}
+
+/// An item's own pixels in its sheet.
+fn pixels(sheet: &Sheet, lifted: &Lifted) -> (f64, f64) {
+    (
+        lifted.rect.size.w * sheet.scale,
+        lifted.rect.size.h * sheet.scale,
+    )
+}
+
+impl Body {
+    /// The element that draws it on `screen`, of the monitor `monitor`, at
+    /// `scale`. `None` with nothing of it there.
+    /// `state::tests::real_client::reflow_on_close::flights::the_last_frame_of_a_flight_is_the_first_at_rest`.
+    pub(crate) fn element(
+        &self,
+        screen: Rectangle<i32, Logical>,
+        monitor: &str,
+        scale: f64,
+    ) -> Option<Drawn> {
+        let on = Rectangle::new(self.rect.loc - screen.loc.to_f64(), self.rect.size);
+        let (w, h) = (on.size.w.max(1e-3), on.size.h.max(1e-3));
+        // A quad over `of`, in the body's own logical pixels, leaning with it.
+        let quad = |of: Rectangle<f64, Logical>| {
+            crate::warp::mesh_part(
+                on,
+                UnitRect {
+                    u0: of.loc.x / w,
+                    v0: of.loc.y / h,
+                    u1: (of.loc.x + of.size.w) / w,
+                    v1: (of.loc.y + of.size.h) / h,
+                },
+                self.matrix,
+                (0.5, 0.5),
+                scale,
+            )
+            .filter(|mesh| !mesh.is_empty())
+        };
+        let grown = |of: Rectangle<f64, Logical>, by: [f64; 4]| {
+            Rectangle::<f64, Logical>::new(
+                (of.loc.x - by[0], of.loc.y - by[1]).into(),
+                (of.size.w + by[0] + by[2], of.size.h + by[1] + by[3]).into(),
+            )
+        };
+        let size = (w * scale, h * scale);
+        let radii = self.radii.map(|each| each * scale);
+        let whole = Rectangle::<f64, Logical>::from_size((w, h).into());
+        let over = |of: Rectangle<f64, Logical>| {
+            given([of.loc.x, of.loc.y, of.size.w, of.size.h].map(|each| each * scale))
+        };
+        let pixel = 1.0 / scale;
+        let (mut window, mut item) = blend(self.blend, self.way);
+        // One end gone: what there is of the other is all there is.
+        if self.item.is_none() {
+            window = 1.0;
+        }
+        if self.capture.is_none() {
+            item = 1.0;
+        }
+        let mut layers = Vec::new();
+        let mut push = |of: Rectangle<f64, Logical>,
+                        (size, radii): ((f64, f64), [f64; 4]),
+                        span: [f32; 4],
+                        what: What,
+                        textures: (GlesTexture, Option<GlesTexture>),
+                        alpha: f64| {
+            if let Some(mesh) = quad(of).filter(|_| alpha > 0.0) {
+                layers.push(Layer {
+                    mesh,
+                    span,
+                    size: given([size.0, size.1]),
+                    radii: given(radii),
+                    what,
+                    textures,
+                    #[expect(clippy::cast_possible_truncation, reason = "an opacity")]
+                    alpha: alpha as f32 * self.opacity,
+                });
+            }
+        };
+        if let Some((texture, part, under)) = &self.capture {
+            for each in under.iter().filter(|each| each.monitor == monitor) {
+                let to = match each.over {
+                    Over::Monitor => ScreenMap::monitor(screen.size, scale),
+                    Over::Box(at) => ScreenMap::of_box(at),
+                };
+                let (mul, add) = (to.mul.map(f64::from), to.add.map(f64::from));
+                let map = given([
+                    mul[0],
+                    mul[1],
+                    on.loc.x * scale * mul[0] + add[0],
+                    on.loc.y * scale * mul[1] + add[1],
+                ]);
+                if let Some(seen) = &each.seen {
+                    seen.mark();
+                }
+                let area = grown(whole, [pixel; 4]);
+                push(
+                    area,
+                    (size, radii),
+                    over(area),
+                    What::Glass { map },
+                    (each.texture.clone(), None),
+                    window * f64::from(each.opacity),
+                );
+            }
+            let pane = (self.pane.0 * scale, self.pane.1 * scale);
+            let (across, down) = (part.u1 - part.u0, part.v1 - part.v0);
+            let area = grown(
+                whole,
+                [
+                    -part.u0 * self.pane.0,
+                    -part.v0 * self.pane.1,
+                    (part.u1 - 1.0) * self.pane.0,
+                    (part.v1 - 1.0) * self.pane.1,
+                ],
+            );
+            push(
+                area,
+                (size, radii),
+                over(area),
+                What::Window {
+                    pane: given([pane.0, pane.1]),
+                    radii: given(self.pane_radii.map(|each| each * scale)),
+                    lies: given(window_lies(pane, size)),
+                    map: given([
+                        1.0 / (pane.0 * across).max(1e-3),
+                        1.0 / (pane.1 * down).max(1e-3),
+                        -part.u0 / across.max(1e-6),
+                        -part.v0 / down.max(1e-6),
+                    ]),
+                    #[expect(clippy::cast_possible_truncation, reason = "a few pixels")]
+                    edge: (EDGE * scale) as f32,
+                },
+                (texture.clone(), None),
+                window,
+            );
+        }
+        // At an end each picture has its own edge, to the pixel, and is not
+        // cut by the body's again.
+        let near = |way: f64| 1.5 * (1.0 - eased(0.0, 0.1, way));
+        if let Some((sheet, lifted)) = &self.item {
+            let area = grown(whole, [2.0 * pixel; 4]);
+            push(
+                area,
+                (size, radii),
+                over(area),
+                What::Item {
+                    of: lying(sheet, lifted, item_lies(pixels(sheet, lifted), size)),
+                    fill: given(lifted.fill.map(|each| each * eased(0.0, 0.06, self.way))),
+                    #[expect(clippy::cast_possible_truncation, reason = "a pixel and a half")]
+                    slack: near(self.way) as f32,
+                },
+                (sheet.texture.clone(), None),
+                item * lifted.opacity,
+            );
+        }
+        for (small, small_sheet, large, large_sheet) in &self.parts {
+            let at = crate::flight::between(small.at, large.at, self.way);
+            let place = Rectangle::<f64, Logical>::new(
+                (at.loc.x - self.rect.loc.x, at.loc.y - self.rect.loc.y).into(),
+                at.size,
+            );
+            // The room a text draws in past its own box.
+            let area = grown(place, [3.0; 4]);
+            let own = (place.size.w * scale, place.size.h * scale);
+            let starts = large.lifted.fit == Fit::Start;
+            let span = given([
+                -3.0 * scale,
+                -3.0 * scale,
+                area.size.w * scale,
+                area.size.h * scale,
+            ]);
+            let mut corners = [0.0; 4];
+            for (corner, (from, to)) in corners
+                .iter_mut()
+                .zip(small.lifted.radii.iter().zip(large.lifted.radii))
+            {
+                *corner = mix(*from, to, self.way) * scale;
+            }
+            let [tl, tr, br, bl] = corners;
+            let fit = |sheet: &Sheet, lifted: &Lifted| {
+                lying(sheet, lifted, lies(lifted.fit, pixels(sheet, lifted), own))
+            };
+            push(
+                area,
+                (own, [tl, tr, bl, br]),
+                span,
+                What::Part {
+                    small: fit(small_sheet, &small.lifted),
+                    large: fit(large_sheet, &large.lifted),
+                    #[expect(clippy::cast_possible_truncation, reason = "a share")]
+                    mixed: eased(0.0, self.blend.1.max(0.05), self.way) as f32,
+                    #[expect(clippy::cast_possible_truncation, reason = "a few pixels")]
+                    slack: if starts {
+                        3.0 * scale
+                    } else {
+                        near(self.way.min(1.0 - self.way))
+                    } as f32,
+                },
+                (
+                    small_sheet.texture.clone(),
+                    Some(large_sheet.texture.clone()),
+                ),
+                mix(small.lifted.opacity, large.lifted.opacity, self.way),
+            );
+        }
+        let bounds = layers
+            .iter()
+            .map(|layer| layer.mesh.bounds())
+            .reduce(Rectangle::merge)?;
+        Some(Drawn {
+            id: self.id.clone(),
+            commit: self.commit,
+            program: self.program,
+            layers,
+            bounds,
+        })
+    }
+}
+
+/// A [`Body`] on one monitor.
+#[derive(Clone, Debug)]
+pub(crate) struct Drawn {
+    id: Id,
+    commit: CommitCounter,
+    program: BodyProgram,
+    layers: Vec<Layer>,
+    bounds: Rectangle<i32, Physical>,
+}
+
+impl Element for Drawn {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        Rectangle::from_size((1.0, 1.0).into())
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.bounds
+    }
+
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        OpaqueRegions::default()
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Unspecified
+    }
+}
+
+impl RenderElement<GlesRenderer> for Drawn {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        if damage.is_empty() {
+            return Ok(());
+        }
+        let projection = *frame.projection();
+        let rects: Vec<Rectangle<i32, Physical>> = damage
+            .iter()
+            .map(|rect| Rectangle::new(dst.loc + rect.loc, rect.size))
+            .collect();
+        frame.with_context(|gl| {
+            let mut viewport = [0_i32; 4];
+            // SAFETY: a context is current inside `with_context`; the
+            // program's names and the textures are this renderer's.
+            unsafe {
+                gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+                let scissors: Vec<[i32; 4]> = rects
+                    .iter()
+                    .map(|rect| crate::warp::scissor_box(&projection, viewport, *rect))
+                    .collect();
+                for layer in &self.layers {
+                    self.program.draw(
+                        gl,
+                        &projection,
+                        (
+                            layer.textures.0.tex_id(),
+                            layer.textures.1.as_ref().map(GlesTexture::tex_id),
+                        ),
+                        &layer.mesh.interleaved(),
+                        (layer.span, layer.size, layer.radii),
+                        (&layer.what, layer.alpha),
+                        &scissors,
+                    );
+                }
+            }
+        })
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}

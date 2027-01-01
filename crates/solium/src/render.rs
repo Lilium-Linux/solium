@@ -74,6 +74,8 @@ render_elements! {
         smithay::backend::renderer::element::texture::TextureRenderElement<GlesTexture>,
     >,
     Warped = crate::warp::Warp,
+    /// A window drawn as one body with the item it comes out of.
+    Body = crate::body::Drawn,
     /// A surface drawn straight, with no rescale wrapper: the offscreen pass
     /// draws at real size, so there is nothing to scale.
     Window2 = WaylandSurfaceRenderElement<GlesRenderer>,
@@ -327,6 +329,8 @@ pub(crate) struct Prepared {
     scenes: Vec<Posed>,
     /// A leaning drag, on each monitor it is on (`crate::drag::draw`).
     drag: Vec<crate::drag::draw::Bent>,
+    /// Every window on its way out of an item of a scene, or back into it.
+    bodies: Vec<(crate::pane::PaneId, crate::body::Body)>,
 }
 
 /// A scene a group poses in three dimensions, as this pass draws it on one
@@ -893,6 +897,14 @@ pub(crate) fn plan_warp(
     scale: f64,
     now: std::time::Duration,
 ) -> Planned {
+    // Captured whole, to be drawn as a body.
+    if let Some(frame) = state.flight_frame(pane, now) {
+        return Planned::Warp {
+            frame,
+            aimed: None,
+            grid: None,
+        };
+    }
     let Some((frame, aimed)) = warp_of(state, pane, outer, now) else {
         return Planned::Flat;
     };
@@ -1325,7 +1337,7 @@ pub(crate) fn captured(
     }
     // One fading plainly is drawn by the walk, as it always was.
     if let Some(held) = state.panes.get(pane).filter(|held| held.ghost())
-        && present::through_effect(held)
+        && (present::through_effect(held) || state.flies(pane))
     {
         return Some((Captured::Remains, state.pane_outer(held)));
     }
@@ -1517,6 +1529,7 @@ pub(crate) fn prepare(
         hidden: Vec::new(),
         scenes: Vec::new(),
         drag: Vec::new(),
+        bodies: Vec::new(),
         pass: 0,
         drawing,
         instant,
@@ -1536,6 +1549,7 @@ pub(crate) fn prepare(
         hidden,
         scenes,
         drag,
+        bodies,
         ..
     } = gpu;
     // Once a pass, after the sweep, whatever the number of monitors: the
@@ -1551,6 +1565,7 @@ pub(crate) fn prepare(
         now: state.presented.at(),
         scenes,
         drag,
+        bodies,
     }
 }
 
@@ -1598,6 +1613,7 @@ pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
     // told before the scenes that read it tick.
     crate::drag::tick(state, now);
     crate::qml::tick(now);
+    state.fly(now);
     state.follow_growth(now);
     state.follow_handovers(now);
     state.follow_corners();
@@ -1713,6 +1729,7 @@ struct Gpu<'a> {
     hidden: Vec<crate::pane::PaneId>,
     scenes: Vec<Posed>,
     drag: Vec<crate::drag::draw::Bent>,
+    bodies: Vec<(crate::pane::PaneId, crate::body::Body)>,
     /// The store's pass, set by `resolve`.
     pass: u64,
     /// The monitors this pass draws: a cut of another is kept as it is
@@ -2241,7 +2258,11 @@ impl Phases for Gpu<'_> {
                 // At the resolution its present draws it at, stepped: a window
                 // flying into its icon is not captured at its full size every
                 // time its fade or its commits make the capture stale (#307).
-                let fraction = capture_fraction(&frame, grid.as_ref(), outer.size);
+                let fraction = if state.flies(pane) {
+                    1.0
+                } else {
+                    capture_fraction(&frame, grid.as_ref(), outer.size)
+                };
                 let captured_at = scale * fraction;
                 // The pane grown by its layers' bleed, which its capture
                 // holds, its grid is over and its warp is drawn over (#312).
@@ -2535,6 +2556,13 @@ impl Phases for Gpu<'_> {
                 warped.seen = held;
             }
         }
+        let now = pass_now(state);
+        let warps = &self.warps;
+        self.bodies = state.bodies(renderer, now, |pane| {
+            let warped = warps.iter().find(|warped| warped.pane == pane)?;
+            warped.seen.mark();
+            Some((warped.texture.clone(), warped.part, warped.under.clone()))
+        });
     }
 
     fn sweep(&mut self) {
@@ -3640,6 +3668,15 @@ fn record_box(
         && let Some(cut) = t2_cut(state, &owner, chain)
     {
         let measured = measured(state, &owner, slot, &found);
+        // Of the body's shape, and not of the window's at rest.
+        let mut part = part;
+        if let crate::effect::plan::Owner::Pane(pane, _) = owner
+            && let Some(radii) = state.flight_radii(pane, pass_now(state))
+        {
+            #[expect(clippy::cast_possible_truncation, reason = "corners, given to GL")]
+            let radii = radii.map(|radius| (radius * scale) as f32);
+            part.radii = radii;
+        }
         // Drawn beneath its pane's warp, out of the pane's capture:
         // `state::tests::real_client::a_warped_panes_behind_slot_is_drawn_beneath_its_warp`.
         if matches!(measured, Some(Measured::Beneath(_))) {
@@ -5001,6 +5038,9 @@ pub(crate) fn measured(
                 && !state.programs.beneath_refused();
             if !beneath {
                 return Some(Measured::Rest(rest));
+            }
+            if state.flies(*pane) {
+                return Some(Measured::Beneath(frame.rect));
             }
             let outer = state.pane_outer_of(*pane)?;
             let (w, h) = (
@@ -6574,25 +6614,39 @@ fn scene(
             .panes
             .get(pane)
             .map_or(1.0, |held| held.scene_alpha(now, fade));
-    let (laid_out, drawn) = standing_layout(outer, &frame);
+    let (laid_out, drawn) = match hosted_part(state, pane) {
+        // A scene that is the window is its client, inside the frame.
+        Some(part) => (
+            part.size,
+            within(part, Rectangle::from_size(outer), frame.rect),
+        ),
+        None => standing_layout(outer, &frame),
+    };
+    let hosts = state.panes.get(pane).is_some_and(Pane::hosts);
     let Some(held) = state.panes.get_mut(pane).and_then(Pane::scene_mut) else {
         return;
     };
-    held.set_int("waited", waited);
+    if !hosts {
+        held.set_int("waited", waited);
+    }
     // Already an `Element`: a shell surface is a memory buffer on the software
     // path and a texture on the GPU one, and which of the two it is is its own
     // business rather than this function's.
-    elements.extend(
-        held.element_over(
-            renderer,
-            laid_out,
-            drawn,
-            now,
-            alpha,
-            crate::surface::Raster::at(scale),
-        )
-        .element,
+    let painted = held.element_over(
+        renderer,
+        laid_out,
+        drawn,
+        now,
+        alpha,
+        crate::surface::Raster::at(scale),
     );
+    elements.extend(painted.element);
+    // One that is the window stands for as long as the window does, and asks
+    // for frames only while something in it moves.
+    if hosts {
+        state.redraw |= painted.animating;
+        return;
+    }
     // A scene animates on its own clock and damages nothing, so the next frame
     // has to be asked for or it stops where it stands -- mid-fade, most of all.
     //
@@ -6676,10 +6730,11 @@ pub(crate) fn standing_elements(
         scale,
         client_opacity,
     ));
+    let decorated = state.standing_decorated(pane);
     let mut elements = Vec::new();
     for piece in standing_pieces(&slot_ready(slots, pane, None)) {
         match piece {
-            Piece::Layers(depth) if state.loading.decorated => {
+            Piece::Layers(depth) if decorated => {
                 chrome(
                     state,
                     renderer,
@@ -6707,6 +6762,29 @@ pub(crate) fn standing_elements(
         }
     }
     elements
+}
+
+/// The corners `pane`'s frame has, in logical pixels: top-left, top-right,
+/// bottom-left and bottom-right.
+pub(crate) fn pane_radii(state: &Solium, pane: crate::pane::PaneId) -> [f64; 4] {
+    mask_radii(
+        declared_rounding(state, pane).map(|effect| effect.radii()),
+        true,
+        1.0,
+    )
+    .map(f64::from)
+}
+
+/// Where in its pane a scene that is the window lies: where its client
+/// would. `None` for a scene that stands in for one, which has the pane.
+pub(crate) fn hosted_part(
+    state: &Solium,
+    pane: crate::pane::PaneId,
+) -> Option<Rectangle<i32, Logical>> {
+    let held = state.panes.get(pane).filter(|held| held.hosts())?;
+    let outer = state.pane_outer(held);
+    let client = state.pane_geometry(held);
+    Some(Rectangle::new(client.loc - outer.loc, client.size))
 }
 
 /// What a pane's standing-in scene is laid out at, and where its picture is
@@ -7081,6 +7159,21 @@ pub(crate) fn elements(
             screen,
             scale,
         ));
+    }
+
+    // A window on its way out of an item of a scene, or back into it: over
+    // both ends, and drawn by nothing else.
+    if !prepared.bodies.is_empty()
+        && let Some(output) = state.output_for(screen)
+    {
+        let monitor = output.name();
+        elements.extend(
+            prepared
+                .bodies
+                .iter()
+                .filter_map(|(_, body)| body.element(screen, &monitor, scale))
+                .map(Element::Body),
+        );
     }
 
     // Everything else, in the one order there is: [`stacked`] lists it,
@@ -7898,6 +7991,10 @@ fn panes(
     };
 
     for ((pane, window, global, mut frame), _) in order {
+        // Drawn over everything, as one body with its item.
+        if prepared.bodies.iter().any(|(each, _)| *each == pane) {
+            continue;
+        }
         let outer = smithay::utils::Rectangle::new(global.loc - screen.loc, global.size);
         // Whether what is drawn here is ours or the client's. A window whose
         // application has not arrived is obviously ours; so is one whose
@@ -8093,9 +8190,10 @@ fn panes(
             // And with the whole pane's own slots, which its glass is (#456).
             let radii = declared_rounding(state, pane).map(|effect| effect.radii());
             let zoom = frame.rect.size.w / f64::from(outer.size.w.max(1));
+            let decorated = state.standing_decorated(pane);
             for piece in standing_pieces(&slot_ready(&prepared.slots, pane, monitor.as_deref())) {
                 match piece {
-                    Piece::Layers(depth) if state.loading.decorated => {
+                    Piece::Layers(depth) if decorated => {
                         chrome(
                             state,
                             renderer,

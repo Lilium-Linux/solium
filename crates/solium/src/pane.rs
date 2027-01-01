@@ -628,6 +628,9 @@ pub(crate) struct Pane {
     /// only by `Solium::minimize` and `Solium::unminimize`. See
     /// `WindowInfo::minimized`.
     minimized: bool,
+    /// Whether its scene is the window itself, and its client only what the
+    /// seat and the layouts know it by (`crate::window_scene`).
+    hosts: bool,
     /// Whether a configuration shows this minimized window anyway, where its
     /// present puts it: an overview's thumbnail, a recents card
     /// (`show-minimized`). Only read while the window is minimized, and
@@ -767,6 +770,7 @@ impl Pane {
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
+            hosts: false,
             shown_minimized: false,
             above: false,
             shrinking: None,
@@ -816,6 +820,7 @@ impl Pane {
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
+            hosts: false,
             shown_minimized: false,
             above: false,
             shrinking: None,
@@ -1526,6 +1531,24 @@ impl Pane {
     /// asks each of them.
     pub(crate) const fn ghost(&self) -> bool {
         matches!(self.content, Content::Leaving(_))
+    }
+
+    /// Be `scene` from now on, whatever its client draws: a window of ours.
+    /// `state::tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`.
+    pub(crate) fn host(&mut self, scene: Option<Box<crate::surface::ShellSurface>>) {
+        self.hosts = true;
+        if let Content::Client {
+            scene: held, faded, ..
+        } = &mut self.content
+        {
+            *held = scene;
+            *faded = None;
+        }
+    }
+
+    /// Whether its scene is the window itself.
+    pub(crate) const fn hosts(&self) -> bool {
+        self.hosts
     }
 
     /// Take the scene that is standing on screen for this pane, if one is.

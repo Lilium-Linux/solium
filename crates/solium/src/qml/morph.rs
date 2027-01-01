@@ -34,7 +34,7 @@ mod ffi {
 /// later on its way to 1, and its speed then. The spring's own pull over what
 /// was left, and what the speed it had adds, so one turned half way carries on
 /// from where it is as fast as it was going.
-fn along(spring: &Spring, from: f64, thrown: f64, seconds: f64) -> (f64, f64) {
+pub(crate) fn along(spring: &Spring, from: f64, thrown: f64, seconds: f64) -> (f64, f64) {
     /// Half the time the speed is measured over.
     const INSTANT: f64 = 5e-5;
     let at = |seconds: f64| {

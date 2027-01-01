@@ -126,6 +126,9 @@ impl Solium {
     /// stand.
     /// `tests::real_client::reflow_on_close::transitions::an_opening_plays_from_all_of_its_effect_to_none`.
     pub(super) fn open_with_effect(&mut self, pane: PaneId) -> bool {
+        if self.fly_out(pane, self.clock.now()) {
+            return true;
+        }
         let Some((deform, duration, easing)) = self
             .configured_play(pane, Event::Open)
             .and_then(|play| self.through(&play, Event::Open))
@@ -152,6 +155,10 @@ impl Solium {
         outer: Rectangle<i32, Logical>,
         now: Duration,
     ) -> Option<Duration> {
+        if let Some(took) = self.fly_back(pane, now) {
+            self.panes.get_mut(pane)?.let_go_of_transitions();
+            return Some(took);
+        }
         let through = self
             .configured_play(pane, Event::Close)
             .and_then(|play| self.through(&play, Event::Close));

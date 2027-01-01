@@ -315,6 +315,19 @@ pub(crate) enum Command {
         name: String,
         value: Option<crate::json::Json>,
     },
+    /// `scene-window`: a scene that is an ordinary window. See
+    /// `crate::window_scene`.
+    SceneWindow(Box<crate::window_scene::Declared>),
+    /// `scene-window-gone`.
+    SceneWindowGone(String),
+    /// `window-morph`: the thing a window is an end of. See `crate::flight`.
+    WindowMorph {
+        id: u64,
+        name: Option<String>,
+    },
+    /// How a window comes out of an item of a scene and goes back into it:
+    /// `config.morph`.
+    Morph(crate::flight::Settings),
     /// `answer-scene`: what a scene's `Solium.request` came to, as JSON text,
     /// or why it came to nothing.
     AnswerScene {

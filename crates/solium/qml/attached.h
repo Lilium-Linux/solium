@@ -11,6 +11,7 @@
 #ifndef SOLIUM_QML_ATTACHED_H
 #define SOLIUM_QML_ATTACHED_H
 
+#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
@@ -314,6 +315,15 @@ struct SoliumHosting
      * (morph.h). */
     int height = 0;
     QPointF origin;
+    /* Whether the scene is a window (`sol.window`), how much of the window is
+     * out of the item it comes from, 0 to 1, and whether it is on its way:
+     * what every `Solium.morph` of it says. */
+    bool windowed = false;
+    double way = 1.0;
+    bool on_its_way = false;
+    /* What is drawn under the scene for the flight it is an end of
+     * (flight.cpp). */
+    QHash<QString, QPointer<QQuickItem>> lifted;
 };
 
 /* What `sol.status` last set, for `Solium.status`: one per process, made on

@@ -179,6 +179,10 @@ pub(crate) struct Programs {
     picture: Option<crate::warp::PictureProgram>,
     /// As `warp_failed`, for the thumbnails' program.
     picture_failed: bool,
+    /// What a window on its way out of an item is drawn with (`crate::body`).
+    body: Option<crate::warp::BodyProgram>,
+    /// As `warp_failed`, for that.
+    body_failed: bool,
     /// As `warp_failed`, for the beneath program.
     beneath_failed: bool,
     /// Set once an effect this renderer cannot run has been named, for the
@@ -363,6 +367,37 @@ impl Programs {
             }
         })
         .copied()
+    }
+
+    /// What a window is drawn with on its way out of an item of a scene,
+    /// compiled the first time one is, in `render::prepare`, and never again
+    /// once it failed: such a window opens and closes as any other.
+    #[expect(unsafe_code, reason = "compiling the body's GL")]
+    pub(crate) fn body(&mut self, renderer: &mut GlesRenderer) -> Option<crate::warp::BodyProgram> {
+        once(&mut self.body, &mut self.body_failed, || {
+            // SAFETY: `with_context` makes the renderer's context current, and
+            // this runs between frames (`render::prepare`).
+            match renderer.with_context(|gl| unsafe { crate::warp::BodyProgram::compile(gl) }) {
+                Ok(Ok(program)) => Some(program),
+                Ok(Err(why)) => {
+                    tracing::warn!(why, "no window comes out of an item of a scene");
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        ?err,
+                        "no window comes out of an item: no context to compile in"
+                    );
+                    None
+                }
+            }
+        })
+        .copied()
+    }
+
+    /// Whether the body's program failed to compile, for good.
+    pub(crate) const fn body_refused(&self) -> bool {
+        self.body_failed
     }
 
     /// [`Programs::picture`], for `render::elements`, which never compiles.

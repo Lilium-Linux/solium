@@ -563,6 +563,24 @@
 ---@class sol.LayerShellOptions
 ---@field input_below? boolean|string[] Which client layer surfaces on the bottom and background layers take the pointer and touch: `true` every one (the default), `false` none, so a press passes through to what is under them, or a list of namespaces, each exact, `*`, or a prefix ending in `*`. Surfaces above the windows always take input.
 
+---How a window comes out of an item of a scene and goes back into it.
+---@class sol.MorphOptions
+---@field open? number How long the way out of the item takes, in milliseconds; 380 when left out.
+---@field back? number How long the way back takes, in milliseconds; 280 when left out.
+---@field blend? { from?: number, to?: number } Between which shares of the way the two pictures blend, 0 at the item and 1 at the window; 0.12 and 0.4 when left out.
+---@field tilt? number How far it leans half way, in degrees, 0 to 60; 16 when left out, and 0 keeps it flat.
+---@field perspective? number From how far it is seen, in logical pixels; 1400 when left out.
+
+---A scene that is an ordinary window.
+---@class sol.WindowOptions
+---@field scene string The QML file, found as `sol.surface`'s is.
+---@field title? string Its name when left out.
+---@field app_id? string `"solium."` and its name when left out: what rules and `sol.windows()` know it by.
+---@field w? number How wide it opens, in logical pixels, when nothing else says; 360 when left out.
+---@field h? number How high; 480 when left out.
+---@field properties? table What the scene reads.
+---@field morph? string The `Solium.morph.name` of the item it opens out of and goes back into.
+
 ---@class sol.ClipboardOptions
 ---@field max_text? integer How many bytes of a text a scene takes, from the clipboard or a drag; 4194304 when left out.
 
@@ -1960,6 +1978,31 @@ function sol.focus_by_hand(id, on) end
 ---@param on? boolean `true` when left out.
 ---@return nil
 function sol.private(id, on) end
+
+---Open a QML scene as an ordinary window: placed, tiled, focused, moved and
+---closed as an application's is, in the frame of its own style, and listed in
+---`sol.windows()` under its `app_id`. Open already, its scene is given the
+---properties that changed and the window the keyboard. `false` or `nil` closes
+---it. What the scene sends with `Solium.send(action, data)` is told to
+---`sol.on("surface", fn(name, action, data))` under this name.
+---
+---With `morph` it opens out of the item of a scene with that
+---`Solium.morph.name`, and closing or minimizing it takes it back there. Items
+---with one `Solium.morph.part` in both are one item that goes along.
+---@param name string
+---@param options sol.WindowOptions|false|nil
+---@return nil
+function sol.window(name, options) end
+
+---Say that a window is an end of the thing that an item of a scene names as its
+---`Solium.morph.name`, or with no name that it is of none: it opens out of that
+---item and goes back into it as it closes or is minimized. Said in an `open`
+---handler, or by a window rule's `morph`, it opens so. Forgotten with the
+---window. With a table, how every such window comes and goes: `config.morph`.
+---@param window integer|sol.MorphOptions|nil
+---@param name? string
+---@return nil
+function sol.morph(window, name) end
 
 ---Read a rule's `match` and answer with a function that says whether a row of
 ---`sol.windows()` is what it asks for. `"*"` is any window. Otherwise every key

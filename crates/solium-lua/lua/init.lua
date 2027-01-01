@@ -100,6 +100,8 @@ sol.frames(require("rules").frames(config.frames))
 sol.layer_shell(config.layer_shell)
 -- What scenes take from the clipboard (#369). See `config.lua`.
 sol.clipboard(config.clipboard)
+-- How a window comes out of an item of a scene. See `config.lua`.
+sol.morph(config.morph)
 -- The pointer's theme and size. An empty table here is not "reset it": it
 -- means the configuration says nothing, and `XCURSOR_THEME`/`XCURSOR_SIZE`
 -- are what the pointer follows -- which is what the rest of the machine

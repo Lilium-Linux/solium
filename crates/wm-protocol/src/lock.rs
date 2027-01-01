@@ -75,6 +75,8 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::Border(_)
         | C::Surface(_)
         | C::SurfaceGone(_)
+        | C::SceneWindow(_)
+        | C::SceneWindowGone(_)
         | C::Power(_)
         | C::Spawn(_)
         | C::RunDetached(_)
@@ -101,6 +103,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         // What a scene draws, which is under a lock, or a word to one.
         | C::Publish(_)
         | C::AnswerScene(_)
+        | C::WindowMorph(_)
         | C::Reload => false,
     }
 }

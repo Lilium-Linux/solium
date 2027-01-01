@@ -27,6 +27,7 @@ pub(crate) mod buffers;
 pub(crate) mod data;
 pub(crate) mod drag;
 pub(crate) mod exchange;
+pub(crate) mod flight;
 pub(crate) mod hosted;
 pub(crate) mod keys;
 mod morph;
@@ -44,6 +45,7 @@ pub(crate) mod wake;
 /// `decoration::canvas` is where an absurd number is first turned into a size,
 /// and it is the one place that can decline it before either path allocates —
 /// the software path has no [`target::allocate`] to refuse it.
+pub(crate) use morph::along;
 pub(crate) use target::MAX_SIDE;
 
 use std::{

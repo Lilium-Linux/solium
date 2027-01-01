@@ -271,7 +271,8 @@ impl XdgShellHandler for Solium {
         self.map_stacked(window.clone(), (0, 0), false);
         // On the same line as the map, so nothing can observe a mapped window
         // that has no pane -- `trigger_open` is about to ask for its id.
-        self.adopt_or_open(window);
+        let pane = self.adopt_or_open(window);
+        self.host_scene(&surface, pane);
         // A client may not attach a buffer until it has been configured once.
         // After the adoption, which configures a window arriving in a
         // launch's pane with the pane's size: that is then its first

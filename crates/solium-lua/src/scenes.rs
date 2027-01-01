@@ -8,7 +8,7 @@ use solium_wm_protocol as wire;
 
 use crate::*;
 
-/// `sol.publish`, `sol.answer` and `sol.list`.
+/// `sol.publish`, `sol.answer`, `sol.list`, `sol.window` and `sol.morph`.
 pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
     // `sol.publish(name, value)`: `nil` takes the name away.
     // `solium::script::tests::scenes::a_published_value_goes_to_the_compositor_as_json`.
@@ -44,6 +44,82 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 .get::<Table>("sol")?
                 .get::<Table>("_answers")?
                 .set(action, run)
+        })?,
+    )?;
+
+    // `sol.window(name, {...})`: a scene that is an ordinary window, opened,
+    // or changed and given the keyboard when it is open already; `false`
+    // closes it. What its scene sends is told to `sol.on("surface", …)`.
+    // `solium::script::tests::scenes::a_scene_is_opened_as_a_window`.
+    sol.set(
+        "window",
+        lua.create_function(|lua, (name, options): (String, Value)| {
+            let Value::Table(options) = options else {
+                return with_pending(lua, |pending| {
+                    pending.push(wire::Command::SceneWindowGone(name));
+                });
+            };
+            let side = |key: &str, least: u32| -> mlua::Result<u32> {
+                Ok(options
+                    .get::<Option<f64>>(key)?
+                    .filter(|side| *side >= 1.0)
+                    .map_or(least, |side| {
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "a side in pixels, held to what one can be"
+                        )]
+                        let side = side.round().min(16384.0) as u32;
+                        side
+                    }))
+            };
+            let properties = match options.get::<Option<Table>>("properties")? {
+                Some(table) => to_wire::object(&Json::object_from_lua(&table)?),
+                None => to_wire::object(&std::collections::BTreeMap::new()),
+            };
+            let window = wire::SceneWindow {
+                scene: options.get("scene")?,
+                title: options
+                    .get::<Option<String>>("title")?
+                    .unwrap_or_else(|| name.clone()),
+                app_id: options
+                    .get::<Option<String>>("app_id")?
+                    .unwrap_or_else(|| format!("solium.{name}")),
+                width: side("w", 360)?,
+                height: side("h", 480)?,
+                properties,
+                morph: options.get("morph")?,
+                name,
+            };
+            with_pending(lua, |pending| {
+                pending.push(wire::Command::SceneWindow(window));
+            })
+        })?,
+    )?;
+
+    // `sol.morph(id, name)`: a window is an end of the thing an item of a
+    // scene names as its `Solium.morph.name`, or, with no name, of none. And
+    // `sol.morph(config.morph)`, how such a window comes and goes.
+    // `solium::script::tests::scenes::a_window_is_named_an_end_of_a_thing`.
+    sol.set(
+        "morph",
+        lua.create_function(|lua, (what, name): (Value, Option<String>)| match what {
+            Value::Integer(id) => {
+                let id = u64::try_from(id)
+                    .map_err(|_| mlua::Error::runtime("sol.morph: that is no window's id"))?;
+                with_pending(lua, |pending| {
+                    pending.push(wire::Command::WindowMorph(wire::WindowMorph { id, name }));
+                })
+            }
+            Value::Table(options) => {
+                crate::api::settings::configure(lua, "morph", convert::wire_section(Some(options))?)
+            }
+            Value::Nil => {
+                crate::api::settings::configure(lua, "morph", convert::wire_section(None)?)
+            }
+            _ => Err(mlua::Error::runtime(
+                "sol.morph takes a window's id and a name, or a table of settings",
+            )),
         })?,
     )?;
 

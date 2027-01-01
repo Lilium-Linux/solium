@@ -59,6 +59,7 @@
 #include "icon.h"
 #include "lock.h"
 #include "exchange.h"
+#include "flight.h"
 #include "morph.h"
 #include "region.h"
 
@@ -349,6 +350,10 @@ struct SoliumQmlScene
      * `qml::hosted::tests::a_scene_hosted_on_no_monitor_reads_an_absent_monitor`. */
     QQmlContext *context = nullptr;
     SoliumHosting *hosting = nullptr;
+    /* How many of its device pixels, at the bottom, are not the scene but
+     * the pictures of what is lifted out of it (flight.h). */
+    int strip = 0;
+    QByteArray flight_parts;
     /* The names the last read of its regions handed out, and how many it had
      * then (region.h). */
     QList<QByteArray> region_names;
@@ -858,6 +863,9 @@ static void size_window(SoliumQmlScene *scene, int width, int height)
     scene->window->contentItem()->setSize(QSizeF(width, height));
 }
 
+/* A scene laid out in its device pixels less those under it. */
+static void lay_out(SoliumQmlScene *scene, int width, int height, double scale);
+
 /* The root item laid out at the scene's logical size, unless it says how big
  * it is itself: then a binding on its width or height has to survive every
  * resize, and writing either would remove it.
@@ -875,6 +883,14 @@ static void size_root(SoliumQmlScene *scene, int width, int height)
     }
     scene->root->setWidth(width);
     scene->root->setHeight(height);
+}
+
+static void lay_out(SoliumQmlScene *scene, int width, int height, double scale)
+{
+    const int logical_width = qMax(1, qRound(width / scale));
+    const int logical_height = qMax(1, qRound((height - scene->strip) / scale));
+    size_window(scene, logical_width, logical_height);
+    size_root(scene, logical_width, logical_height);
 }
 
 static bool load_component(SoliumQmlScene *scene, const char *qml_path,
@@ -1451,10 +1467,7 @@ static void place_in_buffer(SoliumQmlScene *scene, int width, int height, double
 
     // Logical geometry, device-sized target, ratio between them: see the long
     // comment in solium_qml_scene_resize for why it is that way round.
-    const int logical_width = qMax(1, qRound(width / scale));
-    const int logical_height = qMax(1, qRound(height / scale));
-    size_window(scene, logical_width, logical_height);
-    size_root(scene, logical_width, logical_height);
+    lay_out(scene, width, height, scale);
 
     if (changed) {
         QQuickRenderTarget rt = QQuickRenderTarget::fromOpenGLTexture(scene->texture, target);
@@ -1951,10 +1964,7 @@ extern "C" void solium_qml_scene_resize(SoliumQmlScene *scene, int width, int he
     // Logical geometry, device-sized target, ratio between them. Then a
     // titlebar is 32 logical pixels on every monitor and is drawn with as many
     // real pixels as that monitor has.
-    const int logical_width = qMax(1, qRound(width / scale));
-    const int logical_height = qMax(1, qRound(height / scale));
-    size_window(scene, logical_width, logical_height);
-    size_root(scene, logical_width, logical_height);
+    lay_out(scene, width, height, scale);
 
     scene->image = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
     scene->image.setDevicePixelRatio(scale);
@@ -3061,6 +3071,64 @@ void solium_qml_touched()
 QJSEngine *solium_qml_js_engine()
 {
     return g_engine;
+}
+
+/* The flights of flight.h, for the compositor. */
+extern "C" int solium_qml_scene_flight_parts(SoliumQmlScene *scene, const char *name,
+                                             const char **names)
+{
+    if (scene == nullptr || scene->hosting == nullptr) {
+        return 0;
+    }
+    const int there =
+        solium_flight_parts(scene->hosting, QString::fromUtf8(name), scene->flight_parts);
+    *names = scene->flight_parts.constData();
+    return there;
+}
+
+/* Lift the end `name` and its `parts`, a line each, out of the scene, drawn
+ * `wide` by `high` device pixels at `scale`. Returns how many it told `out`
+ * of; `strip` is how much higher the scene is to be drawn than `high`. */
+extern "C" int solium_qml_scene_lift(SoliumQmlScene *scene, const char *name, const char *parts,
+                                     int wide, int high, double scale, SoliumQmlLifted *out,
+                                     int most, int *strip)
+{
+    *strip = 0;
+    if (scene == nullptr || scene->hosting == nullptr || scene->root == nullptr || scale <= 0.0) {
+        return 0;
+    }
+    /* Where its items are once they are laid out, and not where they were. */
+    solium_hosting_polish(scene->hosting);
+    const int count = solium_flight_lift(
+        scene->hosting, QString::fromUtf8(name),
+        QString::fromUtf8(parts).split(QLatin1Char('\n'), Qt::SkipEmptyParts), QSize(wide, high),
+        scale, out, most, strip);
+    scene->strip = *strip;
+    /* What the scene draws past its edge would be in the pictures under it. */
+    scene->root->setClip(*strip > 0);
+    return count;
+}
+
+extern "C" void solium_qml_scene_put_back(SoliumQmlScene *scene)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->strip == 0) {
+        return;
+    }
+    solium_flight_put_back(scene->hosting);
+    scene->strip = 0;
+    scene->dirty = true;
+    if (scene->root != nullptr) {
+        scene->root->setClip(false);
+    }
+}
+
+extern "C" void solium_qml_hosting_way(SoliumHosting *hosting, double way, int flying);
+
+extern "C" void solium_qml_scene_way(SoliumQmlScene *scene, double way, int flying)
+{
+    if (scene != nullptr) {
+        solium_qml_hosting_way(scene->hosting, way, flying);
+    }
 }
 
 extern "C" int solium_qml_scene_read_regions(SoliumQmlScene *scene, SoliumQmlRegion *out, int cap,

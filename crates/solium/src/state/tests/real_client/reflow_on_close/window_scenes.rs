@@ -1,0 +1,178 @@
+use super::*;
+
+/// A player: a colour all over, and what it is sent for a key and a press.
+pub(super) const PLAYER: &str = r##"import QtQuick
+import Solium
+Rectangle { id: root; color: "#3050a0"
+    property string title: "none"
+    focus: true
+    Keys.onPressed: event => { event.accepted = true; Solium.send("key", { text: event.text }); }
+    MouseArea { anchors.fill: parent
+        onClicked: mouse => Solium.send("press", { x: Math.round(mouse.x), title: root.title }) }
+    Rectangle { x: 20; y: 20; width: 200; height: 200; radius: 12; color: "#e0a030"
+        Solium.morph.part: "cover" }
+}
+"##;
+
+/// A scene's file, in a folder of its own.
+pub(super) fn scene(name: &str, qml: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!(
+        "solium-window-scenes-{}-{serial}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let path = folder.join(name);
+    std::fs::write(&path, qml).expect("writing the scene");
+    path
+}
+
+pub(super) fn declared(path: &std::path::Path, title: &str) -> crate::window_scene::Declared {
+    crate::window_scene::Declared {
+        name: "player".to_owned(),
+        scene: path.to_owned(),
+        title: "Player".to_owned(),
+        app_id: "solium.player".to_owned(),
+        size: (360, 300).into(),
+        properties: [(
+            "title".to_owned(),
+            crate::json::Json::Text(title.to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+        morph: None,
+    }
+}
+
+/// Both ends of every connection heard, ours and the scenes' own.
+pub(super) fn pump_scenes(desk: &mut Desk) {
+    for _ in 0..8 {
+        desk.pump();
+        let names: Vec<String> = desk.state.windowed.open.keys().cloned().collect();
+        for name in names {
+            desk.state.pump_window_scene(&name);
+        }
+        desk.state.sync_panes();
+    }
+}
+
+/// Writes down what every scene sends.
+pub(super) const LISTENER: &str = r#"
+told = {}
+sol.on("surface", function(name, action, data)
+told[#told + 1] = name .. " " .. action .. " " .. tostring(data.x) .. " " .. tostring(data.title)
+    .. " " .. tostring(data.text)
+end)
+"#;
+
+/// What it wrote, since it was last asked.
+pub(super) fn told(desk: &mut Desk) -> Vec<String> {
+    desk.state.settle_scenes();
+    desk.state
+        .scripts
+        .as_ref()
+        .map(|scripts| {
+            scripts.evaluate("local all = table.concat(told, \",\"); told = {}; return all")
+        })
+        .unwrap_or_default()
+        .split(',')
+        .filter(|each| !each.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The pane of the window `player`, once it is there.
+pub(super) fn player(desk: &Desk) -> crate::pane::PaneId {
+    desk.state
+        .windowed
+        .open
+        .get("player")
+        .and_then(|window| window.pane)
+        .expect("it has a pane")
+}
+
+/// **A scene is a window**: it has a pane and a client of the size it
+/// asked for, is listed by its `app_id`, draws its scene and not its
+/// client's one pixel, hears a press where it is, is given a property
+/// that changed, and closes as any window does.
+#[test]
+fn a_scene_is_a_window() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        let path = scene("Player.qml", PLAYER);
+        let mut desk = Desk::new();
+        desk.install(LISTENER);
+        desk.state.open_window_scene(declared(&path, "one"));
+        pump_scenes(&mut desk);
+        let pane = player(&desk);
+        let held = desk.state.panes.get(pane).expect("a pane");
+        assert!(held.hosts() && held.has_scene());
+        let window = held.client().cloned().expect("a client");
+        assert_eq!(window.geometry().size, (360, 300).into());
+        let row = desk
+            .state
+            .snapshot()
+            .windows
+            .into_iter()
+            .find(|row| row.id == pane.get())
+            .expect("it is listed");
+        assert_eq!(row.app_id, "solium.player");
+        assert_eq!(desk.focused(), pane);
+
+        // Changed, and not opened again.
+        desk.state.open_window_scene(declared(&path, "two"));
+        pump_scenes(&mut desk);
+        assert_eq!(desk.state.windowed.open.len(), 1);
+        desk.state.clock.advance(Duration::from_secs(1));
+        let now = desk.state.clock.now();
+        desk.state.settle(now);
+        let at = desk.state.real_geometry(&window).expect("mapped").loc;
+        // As the first pass lays it out.
+        let _ = desk
+            .state
+            .panes
+            .get_mut(pane)
+            .and_then(Pane::scene_mut)
+            .expect("its scene")
+            .lift(("", &[]), (360, 300).into(), 1.0);
+        let _pointer = desk.client.seat_pointer(&desk.qh);
+        press(
+            &mut desk,
+            (f64::from(at.x) + 300.0, f64::from(at.y) + 250.0),
+            1000,
+        );
+        pump_scenes(&mut desk);
+        assert_eq!(told(&mut desk), ["player press 300 two nil"]);
+
+        desk.state.close_window_scene("player");
+        for _ in 0..8 {
+            desk.state.clock.advance(Duration::from_millis(400));
+            let now = crate::render::frame_tick(&mut desk.state);
+            desk.state.settle(now);
+            desk.state.settle_closing(now);
+            pump_scenes(&mut desk);
+            desk.state.settle_leaving(now);
+        }
+        assert!(desk.state.windowed.open.is_empty());
+        desk.state.space.refresh();
+        desk.state.sync_panes();
+        assert!(desk.state.panes.get(pane).is_none());
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    });
+}
+
+/// A left click at `at`, through the real input path.
+pub(super) fn press(desk: &mut Desk, at: (f64, f64), time: u64) {
+    use smithay::backend::input::ButtonState;
+    move_pointer(&mut desk.state, at, time);
+    let region = crate::monitor::union(&desk.state.space).expect("a monitor");
+    for (state, at) in [
+        (ButtonState::Pressed, time + 1),
+        (ButtonState::Released, time + 2),
+    ] {
+        crate::synth::send_button(&mut desk.state, region, 0x110, state, at);
+    }
+    desk.state.sync_panes();
+    desk.pump();
+}

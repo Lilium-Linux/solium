@@ -1134,6 +1134,33 @@ message SceneAnswer {
   optional string error = 3;
 }
 
+// A QML scene that is an ordinary window: placed, tiled, focused and
+// closed as an application's is, in the frame of its style.
+message SceneWindow {
+  // Its name, which is how it is changed and closed, and what the
+  // `surface-action` events of its scene say as the surface.
+  string name = 1;
+  // The QML file it is.
+  string scene = 2;
+  string title = 3;
+  string app_id = 4;
+  // How large it opens, in logical pixels, when nothing else says.
+  uint32 width = 5;
+  uint32 height = 6;
+  // Its properties, as a JSON object: what the scene reads.
+  string properties = 7;
+  // The thing it is an end of, as `window-morph` names one.
+  optional string morph = 8;
+}
+
+// The thing a window is an end of.
+message WindowMorph {
+  uint64 id = 1;
+  // The name an item of a scene has as its `Solium.morph.name`; none
+  // for a window that opens and closes as any other.
+  optional string name = 2;
+}
+
 // One thing asked of the compositor.
 message Command {
   oneof kind {
@@ -1341,6 +1368,15 @@ message Command {
     // its monitor and of its workspace, or let it in again. Forgotten
     // with the window.
     WindowFlag private = 67;
+    // Open a scene as a window, or, when one of that name is open, give
+    // its scene the properties that changed and the keyboard.
+    SceneWindow scene_window = 68;
+    // Close the scene's window of that name.
+    string scene_window_gone = 69;
+    // Say which thing a window is an end of: it opens out of the item
+    // of that name on its monitor as one body, and goes back into it as
+    // it closes or is minimized. Forgotten with the window.
+    WindowMorph window_morph = 70;
   }
 }
 

@@ -42,7 +42,8 @@ use crate::mat4::Mat4;
 
 mod gl;
 pub(crate) use gl::{
-    BeneathProgram, Draw, PictureProgram, Program, bind_texture, scissor_box, triangles,
+    BeneathProgram, Body, BodyProgram, Draw, Lies, PictureProgram, Program, bind_texture,
+    scissor_box, triangles,
 };
 
 /// One corner: where it lands, and its projective weight.

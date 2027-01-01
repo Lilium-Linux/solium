@@ -1030,6 +1030,10 @@ impl Solium {
                 Command::WindowDecoration { id, name } => self.style_window(id, name, now),
                 Command::PaneBuild(budget) => self.decorations.set_budget(budget),
                 Command::PaneChange(change) => self.decorations.set_change(change),
+                Command::SceneWindow(window) => self.open_window_scene(*window),
+                Command::SceneWindowGone(name) => self.close_window_scene(&name),
+                Command::WindowMorph { id, name } => self.name_flight(id, name),
+                Command::Morph(settings) => self.flights.settings = settings,
                 Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {

@@ -17,6 +17,7 @@ pub(crate) mod keyboard;
 pub(crate) mod layer_shell;
 pub(crate) mod lock;
 pub(crate) mod monitors;
+pub(crate) mod morph;
 pub(crate) mod pane;
 pub(crate) mod qml;
 pub(crate) mod read;

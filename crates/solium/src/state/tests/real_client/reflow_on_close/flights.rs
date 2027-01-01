@@ -1,0 +1,383 @@
+use super::window_scenes::{LISTENER, PLAYER, declared, player, press, pump_scenes, scene, told};
+use super::*;
+use crate::pane::PaneId;
+
+/// A bar with a player's item in it.
+const BAR: &str = r##"import QtQuick
+import Solium
+Item {
+    Rectangle { x: 100; y: 10; width: 120; height: 30; radius: 15; color: "#202020"
+        Solium.morph.name: "player"
+        Rectangle { x: 4; y: 4; width: 22; height: 22; radius: 5; color: "#e0a030"
+            Solium.morph.part: "cover" }
+        MouseArea { anchors.fill: parent; onClicked: Solium.send("item", {}) } }
+}
+"##;
+
+struct Scene {
+    desk: Desk,
+    folders: Vec<std::path::PathBuf>,
+    player: std::path::PathBuf,
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        for folder in &self.folders {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+/// A desk with a bar.
+fn with_a_bar() -> Scene {
+    crate::qml::start().expect("Qt starts");
+    let bar = scene("Bar.qml", BAR);
+    let player = scene("Player.qml", PLAYER);
+    let mut desk = Desk::new();
+    desk.install(LISTENER);
+    desk.state
+        .declare_surface(crate::scripted::Declaration::for_test(
+            "bar",
+            bar.clone(),
+            crate::scripted::Layer::Top,
+            crate::scripted::On::Monitor("reflow-test".to_owned()),
+        ));
+    tick(&mut desk, 4);
+    Scene {
+        folders: [&bar, &player]
+            .iter()
+            .filter_map(|path| path.parent().map(std::path::Path::to_owned))
+            .collect(),
+        desk,
+        player,
+    }
+}
+
+/// One frame, `ms` after the last, and no time but the clock's.
+fn tick(desk: &mut Desk, ms: u64) {
+    desk.state.clock.advance(Duration::from_millis(ms));
+    let now = crate::render::frame_tick(&mut desk.state);
+    desk.state.settle(now);
+    desk.state.settle_closing(now);
+    desk.state.settle_leaving(now);
+    pump_scenes(desk);
+}
+
+/// The player opened out of the bar, its first frame drawn.
+fn opened(scene: &mut Scene) -> PaneId {
+    let mut window = declared(&scene.player, "one");
+    window.morph = Some("player".to_owned());
+    scene.desk.state.open_window_scene(window);
+    pump_scenes(&mut scene.desk);
+    player(&scene.desk)
+}
+
+fn drawn(desk: &Desk, pane: PaneId) -> crate::present::Frame {
+    let held = desk.state.panes.get(pane).expect("a pane");
+    desk.state
+        .drawn_at(held, desk.state.pane_outer(held), desk.state.clock.now())
+}
+
+/// How far each edge of one rectangle is from another's, at most.
+fn apart(a: Rectangle<f64, Logical>, b: Rectangle<f64, Logical>) -> f64 {
+    [
+        a.loc.x - b.loc.x,
+        a.loc.y - b.loc.y,
+        a.loc.x + a.size.w - b.loc.x - b.size.w,
+        a.loc.y + a.size.h - b.loc.y - b.size.h,
+    ]
+    .into_iter()
+    .fold(0.0, |most, each| most.max(each.abs()))
+}
+
+fn item() -> Rectangle<f64, Logical> {
+    Rectangle::new((100.0, 10.0).into(), (120.0, 30.0).into())
+}
+
+/// Tick on until it has landed, holding every frame to no more than
+/// `most` pixels from the one before. How many frames that took.
+fn land(desk: &mut Desk, pane: PaneId, most: f64) -> usize {
+    let mut last = drawn(desk, pane).rect;
+    for frames in 0..400 {
+        if !desk.state.flies(pane) || desk.state.panes.get(pane).is_none() {
+            return frames;
+        }
+        tick(desk, 4);
+        if desk.state.panes.get(pane).is_none() {
+            return frames;
+        }
+        let now = drawn(desk, pane);
+        if now.shows() {
+            assert!(
+                apart(now.rect, last) < most,
+                "{frames}: {last:?} {:?}",
+                now.rect
+            );
+            last = now.rect;
+        }
+    }
+    panic!("it never landed");
+}
+
+/// **A window comes out of its item and goes back**: it is drawn where
+/// the item is on its first frame, goes to its own place with no frame
+/// far from the last, is an ordinary window there, and its close takes
+/// it back into the item before it is gone.
+#[test]
+fn a_window_comes_out_of_its_item_and_goes_back() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        assert!(desk.state.flies(pane));
+        let first = drawn(desk, pane);
+        assert!(apart(first.rect, item()) < 1.0, "{:?}", first.rect);
+        let rests = desk.state.pane_outer_of(pane).expect("outer").to_f64();
+        let frames = land(desk, pane, 60.0);
+        assert!((60..260).contains(&frames), "{frames}");
+        let there = drawn(desk, pane);
+        assert!(apart(there.rect, rests) < 0.01);
+        assert!(there.matrix.is_identity());
+
+        desk.state.close_window_scene("player");
+        assert!(desk.state.flies(pane));
+        assert!(apart(drawn(desk, pane).rect, rests) < 1.0);
+        let mut last = rests;
+        let mut frames = 0;
+        while desk.state.flies(pane) {
+            tick(desk, 4);
+            if !desk.state.flies(pane) {
+                break;
+            }
+            let now = drawn(desk, pane).rect;
+            assert!(apart(now, last) < 80.0, "{last:?} {now:?}");
+            last = now;
+            frames += 1;
+            assert!(frames < 400, "it never landed");
+        }
+        assert!(apart(last, item()) < 0.1, "{last:?}");
+        // Nothing of it is drawn from then on.
+        if desk.state.panes.get(pane).is_some() {
+            assert!(!drawn(desk, pane).shows());
+        }
+        for _ in 0..40 {
+            tick(desk, 16);
+        }
+        assert!(desk.state.panes.get(pane).is_none());
+        assert!(desk.state.windowed.open.is_empty());
+    });
+}
+
+/// **Turned round where it is**: closed part of the way out it goes back
+/// from there, and the frame after the press is no further on than the
+/// one before it was.
+#[test]
+fn a_flight_is_turned_round_where_it_is() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        for _ in 0..20 {
+            tick(desk, 4);
+        }
+        let before = drawn(desk, pane).rect;
+        desk.state.close_window_scene("player");
+        // The clock runs on meanwhile, a few milliseconds of it.
+        assert!(apart(drawn(desk, pane).rect, before) < 30.0);
+        tick(desk, 4);
+        let after = drawn(desk, pane).rect;
+        // Still going out, at the speed it had.
+        assert!(after.size.w > before.size.w, "{before:?} {after:?}");
+        assert!(apart(after, before) < 60.0);
+        for _ in 0..30 {
+            tick(desk, 4);
+        }
+        assert!(
+            desk.state.panes.get(pane).is_none() || drawn(desk, pane).rect.size.w < before.size.w
+        );
+    });
+}
+
+/// **Opened again while the last one goes back**, the new window goes on
+/// from where that is.
+#[test]
+fn one_opened_again_goes_on_from_where_the_last_is() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let first = opened(&mut scene);
+        land(&mut scene.desk, first, 60.0);
+        scene.desk.state.close_window_scene("player");
+        let mut frames = 0;
+        // Until its client is gone, and the window with it.
+        while !scene.desk.state.windowed.open.is_empty() {
+            tick(&mut scene.desk, 4);
+            frames += 1;
+            assert!(frames < 300);
+        }
+        assert!(scene.desk.state.flies(first), "gone after {frames}");
+        let before = drawn(&scene.desk, first).rect;
+        let second = opened(&mut scene);
+        assert_ne!(first, second);
+        assert!(scene.desk.state.flies(second) && !scene.desk.state.flies(first));
+        assert!(apart(drawn(&scene.desk, second).rect, before) < 60.0);
+        land(&mut scene.desk, second, 60.0);
+        let rests = scene.desk.state.pane_outer_of(second).expect("outer");
+        assert!(apart(drawn(&scene.desk, second).rect, rests.to_f64()) < 0.01);
+    });
+}
+
+/// **With the item gone** part of the way back, the window fades where
+/// it is, and jumps nowhere; gone while it is open, it is a window like
+/// any other, and its close is an ordinary one.
+#[test]
+fn with_the_item_gone_the_window_fades_on_its_way_back() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        land(desk, pane, 60.0);
+        desk.state.flights.settings.back = Duration::from_millis(900);
+        desk.state.close_window_scene("player");
+        for _ in 0..10 {
+            tick(desk, 4);
+        }
+        desk.state.remove_surface("bar");
+        let mut last = drawn(desk, pane);
+        let mut faded = false;
+        for _ in 0..500 {
+            tick(desk, 4);
+            if desk.state.panes.get(pane).is_none() || !desk.state.flies(pane) {
+                break;
+            }
+            let now = drawn(desk, pane);
+            assert!(apart(now.rect, last.rect) < 40.0);
+            faded |= now.opacity < 0.5;
+            last = now;
+        }
+        assert!(faded && !desk.state.flies(pane));
+
+        let pane = opened(&mut scene);
+        assert!(!scene.desk.state.flies(pane));
+        scene.desk.state.close_window_scene("player");
+        assert!(!scene.desk.state.flies(pane));
+    });
+}
+
+/// **A minimized window goes into its item**, and comes out of it when it
+/// is shown again.
+#[test]
+fn a_minimized_window_goes_into_its_item() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        land(desk, pane, 60.0);
+        desk.state.minimize(pane);
+        assert!(desk.state.flies(pane) && drawn(desk, pane).shows());
+        land(desk, pane, 80.0);
+        assert!(!drawn(desk, pane).shows());
+        desk.state.show_again(pane);
+        assert!(desk.state.flies(pane));
+        assert!(apart(drawn(desk, pane).rect, item()) < 1.0);
+        land(desk, pane, 60.0);
+        assert!(drawn(desk, pane).shows());
+    });
+}
+
+/// **Moved while it is open**, it goes back from where it is now; moved
+/// while it flies, it is drawn where it was and ends where it is.
+#[test]
+fn a_moved_window_goes_back_from_where_it_is() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        for _ in 0..30 {
+            tick(desk, 4);
+        }
+        let window = desk
+            .state
+            .panes
+            .get(pane)
+            .and_then(Pane::client)
+            .cloned()
+            .expect("a client");
+        let before = drawn(desk, pane).rect;
+        desk.state.space.map_element(window, (700, 400), false);
+        tick(desk, 1);
+        assert!(apart(drawn(desk, pane).rect, before) < 40.0);
+        land(desk, pane, 60.0);
+        let moved = desk.state.pane_outer_of(pane).expect("outer").to_f64();
+        assert!(apart(drawn(desk, pane).rect, moved) < 0.01);
+        desk.state.close_window_scene("player");
+        assert!(apart(drawn(desk, pane).rect, moved) < 1.0);
+    });
+}
+
+/// **A press in flight lands on the nearer end**: near the item it is the
+/// item's, though the body is drawn past its place, and near the window
+/// it is the window's, at the point of it that is drawn there.
+#[test]
+fn a_press_in_flight_lands_on_the_nearer_end() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        let _pointer = desk.client.seat_pointer(&desk.qh);
+        for _ in 0..8 {
+            tick(desk, 4);
+        }
+        let body = drawn(desk, pane).rect;
+        let middle = body.loc + body.size.to_point().downscale(2.0);
+        assert!(middle.y > 45.0, "the premise: past the item, {body:?}");
+        press(desk, (middle.x, middle.y), 1000);
+        pump_scenes(desk);
+        assert_eq!(told(desk), ["bar item nil nil nil"]);
+
+        for _ in 0..50 {
+            tick(desk, 4);
+        }
+        assert!(desk.state.flies(pane));
+        let body = drawn(desk, pane).rect;
+        press(
+            desk,
+            (
+                body.loc.x + body.size.w * 0.8,
+                body.loc.y + body.size.h * 0.9,
+            ),
+            2000,
+        );
+        pump_scenes(desk);
+        let heard = told(desk);
+        let x: f64 = heard
+            .first()
+            .and_then(|each| each.strip_prefix("player press "))
+            .and_then(|each| each.split(' ').next())
+            .and_then(|x| x.parse().ok())
+            .unwrap_or_else(|| panic!("{heard:?}"));
+        assert!((x - 288.0).abs() < 4.0, "{x}");
+    });
+}
+
+/// **A refused close** brings the window out of its item again.
+#[test]
+fn a_refused_close_brings_the_window_out_again() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let desk = &mut scene.desk;
+        let opened = desk.open_surface();
+        let _buffer = commit_buffer(&desk.client, &desk.qh, &opened.surface, 400, 300);
+        desk.pump();
+        desk.state
+            .name_flight(opened.pane.get(), Some("player".to_owned()));
+        desk.state.close_pane(opened.pane);
+        assert!(desk.state.flies(opened.pane), "an application's window too");
+        land(desk, opened.pane, 90.0);
+        assert!(!drawn(desk, opened.pane).shows());
+        desk.ask();
+        desk.refuse();
+        assert!(desk.state.flies(opened.pane));
+        land(desk, opened.pane, 90.0);
+        assert!(drawn(desk, opened.pane).shows());
+    });
+}

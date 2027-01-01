@@ -101,6 +101,7 @@ mod above;
 mod activation;
 mod close;
 mod commands;
+mod flights;
 mod frames;
 mod handlers;
 mod handover;
@@ -122,6 +123,7 @@ pub(crate) mod snapshot;
 mod thumbnails;
 mod transitions;
 mod trees;
+mod window_scenes;
 pub(crate) mod window_state;
 mod workspaces;
 mod x11;
@@ -203,6 +205,9 @@ pub(crate) struct ScenePress {
 #[derive(Default, Debug)]
 pub(crate) struct ClientState {
     pub(crate) compositor_state: CompositorClientState,
+    /// The scene that is this client's window, by its name, for a client that
+    /// is Solium itself (`crate::window_scene`).
+    pub(crate) windowed: Option<String>,
 }
 impl smithay::reexports::wayland_server::backend::ClientData for ClientState {}
 
@@ -286,6 +291,10 @@ pub(crate) struct Solium {
     pub(crate) data: crate::models::data::Data,
     /// The clipboard and the drags scenes and applications share.
     pub(crate) exchange: crate::exchange::Exchange,
+    /// Every window that is an item of a scene too (`crate::flight`).
+    pub(crate) flights: flights::Flights,
+    /// Every scene that is an ordinary window (`window`).
+    pub(crate) windowed: crate::window_scene::Windows,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -1635,6 +1644,8 @@ impl Solium {
             calls: crate::calls::Calls::default(),
             data: crate::models::data::Data::default(),
             exchange: crate::exchange::Exchange::default(),
+            flights: flights::Flights::default(),
+            windowed: crate::window_scene::Windows::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),
@@ -2152,6 +2163,11 @@ impl Solium {
         real: Rectangle<i32, Logical>,
         now: std::time::Duration,
     ) -> Frame {
+        // One that is an item of a scene too is drawn as the body of both,
+        // and not at all once it is the item again (`crate::flight`).
+        if let Some(frame) = self.flight_frame(pane.id(), now) {
+            return frame;
+        }
         let mut frame = self
             .carried_at(pane, real, now)
             .apply(present::frame(pane, real, now));
@@ -2167,7 +2183,7 @@ impl Solium {
                 anchor: present::Anchor::Own,
             });
         }
-        if self.minimized_away(pane, now) {
+        if self.minimized_away(pane, now) || self.is_home(pane.id()) {
             frame.with_opacity(0.0)
         } else {
             frame
@@ -2463,7 +2479,9 @@ impl Solium {
         let ready: Vec<crate::pane::PaneId> = self
             .panes
             .iter()
-            .filter(|pane| pane.has_scene())
+            // One whose scene is the window, and not what stood in for one,
+            // keeps it.
+            .filter(|pane| pane.has_scene() && !pane.hosts())
             .filter(|pane| {
                 pane.client()
                     .is_some_and(|window| self.client_ready(window))

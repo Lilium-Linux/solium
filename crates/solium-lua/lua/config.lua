@@ -894,6 +894,30 @@ local defaults = {
         store_max = 1048576,
     },
 
+    -- A window that is an item of a scene too: a player that opens out of the
+    -- bar's music widget, an application that opens out of its icon. Both
+    -- have one name, the item as `Solium.morph.name: "music"`, the window in
+    -- `sol.window("music", { ..., morph = "music" })`, in a window rule's
+    -- `morph = "music"`, or from `sol.morph(id, "music")`. The window then
+    -- comes out of the item as one body, and goes back into it when it is
+    -- closed or minimized. With no such window none of this is used.
+    morph = {
+        -- How long the way there and the way back take, in milliseconds: a
+        -- fast start and a long soft end, and turned round part of the way
+        -- it goes on from where it is, as fast as it was going.
+        open = 380,
+        back = 280,
+        -- Between which shares of the way, 0 at the item and 1 at the
+        -- window, the two pictures blend: near the item, and for a short
+        -- while.
+        blend = { from = 0.12, to = 0.4 },
+        -- How far the body leans half way, in degrees, its side nearer the
+        -- item away from you, and from how far it is seen, in logical
+        -- pixels. 0 degrees keeps it flat; it is flat at both ends always.
+        tilt = 16,
+        perspective = 1400,
+    },
+
     -- The clipboard of the session in a scene of yours (#369): a field there
     -- pastes what an application copied, and the other way round, with
     -- nothing to set up. What is dragged from an application onto a scene is
@@ -2484,6 +2508,8 @@ local defaults = {
     --                `windowValues.accent` and an effect rule matches by.
     --                Every rule's are merged, key by key.
     --   private      true: in no thumbnail a scene shows (`sol.private`).
+    --   morph        the `Solium.morph.name` of an item of a scene it opens out
+    --                of and goes back into (`sol.morph`).
     --   frame        "prefer", "force" or "allow": `frames`' policy for the
     --                application.
     --   client_size  false: its own least and largest size are not believed,

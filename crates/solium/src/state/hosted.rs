@@ -385,6 +385,7 @@ impl Solium {
                 asked.push((surface.name().to_owned(), action, data));
             }
         }
+        asked.extend(self.window_scene_actions());
         for (name, action, data) in asked {
             // At debug, which scene asks what: one that sends an action a
             // frame is a round trip to the window manager a frame.
@@ -841,7 +842,9 @@ impl Solium {
     /// Whether a scene holds the keys: a hosted surface's holding the
     /// keyboard (Ruling 14), or a window frame's holding a grab (#417).
     pub(crate) fn holds_keys(&self) -> bool {
-        self.hosted_keyboard.is_some() || self.decorations.holding.is_some()
+        self.hosted_keyboard.is_some()
+            || self.decorations.holding.is_some()
+            || self.focused_window_scene().is_some()
     }
 
     /// One key to the scene that holds the keys, whichever that is.
@@ -857,6 +860,14 @@ impl Solium {
                 .and_then(crate::pane::Pane::decoration_mut)
         {
             decoration.key(key);
+        } else if self.decorations.holding.is_none()
+            && let Some(pane) = self.focused_window_scene()
+            && let Some(scene) = self
+                .panes
+                .get_mut(pane)
+                .and_then(crate::pane::Pane::scene_mut)
+        {
+            scene.key(key);
         }
     }
 

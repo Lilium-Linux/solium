@@ -721,6 +721,9 @@ impl Solium {
         drawn: &Frame,
         location: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
+        if let Some(there) = self.through_flight(pane.id(), drawn, location) {
+            return there;
+        }
         let Some(bent) = self.presented.bent(pane.id()) else {
             return Some(location);
         };
@@ -1063,6 +1066,17 @@ impl Solium {
             None if covered => return PaneSurface::Covered,
             _ => return PaneSurface::Miss,
         };
+        // One that flies is drawn whole at its own proportions, and not fitted
+        // to what it is drawn in: pressed as it is where it rests.
+        // `tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`.
+        let (frame, location) = if self.flies(pane.id()) {
+            (
+                Frame::real(outer),
+                present::to_window_space(frame, outer, location),
+            )
+        } else {
+            (frame, location)
+        };
 
         // Into the client's own space through the very fit its picture is
         // drawn with (#133): off the buffer's drawn corner, and divided by
@@ -1172,6 +1186,11 @@ impl Solium {
         let lifted = self.lifted_on(geometry);
         let now = self.clock.now();
         let screens = self.screens();
+        if scripts.is_some()
+            && let Some(item) = self.item_flying_at(&output, location, now)
+        {
+            return Some(item);
+        }
         crate::stack::above(lifted.is_some()).find_map(|band| match band {
             Band::Layer(layer, Owner::Client) => {
                 // A layer map's geometry is in its own output's coordinates.

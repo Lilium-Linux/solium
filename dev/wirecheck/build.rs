@@ -95,6 +95,7 @@ fn main() {
         "thumbnail",
         "rounded",
         "morph",
+        "flight",
         "exchange",
     ] {
         for kind in ["cpp", "h"] {
@@ -132,6 +133,7 @@ fn main() {
         .file(qml.join("thumbnail.cpp"))
         .file(qml.join("rounded.cpp"))
         .file(qml.join("morph.cpp"))
+        .file(qml.join("flight.cpp"))
         .file(qml.join("exchange.cpp"))
         .file(qml.join("rows.cpp"))
         .file(qml.join("notifications.cpp"))

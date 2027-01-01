@@ -906,6 +906,7 @@ pub(crate) fn run() -> Result<()> {
         state.settle_text_input();
         // The clipboard and the drags scenes and applications share.
         crate::exchange::settle(&mut state, &loop_handle);
+        crate::window_scene::settle(&mut state, &loop_handle, |state| state);
         // **Out to the clients now, not after the frame.** A drag's new size was
         // decided just above and sat in the clients' buffers until the frame was
         // drawn, so every configure carried a pointer position that much older

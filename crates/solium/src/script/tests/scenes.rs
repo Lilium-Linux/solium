@@ -98,3 +98,82 @@ fn a_scenes_request_is_answered_now_or_later() {
     assert_eq!(said(&later), [r#"3:Ok(Some("[1,2]"))"#]);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// **A scene is opened as a window**: named by what opens it, with a size, a
+/// title and an `app_id` of its own where it says none, and the thing it is
+/// an end of; `false` closes it.
+/// `state::tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`
+/// is what comes of it.
+#[test]
+fn a_scene_is_opened_as_a_window() {
+    let (directory, mut scripts) = loaded(
+        "solium-script-test-window",
+        r#"sol.on("surface", function(_, action)
+            if action == "gone" then return sol.window("player", false) end
+            sol.window("player", { scene = "/nonexistent/Player.qml", morph = "player", w = 420,
+                properties = { title = "one" } })
+        end)"#,
+    );
+    let none = crate::json::Json::Null;
+    let opened = scripts.surface_action("bar", "open", &none, one_screen(&[]));
+    let window = opened
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            Command::SceneWindow(window) => Some(window),
+            _ => None,
+        })
+        .expect("a window");
+    assert_eq!(window.name, "player");
+    assert_eq!(window.title, "player");
+    assert_eq!(window.app_id, "solium.player");
+    assert_eq!(window.size, (420, 480).into());
+    assert_eq!(window.morph.as_deref(), Some("player"));
+    assert_eq!(
+        crate::json::Json::Object(window.properties.clone()).render(),
+        r#"{"title":"one"}"#
+    );
+    let gone = scripts.surface_action("bar", "gone", &none, one_screen(&[]));
+    assert!(
+        gone.commands
+            .iter()
+            .any(|command| matches!(command, Command::SceneWindowGone(name) if name == "player"))
+    );
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// **A window is named an end of a thing** by its id, and of none with no
+/// name; a table is how every such window comes and goes.
+#[test]
+fn a_window_is_named_an_end_of_a_thing() {
+    let (directory, mut scripts) = loaded(
+        "solium-script-test-morph",
+        r#"sol.on("surface", function()
+            sol.morph(7, "player")
+            sol.morph(8)
+            sol.morph({ open = 500, tilt = 0 })
+        end)"#,
+    );
+    let said = scripts.surface_action("bar", "go", &crate::json::Json::Null, one_screen(&[]));
+    let named: Vec<(u64, Option<&str>)> = said
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::WindowMorph { id, name } => Some((*id, name.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [(7, Some("player")), (8, None)]);
+    let settings = said
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            Command::Morph(settings) => Some(*settings),
+            _ => None,
+        })
+        .expect("settings");
+    assert_eq!(settings.open, std::time::Duration::from_millis(500));
+    assert!(settings.tilt.abs() < 1e-9);
+    assert_eq!(settings.back, crate::flight::Settings::default().back);
+    let _ = std::fs::remove_dir_all(directory);
+}

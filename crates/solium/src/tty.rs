@@ -923,6 +923,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             crate::colour::settle(&mut state.solium);
             // The clipboard and the drags scenes and applications share.
             crate::exchange::settle(&mut state.solium, &state.handle);
+            crate::window_scene::settle(&mut state.solium, &state.handle, |state| {
+                &mut state.solium
+            });
             // And a Wayland client waiting on an X11 client's clipboard, as
             // the nested loop serves it (#362); see `settle_selection`.
             crate::xwayland::settle_selection(&mut state.solium, &state.handle);

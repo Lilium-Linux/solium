@@ -10,7 +10,7 @@ mod present;
 mod process;
 mod rules;
 mod services;
-mod settings;
+pub(crate) mod settings;
 mod space;
 mod windows;
 

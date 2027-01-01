@@ -477,6 +477,9 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             id,
             outcome: error.map_or(Ok(value), Err),
         },
+        W::SceneWindow(window) => Command::SceneWindow(Box::new(scene_window(window)?)),
+        W::SceneWindowGone(name) => Command::SceneWindowGone(name),
+        W::WindowMorph(wire::WindowMorph { id, name }) => Command::WindowMorph { id, name },
         W::Reload => Command::Reload,
         W::Quit => Command::Quit,
         other => return Err(format!("{other:?} is not applied yet")),
@@ -603,6 +606,7 @@ fn configure(
         ))],
         "workspaces" => vec![Command::Workspaces(settings::workspaces::parse(options)?)],
         "output_management" => vec![Command::OutputManagement(flag(options)?)],
+        "morph" => vec![Command::Morph(settings::morph::settings(&options))],
         "clipboard" => vec![Command::ClipboardMax(settings::clipboard::max_text(
             options,
         ))],
@@ -806,6 +810,28 @@ fn declaration(surface: wire::Surface) -> Result<crate::scripted::Declaration, S
             wire::KeyPolicy::All => KeyPolicy::All,
             wire::KeyPolicy::NoBindings => KeyPolicy::NoBindings,
         },
+    })
+}
+
+/// A scene's window as the compositor's.
+fn scene_window(window: wire::SceneWindow) -> Result<crate::window_scene::Declared, String> {
+    let scene = crate::scripted::find_scene(&window.scene).ok_or_else(|| {
+        tracing::error!(
+            window = window.name,
+            scene = window.scene,
+            "no such QML scene"
+        );
+        format!("no such QML scene: {}", window.scene)
+    })?;
+    let side = |side: u32| i32::try_from(side).unwrap_or(i32::MAX).clamp(1, 16384);
+    Ok(crate::window_scene::Declared {
+        name: window.name,
+        scene,
+        title: window.title,
+        app_id: window.app_id,
+        size: (side(window.width), side(window.height)).into(),
+        properties: object(&window.properties)?,
+        morph: window.morph,
     })
 }
 

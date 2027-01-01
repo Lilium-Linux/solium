@@ -747,6 +747,19 @@ impl Gpu {
         scale: f64,
         placement: Placement,
     ) -> Option<TextureRenderElement<GlesTexture>> {
+        self.element_above(scene, renderer, (size, 0), scale, placement)
+    }
+
+    /// [`Self::element`] less the `strip` of pixels at the bottom of the
+    /// scene, which holds what is lifted out of it (`super::flight`).
+    pub(crate) fn element_above(
+        &mut self,
+        scene: &mut Scene,
+        renderer: &mut GlesRenderer,
+        (size, strip): ((i32, i32), i32),
+        scale: f64,
+        placement: Placement,
+    ) -> Option<TextureRenderElement<GlesTexture>> {
         let (texture, held) = {
             let shown = self.sample(scene, renderer, size, scale)?;
             (shown.texture.clone(), shown.size)
@@ -760,7 +773,8 @@ impl Gpu {
         // `placement.size` logical pixels, so a frozen scene is stretched into
         // the geometry it should have had rather than cropped to a corner of
         // it.
-        let source = Rectangle::from_size((f64::from(held.0), f64::from(held.1)).into());
+        let high = (held.1 - strip).max(1);
+        let source = Rectangle::from_size((f64::from(held.0), f64::from(high)).into());
         Some(TextureRenderElement::from_texture_with_damage(
             self.id.clone(),
             renderer.context_id(),

@@ -1,6 +1,7 @@
 #ifndef SOLIUM_QML_MORPH_H
 #define SOLIUM_QML_MORPH_H
 
+#include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
@@ -39,6 +40,15 @@ class SoliumMorph : public QObject
     Q_PROPERTY(qreal progress READ progress NOTIFY progressChanged)
     /* Whether it is on its way here or away. */
     Q_PROPERTY(bool flying READ flying NOTIFY flyingChanged)
+    /* What the item is a part of the thing as, in an end or in a scene that
+     * is a window: an item of each end with one `part` is one item that goes
+     * from the one's place to the other's (flight.cpp). */
+    Q_PROPERTY(QString part READ part WRITE setPart NOTIFY partChanged)
+    /* How the part's picture lies in a place of another shape: "cover", over
+     * all of it; "start", its height kept, from its left; "stretch". By what
+     * the item is when it is not given: an image covers, a text starts, and
+     * anything else stretches. */
+    Q_PROPERTY(QString fit MEMBER m_fit NOTIFY partChanged)
 public:
     SoliumMorph(QQuickItem *item, SoliumHosting *hosting);
     ~SoliumMorph() override;
@@ -50,6 +60,11 @@ public:
     void setKeep(bool keep);
     qreal progress() const { return m_progress; }
     bool flying() const { return m_flying; }
+    QString part() const { return m_part; }
+    void setPart(const QString &part);
+    QString fit() const { return m_fit; }
+    QQuickItem *item() const { return m_item; }
+    SoliumHosting *hosting() const { return m_hosting; }
 
 signals:
     void nameChanged();
@@ -58,6 +73,7 @@ signals:
     void springChanged();
     void progressChanged();
     void flyingChanged();
+    void partChanged();
 
 private:
     friend struct SoliumMorphs;
@@ -66,6 +82,8 @@ private:
      * told apart by `solium_morph_forget`. */
     SoliumHosting *m_hosting;
     QString m_name;
+    QString m_part;
+    QString m_fit;
     bool m_active = true;
     bool m_keep = false;
     /* As near as a spring comes to its end without passing it. */
@@ -111,6 +129,11 @@ bool solium_morph_away(const QQuickItem *item);
  * is the end or is in it. `own` says the region has a material.
  * `qml::morph::tests::a_material_goes_with_the_thing`. */
 void solium_morph_region(QQuickItem *item, SoliumQmlRegion *region, double radii[4]);
+
+/* The item the thing `name` is at in the scene, if it is at one there; and
+ * every item of the scene that has a `Solium.morph`. */
+SoliumMorph *solium_morph_holder(const SoliumHosting *hosting, const QString &name);
+QList<SoliumMorph *> solium_morphs_of(const SoliumHosting *hosting);
 
 /* A scene's hosting record is going. */
 void solium_morph_forget(SoliumHosting *hosting);

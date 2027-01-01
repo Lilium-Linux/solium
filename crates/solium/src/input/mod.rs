@@ -465,7 +465,12 @@ fn press(
     // compositor's own keys work as they did; every other key is the
     // frame's, Escape among them, and none reaches the window under it.
     // `state::tests::real_client::reflow_on_close::frames::a_frame_holding_a_grab_takes_the_keys_no_binding_takes`.
-    if state.decorations.holding.is_some() {
+    // And a scene that is the focused window (`window`), whose keys are
+    // its scene's the same way.
+    // `state::tests::real_client::reflow_on_close::window_scenes::a_focused_scene_window_has_the_keys`.
+    if state.decorations.holding.is_some()
+        || (!state.script_grab && state.focused_window_scene().is_some())
+    {
         let combos = combos_for(
             modifiers,
             handle.modified_sym(),
