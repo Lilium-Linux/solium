@@ -63,6 +63,9 @@ interface commands {
         window(u64),
         /// A scene surface, by its name.
         surface(string),
+        /// Nothing but the window itself: an effect that bends it where it
+        /// is drawn.
+        itself,
     }
 
     /// A geometry effect applied to a window as it is presented: the window
@@ -93,6 +96,10 @@ interface commands {
         /// the move, `keep` goes on with the effect it began with. None is
         /// the setting's.
         on-reload: option<string>,
+        /// How far in front of the window the viewer is, in logical pixels,
+        /// for an effect that gives the window a depth: nearer bends it
+        /// harder. None is the setting's.
+        perspective: option<f64>,
     }
 
     /// A point of a rectangle, as shares of its width and height.

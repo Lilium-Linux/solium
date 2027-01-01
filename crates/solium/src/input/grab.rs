@@ -370,6 +370,22 @@ impl MoveGrab {
     }
 }
 
+impl Moving {
+    pub(crate) const fn window(&self) -> &Window {
+        &self.window
+    }
+
+    /// Where the hand is.
+    pub(crate) const fn at(&self) -> Point<f64, Logical> {
+        self.at
+    }
+
+    /// Whether the hand has let go of it.
+    pub(crate) const fn over(&self) -> bool {
+        self.ending.is_some()
+    }
+}
+
 impl MoveDrag {
     /// The window being dragged.
     pub(crate) const fn window(&self) -> &Window {

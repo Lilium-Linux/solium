@@ -359,6 +359,9 @@ message Aim {
     uint64 window = 2;
     // A scene surface, by its name.
     string surface = 3;
+    // Nothing but the window itself: an effect that bends it where it
+    // is drawn.
+    Unit itself = 4;
   }
 }
 
@@ -390,6 +393,10 @@ message Deform {
   // the move, `keep` goes on with the effect it began with. None is
   // the setting's.
   optional string on_reload = 8;
+  // How far in front of the window the viewer is, in logical pixels,
+  // for an effect that gives the window a depth: nearer bends it
+  // harder. None is the setting's.
+  optional double perspective = 9;
 }
 
 // A point of a rectangle, as shares of its width and height.

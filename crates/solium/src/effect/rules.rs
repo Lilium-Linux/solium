@@ -304,7 +304,7 @@ const NOT_A_LINK: &str = "a chain is a list of links, each a name, { \"name\", p
 
 /// What `nearest` found among `among`, as the end of a message.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-fn meant(word: &str, among: &[&str]) -> String {
+pub(super) fn meant(word: &str, among: &[&str]) -> String {
     solium_effects::spec::nearest(word, among)
         .map(|meant| format!("; did you mean `{meant}`?"))
         .unwrap_or_default()
@@ -611,7 +611,7 @@ fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
 
 /// `match`: `"*"`, or a table of the keys the part's family has.
 /// `tests::every_match_key_is_read_for_its_family`.
-fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
+pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
     let fields = match matched {
         Doc::Text(text) if text == "*" => return Ok(Match::default()),
         Doc::Table(DocTable { list, fields, .. }) if list.is_empty() => fields,
@@ -769,7 +769,7 @@ fn read_fill(effect: &Doc) -> Result<(Fill, Option<Source>), Refused> {
 /// `tests::a_mixed_table_keeps_its_params_beside_the_name`,
 /// `tests::a_link_may_name_its_effect_by_key`,
 /// `tests::a_links_reach_and_bleed_override_the_files`.
-fn read_link(link: &Doc, first: bool) -> Result<(Link, Option<Source>), Refused> {
+pub(super) fn read_link(link: &Doc, first: bool) -> Result<(Link, Option<Source>), Refused> {
     let refused = |message: String| ("effect", message);
     let (name, fields) = match link {
         Doc::Text(name) => (name, None),

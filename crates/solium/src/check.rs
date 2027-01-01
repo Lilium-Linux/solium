@@ -612,6 +612,48 @@ pub(crate) fn wanted_by(rules: &[crate::effect::rules::Rule]) -> Vec<String> {
     crate::effect::rules::Rules::new(Vec::new(), Vec::new(), rules.to_vec(), 0).effects()
 }
 
+/// Every effect `effects.on` names, each once.
+/// `tests::what_effects_on_names_is_checked`.
+pub(crate) fn played_by(settings: Option<&crate::effect::settings::Settings>) -> Vec<String> {
+    settings
+        .map(|settings| {
+            settings
+                .on
+                .plays()
+                .map(|(_, play)| play.effect.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What `effects.on` plays, bound as at load: one whose params do not bind,
+/// or that has nothing to draw a window with, fails, as the session would
+/// name it and play the plain motion instead. Nothing is said of a
+/// configuration that plays none.
+/// `tests::what_effects_on_names_is_checked`.
+pub(crate) fn transitions(
+    report: &mut Report,
+    library: &crate::effect::host::Library,
+    settings: Option<&crate::effect::settings::Settings>,
+) {
+    let names = played_by(settings);
+    let Some(settings) = settings.filter(|_| !names.is_empty()) else {
+        return;
+    };
+    report.line("  effects.on:");
+    let mut host = crate::effect::host::Host::new(library.clone());
+    host.want("on", names);
+    let wrong = crate::state::unplayable(&host, settings.limits.params, &settings.on);
+    for message in &wrong {
+        report.fail(&format!("    {message}"));
+    }
+    if wrong.is_empty() {
+        report.line(&format!("    {} event(s): ok", settings.on.plays().count()));
+    }
+}
+
 /// The rules bound as at load, GPU-free: a rule the compositor would refuse
 /// fails, a tier this build cannot run included (Ruling 14), at the
 /// effect's own file and line where it has one; rules that did not parse
@@ -986,6 +1028,7 @@ pub(crate) fn run(single: Option<&Path>) -> std::process::ExitCode {
                 // Read before `scenes` takes what the configuration handed
                 // over as it loaded.
                 let configured = configured_rules(&scripts);
+                let settings = scripts.effect_settings_at_load().and_then(Result::ok);
                 // Software, as for one file: what is checked is whether each
                 // scene builds, not what it looks like on this machine.
                 crate::qml::renderer::decide(
@@ -1003,11 +1046,16 @@ pub(crate) fn run(single: Option<&Path>) -> std::process::ExitCode {
                         effects(
                             &mut report,
                             &library,
-                            &wanted_by(configured.as_deref().unwrap_or_default()),
+                            &[
+                                wanted_by(configured.as_deref().unwrap_or_default()),
+                                played_by(settings.as_ref()),
+                            ]
+                            .concat(),
                             compiler.as_mut().zip(formats),
                         );
                         let file = scripts.named_in();
                         rules(&mut report, &library, configured.as_deref(), formats, &file);
+                        transitions(&mut report, &library, settings.as_ref());
                         let pane = ["SOLIUM_PANE", "SOLIUM_DECORATION", "SOLIUM_QML_TITLEBAR"]
                             .into_iter()
                             .find_map(|name| std::env::var(name).ok());
@@ -2112,6 +2160,37 @@ mod tests {
             out.contains("identity: ok") && out.contains("down.frag:2"),
             "{out}"
         );
+    }
+
+    /// **What `effects.on` names is checked** (#197): its folders are among
+    /// the wanted, and a param its effect has not fails, by event.
+    #[test]
+    fn what_effects_on_names_is_checked() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("effects");
+        let library = crate::effect::host::Library::with(None, shipped);
+        let checked = |on: &str| {
+            let directory = crate::effect::host::tests::scratch("check-on");
+            let config = directory.join("init.lua");
+            std::fs::write(&config, format!("sol.effects({{ on = {on} }})")).expect("writing");
+            let scripts = crate::script::Scripts::load(&config).expect("loading");
+            let settings = scripts
+                .effect_settings_at_load()
+                .and_then(Result::ok)
+                .expect("parsed");
+            let _ = std::fs::remove_dir_all(directory);
+            (
+                super::played_by(Some(&settings)),
+                reported(|report| super::transitions(report, &library, Some(&settings))),
+            )
+        };
+        let (names, (passed, out)) =
+            checked("{ open = 'fold', close = { 'burn', grain = 20 }, move = 'cloth' }");
+        assert_eq!(names, ["burn", "cloth", "fold"]);
+        assert!(passed && out.contains("3 event(s): ok"), "{out}");
+        let (_, (passed, out)) = checked("{ close = { 'burn', grian = 20 } }");
+        assert!(!passed && out.contains("effects.on.close, `burn`"), "{out}");
+        let (passed, out) = reported(|report| super::transitions(report, &library, None));
+        assert!(passed && out.is_empty(), "{out}");
     }
 
     /// **A rule reading the live backdrop passes the check** (#209), as one

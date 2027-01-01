@@ -2452,6 +2452,29 @@ local defaults = {
         -- reload that leaves the folder as it was changes nothing. A deform
         -- may say either for itself.
         present = { failed = "flat", on_reload = "flat" },
+        -- Effect folders to load with the configuration though nothing
+        -- here names them: what a `sol.present` of yours plays, such as
+        -- { "curve" }, which its first one would otherwise draw flat.
+        load = {},
+        -- What a window plays as it opens, closes, is moved and changes
+        -- size, in place of the plain motion: an effect, or a link with its
+        -- params and its timing, such as
+        --
+        --   open = { "fold", panels = 2 },
+        --   close = { "burn", duration = 800, easing = "inOutQuad" },
+        --   resize = "crossfade",
+        --   move = { "cloth", stiffness = 300, glide = true },
+        --
+        -- or a list of { match = { app_id = "kitty" }, effect = … }, where
+        -- the later entry that matches wins. `false` is the plain motion.
+        -- A close holds nothing up: the layout moves at once and the
+        -- application is asked at 190 ms however long the effect plays.
+        -- crates/solium/effects/README.md has the rest.
+        on = { open = false, close = false, move = false, resize = false },
+        -- How far away the viewer of a window bent in three dimensions is,
+        -- in logical pixels (100 to 100000): nearer bends it harder to the
+        -- eye. A link or a deform may say its own.
+        perspective = 1400,
         -- What T2 effects read as the backdrop: a sharp picture of these
         -- layers, per monitor, rebuilt only when it changes. It always holds
         -- "background"; "bottom" beside it adds desktop widgets, at the cost

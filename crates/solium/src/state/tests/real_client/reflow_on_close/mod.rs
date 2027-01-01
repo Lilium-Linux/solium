@@ -5582,3 +5582,5 @@ mod drag_off {
 }
 
 mod minimize;
+
+mod transitions;

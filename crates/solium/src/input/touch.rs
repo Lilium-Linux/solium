@@ -566,6 +566,9 @@ fn deliver(
             };
             let outer = state.pane_outer(pane);
             let drawn = state.drawn_at(pane, outer, state.clock.now());
+            let location = state
+                .through_mesh(pane, &drawn, location)
+                .unwrap_or(location);
             let local =
                 crate::present::to_window_space(drawn, outer, location) - outer.loc.to_f64();
             if let Some(decoration) = state.panes.get_mut(*id).and_then(Pane::decoration_mut) {

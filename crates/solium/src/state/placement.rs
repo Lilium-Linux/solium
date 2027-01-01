@@ -164,6 +164,22 @@ impl Solium {
     ) {
         self.space.map_element(window.clone(), location, activate);
         self.lift_modals_over(&window);
+        // **Never over a window whose closing's effect is still playing.**
+        // The window that grew into its place is raised as the keyboard goes
+        // to it, and again as its client answers its new size, and the effect
+        // would go on behind it. None is, unless `effects.on.close` says so.
+        // `tests::real_client::reflow_on_close::transitions::a_closing_effect_plays_on_in_front_and_takes_no_press`.
+        let landing: Vec<Window> = self
+            .panes
+            .iter()
+            .filter(|pane| pane.lands_at().is_some())
+            .filter_map(|pane| pane.client().cloned())
+            .filter(|closing| *closing != window)
+            .collect();
+        for closing in landing {
+            self.space.raise_element(&closing, false);
+            self.lift_modals_over(&closing);
+        }
     }
 
     /// Map a window a layout has placed, raised as [`Self::map_stacked`]
@@ -705,6 +721,10 @@ impl Solium {
                 animation.easing,
                 None,
             );
+            // From the size it is drawn at, which part of the way through
+            // another glide is neither end of it.
+            let drawn = crate::render::composed(&start, was.size);
+            self.crossfade_size(pane, (drawn, outer.size), animation);
         }
     }
 
@@ -1185,6 +1205,10 @@ impl Solium {
         present::from(held, to, start, now, motion.duration, motion.easing, None);
         let lands = now + motion.duration;
         let window = held.client().cloned();
+        // From the size it is drawn at, which part of the way through another
+        // glide is neither end of it.
+        let drawn = crate::render::composed(&start, start.rect.size.to_i32_round());
+        self.crossfade_size(pane, (drawn, to.size), motion);
         if let Some(window) = &window {
             self.hold_for_answer(pane, window, now, lands);
         }

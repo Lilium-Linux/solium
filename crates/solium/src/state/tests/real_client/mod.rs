@@ -8618,8 +8618,12 @@ fn a_genie_aimed_at_a_surface_aims_at_its_instance_on_the_windows_own_monitor() 
         effect: crate::present::Geometry::for_test(crate::effect::settings::PresentFailed::Flat),
         anchor: crate::present::Anchor::Surface(dock),
     };
+    let frame = crate::present::Frame {
+        deform: Some(deform),
+        ..crate::present::Frame::real(Rectangle::new((2020, 100).into(), (400, 300).into()))
+    };
     let to = state
-        .aimed_at_for(pane, Some(deform))
+        .aimed_at_for(pane, &frame)
         .expect("the dock resolves")
         .to;
     assert!(
@@ -9241,15 +9245,15 @@ fn auto_is_kept_for_the_whole_flight() {
         None,
         Some((x + w / 2.0 - 50.0, y + h + 100.0, 100.0, 50.0)),
     );
-    let deform = fixture
+    let target_frame = fixture
         .state
         .panes
         .get(pane)
         .and_then(crate::present::target_of)
-        .and_then(|frame| frame.deform);
+        .expect("a transform");
     let aimed = fixture
         .state
-        .aimed_at_for(pane, deform)
+        .aimed_at_for(pane, &target_frame)
         .expect("the window is aimed at");
     assert!(
         aimed.to.loc.y > y + h,

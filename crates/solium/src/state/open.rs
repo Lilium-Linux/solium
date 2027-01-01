@@ -853,6 +853,10 @@ impl Solium {
         if self.loading.reserves_a_slot {
             self.trigger_open(id);
         }
+        // The window is on screen from here, its loading scene in it, so what
+        // brings it in plays now and not again when its application arrives.
+        // `tests::real_client::reflow_on_close::transitions::a_launched_window_opens_through_its_effect_once`.
+        self.open_with_effect(id);
         self.redraw = true;
         id
     }
@@ -1115,7 +1119,8 @@ impl Solium {
         // a fallback for when nothing has an opinion; a window popping into
         // existence with no animation at all is worse than a plain one.
         let opened = self.trigger_open(pane);
-        if !opened.handled
+        if !self.open_with_effect(pane)
+            && !opened.handled
             && let Some(outer) = self.outer_geometry(window)
             && let Some(pane) = self.panes.get(pane)
         {

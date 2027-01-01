@@ -100,6 +100,7 @@ mod tearing_control;
 mod text_input;
 mod timers;
 mod toplevels;
+mod transition;
 mod tty;
 mod virtual_monitors;
 mod vrr;

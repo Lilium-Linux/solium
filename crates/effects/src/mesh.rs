@@ -2,7 +2,10 @@
 //! the place in global logical pixels where the window's point at `uv` of
 //! its unit square is drawn, run on the GPU once for every point of the
 //! effect's grid and read back by the compositor, which checks the grid and
-//! draws the window across it.
+//! draws the window across it. Written `vec3 sol_mesh(vec2 uv)` it answers a
+//! depth too: `z`, in logical pixels toward the viewer, which the compositor
+//! projects with its own perspective, so a window curves, folds and rolls in
+//! three dimensions ([`has_depth`]).
 //!
 //! The file is GLSL ES 3.00, the version the compositor runs it in (it reads
 //! the points back through transform feedback, which GLES 2 lacks). This
@@ -45,6 +48,10 @@ uniform float sol_direction;
 uniform float sol_seed;
 uniform float sol_scale;
 uniform int sol_axis;
+// Where a window being moved is held, in its unit square, and how far what
+// hangs from it lags behind it, in logical pixels: zero at rest.
+uniform vec2 sol_grab;
+uniform vec2 sol_lag;
 vec2 sol_uv() { return sol_part.xy + (sol_part.zw - sol_part.xy) * (position / sol_grid); }
 float sol_phase(vec2 uv) {
     if (sol_axis == 0) { return 1.0 - uv.y; }
@@ -65,9 +72,31 @@ void main() {
 }
 ";
 
+/// [`EPILOGUE`] for a file whose `sol_mesh` answers a `vec3`, its depth the
+/// third number of every point.
+/// `tests::a_mesh_answering_a_vec3_is_read_back_with_its_depth`.
+const EPILOGUE_DEEP: &str = "
+#line 0 2
+out vec3 sol_point;
+void main() {
+    sol_point = sol_mesh(sol_uv());
+    gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+    gl_PointSize = 1.0;
+}
+";
+
+/// Whether `user` declares `vec3 sol_mesh`, outside its comments: a mesh
+/// with a depth. `tests::a_mesh_answering_a_vec3_is_read_back_with_its_depth`.
+#[must_use]
+pub fn has_depth(user: &str) -> bool {
+    let text = uncommented(user);
+    let words: Vec<&str> = identifiers(&text).collect();
+    words.windows(2).any(|pair| pair == ["vec3", "sol_mesh"])
+}
+
 /// The names the prelude and epilogue declare, without their `sol_` prefix:
 /// what [`lint`] accepts. `tests::lint_names_an_unknown_param_or_name_at_its_line`.
-const VOCABULARY: [&str; 16] = [
+const VOCABULARY: [&str; 18] = [
     "mesh",
     "point",
     "from",
@@ -84,6 +113,8 @@ const VOCABULARY: [&str; 16] = [
     "uv",
     "phase",
     "at",
+    "grab",
+    "lag",
 ];
 
 /// `sol_axis` for an axis: the order `sol_phase` reads it in.
@@ -111,7 +142,11 @@ pub fn assemble(params: &[(String, ParamKind)], user: &str) -> Sources {
     Sources {
         prelude,
         user: user.to_owned(),
-        epilogue: EPILOGUE,
+        epilogue: if has_depth(user) {
+            EPILOGUE_DEEP
+        } else {
+            EPILOGUE
+        },
     }
 }
 
@@ -250,5 +285,25 @@ mod tests {
             "{said:?}"
         );
         assert!(said[2].0 == 6 && said[2].1.contains("engine's"), "{said:?}");
+    }
+
+    /// **A file whose `sol_mesh` answers a `vec3` is read back with its
+    /// depth**, and one that says so only in a comment is not.
+    #[test]
+    fn a_mesh_answering_a_vec3_is_read_back_with_its_depth() {
+        let deep = "vec3 sol_mesh(vec2 uv) { return vec3(sol_at(sol_from, uv), 0.0); }\n";
+        let flat = "// vec3 sol_mesh\nvec2 sol_mesh(vec2 uv) { return sol_at(sol_from, uv); }\n";
+        assert!(super::has_depth(deep) && !super::has_depth(flat));
+        assert!(assemble(&[], deep).epilogue.contains("out vec3 sol_point;"));
+        assert!(assemble(&[], flat).epilogue.contains("out vec2 sol_point;"));
+    }
+
+    /// **A mesh may read where a moved window is held and its lag.**
+    #[test]
+    fn a_mesh_may_read_the_grab_and_the_lag() {
+        let user = "vec2 sol_mesh(vec2 uv) { return sol_at(sol_from, uv) + sol_lag * distance(uv, sol_grab); }\n";
+        assert_eq!(lint(&[], user), []);
+        assert!(super::HEAD.contains("uniform vec2 sol_grab;"));
+        assert!(super::HEAD.contains("uniform vec2 sol_lag;"));
     }
 }

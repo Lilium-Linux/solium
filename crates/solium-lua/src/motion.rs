@@ -255,7 +255,7 @@ pub fn pivot_from(options: Option<&Table>) -> mlua::Result<(f32, f32)> {
 }
 
 /// The keys of a `deform` that are not the effect's params.
-pub const DEFORM_KEYS: [&str; 7] = [
+pub const DEFORM_KEYS: [&str; 8] = [
     "effect",
     "to",
     "axis",
@@ -263,6 +263,7 @@ pub const DEFORM_KEYS: [&str; 7] = [
     "seed",
     "failed",
     "on_reload",
+    "perspective",
 ];
 
 /// Read a deformation out of a `sol.present` options table.
@@ -336,10 +337,10 @@ pub fn deform_from(options: &Table) -> mlua::Result<Option<solium_wm_protocol::D
             "a deform needs an `effect` name, such as { effect = \"genie\" }",
         ));
     };
-    let Some(to) = deform.get::<Option<Table>>("to")? else {
-        return Err(mlua::Error::runtime(
-            "a deform needs a `to` to aim at: { window = id }, { surface = name } or a rect",
-        ));
+    // With no `to` it is aimed at the window itself: bent where it stands.
+    let aim = match deform.get::<Option<Table>>("to")? {
+        Some(to) => aim_from(&to)?,
+        None => solium_wm_protocol::Aim::Itself,
     };
     let refused =
         |key: &str, what: String| mlua::Error::runtime(format!("a deform's `{key}` is {what}"));
@@ -368,6 +369,13 @@ pub fn deform_from(options: &Table) -> mlua::Result<Option<solium_wm_protocol::D
     };
     let failed = word("failed", &DEFORM_FAILED)?;
     let on_reload = word("on_reload", &DEFORM_ON_RELOAD)?;
+    let perspective = deform.get::<Option<f64>>("perspective")?;
+    if perspective.is_some_and(|away| !(100.0..=100_000.0).contains(&away)) {
+        return Err(refused(
+            "perspective",
+            "a number of pixels from 100 to 100000".to_owned(),
+        ));
+    }
     let mut params = Vec::new();
     for pair in deform.pairs::<String, Value>() {
         let (key, value) = pair?;
@@ -389,10 +397,11 @@ pub fn deform_from(options: &Table) -> mlua::Result<Option<solium_wm_protocol::D
         params,
         axis,
         progress,
-        aim: aim_from(&to)?,
+        aim,
         seed,
         failed,
         on_reload,
+        perspective,
     }))
 }
 

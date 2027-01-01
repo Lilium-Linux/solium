@@ -117,6 +117,7 @@ mod press;
 mod resize_bridge;
 mod round;
 pub(crate) mod snapshot;
+mod transitions;
 mod trees;
 pub(crate) mod window_state;
 mod workspaces;
@@ -142,6 +143,7 @@ use placement::{Change, outer_of};
 #[cfg(test)]
 use snapshot::to_rect;
 pub(crate) use snapshot::{Limits, limits_of};
+pub(crate) use transitions::unplayable;
 pub(crate) use window_state::{States, states as window_states};
 use workspaces::nothing_on_stage;
 #[cfg(test)]
@@ -2123,9 +2125,21 @@ impl Solium {
         real: Rectangle<i32, Logical>,
         now: std::time::Duration,
     ) -> Frame {
-        let frame = self
+        let mut frame = self
             .carried_at(pane, real, now)
             .apply(present::frame(pane, real, now));
+        // What `effects.on` plays on it that is no transform's: the lag of a
+        // window being moved, a size change's crossfade. Under any deform
+        // its own transform has it in, one at a time.
+        if let Some(effect) = pane
+            .transition((frame.rect.size.w, frame.rect.size.h), now)
+            .filter(|_| frame.deform.is_none_or(|deform| deform.effect.is_at_rest()))
+        {
+            frame.deform = Some(present::Deform {
+                effect,
+                anchor: present::Anchor::Own,
+            });
+        }
         if self.minimized_away(pane, now) {
             frame.with_opacity(0.0)
         } else {
@@ -2163,17 +2177,18 @@ impl Solium {
     pub(crate) fn aimed_at_for(
         &self,
         pane: crate::pane::PaneId,
-        deform: Option<present::Deform>,
+        frame: &Frame,
     ) -> Option<present::Aimed> {
-        let deform = deform.filter(|deform| !deform.effect.is_at_rest())?;
-        let to = self.anchor_rect(pane, deform.anchor)?;
+        let deform = frame.deform.filter(|deform| !deform.effect.is_at_rest())?;
+        let to = self.anchor_rect(pane, frame, deform.anchor)?;
         Some(present::Aimed {
             effect: deform.effect,
             to,
         })
     }
 
-    /// Where `anchor` is drawn now, for `pane`'s deform: a rect where it is,
+    /// Where `anchor` is drawn now, for the deform of `pane`, itself drawn as
+    /// `frame`: the window itself where that has it, a rect where it is,
     /// a pane where it is drawn, a surface's instance on the pane's own
     /// monitor; `None` when it names nothing. What [`Self::aimed_at_for`]
     /// resolves each frame, and `axis = "auto"` reads once
@@ -2181,9 +2196,11 @@ impl Solium {
     pub(crate) fn anchor_rect(
         &self,
         pane: crate::pane::PaneId,
+        frame: &Frame,
         anchor: present::Anchor,
     ) -> Option<Rectangle<f64, Logical>> {
         Some(match anchor {
+            present::Anchor::Own => frame.rect,
             present::Anchor::Rect(rect) => rect,
             present::Anchor::Pane(id) => {
                 let other = self.panes.by_script_id(id)?;
@@ -2585,6 +2602,9 @@ impl Solium {
         // A window that has finished leaving is told to close; until then the
         // session counts as animating so the frames keep coming.
         animating |= self.settle_closing(now);
+        self.settle_landed(now);
+        // And what `effects.on` plays on a window moved or changing size.
+        animating |= self.settle_transitions(now);
         // A window whose application never turned up gives up its slot.
         self.settle_loading(now);
         // One whose client has gone and whose fade is over is dropped, and

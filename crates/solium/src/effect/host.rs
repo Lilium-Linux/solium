@@ -769,7 +769,22 @@ impl<P: Clone> Host<P> {
             })
             .cloned()
             .collect();
-        for name in users {
+        // And an effect of pixels alone that was loaded for a rule, and is
+        // played on a window now, for the program the warp draws it with.
+        let played: Vec<String> = self
+            .slots
+            .keys()
+            .filter(|name| !fresh.contains(*name) && !users.contains(*name))
+            .filter(|name| self.played(name) && !self.meshed(name))
+            .filter(|name| {
+                self.latest(name).is_some_and(|loaded| {
+                    let spec = loaded.spec();
+                    loaded.pixels.is_none() && (spec.frag.is_some() || spec.pixels.is_some())
+                })
+            })
+            .cloned()
+            .collect();
+        for name in users.into_iter().chain(played) {
             if self.load_one(&name, true) {
                 fresh.push(name);
             }
@@ -908,7 +923,15 @@ impl<P: Clone> Host<P> {
             return;
         }
         let bound = self.bind_plans(name, &[]).and_then(|(bound, mut needs)| {
-            let pixels = self.warp_pixels(name)?;
+            let pixels = match self.warp_pixels(name) {
+                // An effect with no mesh runs on without the warp, for the
+                // rules that name it: only playing it is lost, and said.
+                Err(problems) if !self.meshed(name) => {
+                    self.add_problems(problems);
+                    None
+                }
+                pixels => pixels?,
+            };
             needs.extend(pixels.as_ref().map(|pixels| pixels.key));
             let mesh = self.mesh_program(name)?;
             needs.extend(mesh.as_ref().map(|mesh| mesh.key));
@@ -953,6 +976,31 @@ impl<P: Clone> Host<P> {
         }
     }
 
+    /// Whether the newest version of `name` has a mesh of its own.
+    fn meshed(&self, name: &str) -> bool {
+        self.latest(name)
+            .is_some_and(|loaded| loaded.spec().mesh.is_some())
+    }
+
+    /// Whether `name` is played on a window: named by a `present` or by
+    /// `effects.on`, and so drawn by the warp though it may have no mesh.
+    /// `tests::an_effect_of_pixels_alone_compiles_for_the_warp_once_it_is_played`.
+    fn played(&self, name: &str) -> bool {
+        ["present", "on"].iter().any(|origin| {
+            self.wanted
+                .get(origin)
+                .is_some_and(|names| names.contains(name))
+        })
+    }
+
+    /// Whether `name`, its newest version, can be played on a window: it has
+    /// a mesh, or pixels the warp draws over a flat one.
+    /// `tests::an_effect_of_pixels_alone_compiles_for_the_warp_once_it_is_played`.
+    pub(crate) fn plays(&self, name: &str) -> bool {
+        self.latest(name)
+            .is_some_and(|loaded| loaded.mesh.is_some() || loaded.pixels.is_some())
+    }
+
     /// A geometry version's pixels, asked for: the frag its warp draws (its
     /// own `frag`, or that of the effect its `pixels` names) assembled for
     /// the warp (`glsl::WARP_VERTEX`, the prelude for `Host::Warp` with that
@@ -964,7 +1012,7 @@ impl<P: Clone> Host<P> {
     fn warp_pixels(&mut self, name: &str) -> Result<Option<WarpPixels>, Vec<Problem>> {
         let Some(loaded) = self
             .latest(name)
-            .filter(|loaded| loaded.spec().mesh.is_some())
+            .filter(|loaded| loaded.spec().mesh.is_some() || self.played(name))
         else {
             return Ok(None);
         };
@@ -1001,11 +1049,20 @@ impl<P: Clone> Host<P> {
                 format!("cannot read it: {err}"),
             )]
         })?;
+        // The picture from before, for a frag that says it reads one: a size
+        // change's (`effects.on.resize`). The warp has no other input.
+        let old: Vec<String> = from
+            .spec()
+            .inputs
+            .iter()
+            .filter(|input| *input == "old")
+            .cloned()
+            .collect();
         let signature = glsl::Signature {
             host: glsl::Host::Warp,
             params,
-            uses: Vec::new(),
-            known: Vec::new(),
+            uses: old.clone(),
+            known: old,
         };
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         for lint in glsl::lint(&signature, &text) {
@@ -2356,6 +2413,38 @@ pub(crate) mod tests {
             host.program(pixels.key).is_none(),
             "the old pixels were not given back"
         );
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    /// **An effect of pixels alone compiles for the warp once it is played**
+    /// (#197): named by a rule it is a pass and nothing more, and named by
+    /// `effects.on` as well it has the warp's program too, with `sol_old` for
+    /// one that reads the picture from before, and can be played.
+    #[test]
+    fn an_effect_of_pixels_alone_compiles_for_the_warp_once_it_is_played() {
+        let place = scratch("played-pixels");
+        folder(&place, "a", ONE_PASS, &[("effect.frag", FRAG)]);
+        let old =
+            "vec4 sol_effect(vec2 uv) { return mix(sol_tex(uv), sol_old(uv), sol_progress); }\n";
+        folder(
+            &place,
+            "b",
+            "api = 2\ninputs = [\"self\", \"old\"]\nfrag = \"effect.frag\"\n",
+            &[("effect.frag", old)],
+        );
+        let mut host = host_with(&place);
+        let mut compiler = Counting::default();
+        host.want("rules", ["a".to_owned()]);
+        host.compile_pending(&mut compiler);
+        assert!(host.effect("a").is_some() && !host.plays("a"));
+        host.want("on", ["a".to_owned(), "b".to_owned()]);
+        host.compile_pending(&mut compiler);
+        for name in ["a", "b"] {
+            let loaded = host.effect(name).expect(name);
+            assert!(host.plays(name), "{name}: {:?}", host.problems());
+            let pixels = loaded.pixels.as_ref().expect("its warp program");
+            assert!(host.program(pixels.key).is_some(), "{name}");
+        }
         let _ = std::fs::remove_dir_all(place);
     }
 
