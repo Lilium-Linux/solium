@@ -31,6 +31,11 @@ pub(crate) enum Part {
     Popup,
     Layer(String),
     Region(String),
+    /// An item of a hosted scene, by the name its scene gives it
+    /// (`Solium.region`), in the surfaces and on the monitors its `match`
+    /// takes.
+    /// `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+    Hosted(Glob),
     Surface(String),
     LayerShell(Glob),
 }
@@ -40,6 +45,8 @@ pub(crate) enum Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Family {
     Window,
+    /// An item of a hosted scene.
+    Hosted,
     Surface,
     LayerShell,
 }
@@ -263,8 +270,7 @@ pub(crate) struct RuleError {
 /// `tests::a_broken_rule_is_refused_at_its_key`.
 const PARTS: [&str; 4] = ["pane", "client", "popup", "region:titlebar"];
 const KINDS: [&str; 4] = ["layer", "region", "surface", "layer_shell"];
-const PART_LIST: &str =
-    "pane, client, popup, layer:<name>, region:titlebar, surface:<name> or layer_shell:<namespace>";
+const PART_LIST: &str = "pane, client, popup, layer:<name>, region:titlebar, region:<name>, surface:<name> or layer_shell:<namespace>";
 const SLOTS: [&str; 3] = ["behind", "front", "replace"];
 const KEYS: [&str; 9] = [
     "match", "part", "slot", "effect", "source", "mask", "memo", "cut", "fade",
@@ -297,6 +303,10 @@ const MATCH_KEYS: [&str; 12] = [
     "surface",
     "layer_shell",
 ];
+/// What a hosted scene's region is matched by: its surface, its monitor, and
+/// whether a window fills that monitor.
+/// `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+const HOSTED_KEYS: [&str; 3] = ["surface", "monitor", "fullscreen"];
 const SOURCES: [&str; 4] = ["xray", "live", "auto", "self"];
 const MASKS: [&str; 3] = ["shape", "alpha", "region"];
 const NO_EFFECT: &str = "`effect` names no effect: give its name, a link such as { \"blur\", passes = 3 } or { effect = \"blur\", passes = 3 }, a chain of links, or false to empty the slot";
@@ -341,11 +351,7 @@ impl Part {
         Ok(match kind {
             "layer" => Self::Layer(name.to_owned()),
             "region" if name == "titlebar" => Self::Region(name.to_owned()),
-            "region" => {
-                return Err(format!(
-                    "`region:{name}`: regions other than the titlebar arrive with P15's Solium.region"
-                ));
-            }
+            "region" => Self::Hosted(Glob::word(name)?),
             "surface" => Self::Surface(name.to_owned()),
             _ => Self::LayerShell(Glob::word(name)?),
         })
@@ -364,7 +370,8 @@ impl Part {
             (Self::Layer(name), PartRef::Layer(named))
             | (Self::Region(name), PartRef::Region(named))
             | (Self::Surface(name), PartRef::Surface(named)) => name == named,
-            (Self::LayerShell(glob), PartRef::LayerShell(namespace)) => glob.matches(namespace),
+            (Self::LayerShell(glob), PartRef::LayerShell(named))
+            | (Self::Hosted(glob), PartRef::Hosted(named)) => glob.matches(named),
             _ => false,
         }
     }
@@ -375,6 +382,7 @@ impl Part {
             Self::Pane | Self::Client | Self::Popup | Self::Layer(_) | Self::Region(_) => {
                 Family::Window
             }
+            Self::Hosted(_) => Family::Hosted,
             Self::Surface(_) => Family::Surface,
             Self::LayerShell(_) => Family::LayerShell,
         }
@@ -464,6 +472,14 @@ fn rule(each: &Doc) -> Result<Rule, Refused> {
         },
         Some(_) => return Err(("slot", "`slot` is behind, front or replace".to_owned())),
     };
+    // Its scene is one picture, the item's pixels among the rest.
+    // `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+    if slot == Slot::Replace && matches!(part, Part::Hosted(_)) {
+        return Err((
+            "slot",
+            "a scene draws its region itself: `slot` is behind or front".to_owned(),
+        ));
+    }
     let matches = match each.field("match") {
         None => {
             return Err(needs(
@@ -622,6 +638,7 @@ fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
     };
     let (family_keys, whose): (&[&str], &str) = match part.family() {
         Family::Window => (&WINDOW_KEYS, "a window's"),
+        Family::Hosted => (&HOSTED_KEYS, "a scene's region's"),
         Family::Surface => (&["surface"], "a scripted surface's"),
         Family::LayerShell => (&["layer_shell", "blur_region"], "a layer surface's"),
     };
@@ -877,8 +894,27 @@ pub(crate) enum PartRef<'a> {
     Popup,
     Layer(&'a str),
     Region(&'a str),
+    Hosted(&'a str),
     Surface(&'a str),
     LayerShell(&'a str),
+}
+
+/// An item's material as the rule that draws it: `material` read as a rule's
+/// `effect` is, behind the region, and the key it is bound under.
+/// `tests::a_material_is_read_as_a_rules_effect_is`.
+pub(crate) fn material_rule(name: &str, material: &Doc) -> Result<Rule, String> {
+    let (fill, source) = read_fill(material).map_err(|(_, message)| message)?;
+    Ok(Rule {
+        matches: Match::default(),
+        part: Part::Hosted(Glob::Exact(name.to_owned())),
+        slot: Slot::Behind,
+        fill,
+        source,
+        mask: MaskKind::Shape,
+        memo: true,
+        cut: CutChoice::Below,
+        fade: None,
+    })
 }
 
 /// What a frame knows of a window, a scripted surface or a layer surface,
@@ -1073,7 +1109,21 @@ impl Rules {
         part: PartRef<'_>,
         facts: &Facts<'_>,
     ) -> Resolved {
-        let mut resolved = Resolved::default();
+        self.resolve_over(Resolved::default(), style, style_generation, part, facts)
+    }
+
+    /// [`Self::resolve`], over what a part has already: an item's own
+    /// material, which a rule of the user's on the same slot replaces and
+    /// `effect = false` takes away.
+    /// `tests::a_users_rule_beats_an_items_material`.
+    pub(crate) fn resolve_over(
+        &self,
+        mut resolved: Resolved,
+        style: &[Rule],
+        style_generation: u32,
+        part: PartRef<'_>,
+        facts: &Facts<'_>,
+    ) -> Resolved {
         for (origin, generation, list) in self.origins(style, style_generation) {
             for (index, rule) in list.iter().enumerate() {
                 if !rule.part.is(part) || !rule.matches.accepts(facts) {
@@ -1440,10 +1490,6 @@ mod tests {
             (
                 r#"{ { match = "*", part = "output", slot = "front", effect = false } }"#,
                 "X4.2",
-            ),
-            (
-                r#"{ { match = "*", part = "region:bar", slot = "behind", effect = false } }"#,
-                "P15",
             ),
             (
                 r#"{ { match = { surface = "shell/dock" }, part = "surface:shell", slot = "behind", effect = false } }"#,
@@ -1933,6 +1979,128 @@ mod tests {
                 .map(|key| (key.origin, key.generation)),
             Some((super::Origin::Style, 7))
         );
+    }
+
+    /// **A rule reaches a hosted scene's region by its name**, in the
+    /// surfaces and on the monitors it matches and as a window fills the
+    /// monitor; a window's titlebar is another part, whatever a scene calls
+    /// an item; and its slots are behind and front.
+    #[test]
+    fn a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor() {
+        let rules = user(
+            r#"{ { match = { surface = "shell", monitor = "DP-*", fullscreen = false },
+                   part = "region:panel", slot = "behind", effect = "blur" },
+                 { match = "*", part = "region:titlebar", slot = "behind", effect = "blur" } }"#,
+        );
+        let facts = |surface, monitor, fullscreen| super::Facts {
+            surface,
+            monitor,
+            fullscreen,
+            ..super::Facts::default()
+        };
+        let at = |name, facts| {
+            rules
+                .resolve(&[], 0, super::PartRef::Hosted(name), &facts)
+                .behind
+                .is_some()
+        };
+        assert!(at("panel", facts("shell", "DP-1", false)));
+        assert!(!at("panel", facts("shell", "HDMI-1", false)));
+        assert!(!at("panel", facts("shell", "DP-1", true)));
+        assert!(!at("panel", facts("other", "DP-1", false)));
+        assert!(!at("dock", facts("shell", "DP-1", false)));
+        assert!(!at("titlebar", facts("shell", "DP-1", false)));
+        let every = user(
+            r#"{ { match = "*", part = "region:tray-*", slot = "behind", effect = "blur" } }"#,
+        );
+        for (name, reached) in [("tray-net", true), ("clock", false)] {
+            let found = every.resolve(
+                &[],
+                0,
+                super::PartRef::Hosted(name),
+                &super::Facts::default(),
+            );
+            assert_eq!(found.behind.is_some(), reached, "{name}");
+        }
+        for (rule, key) in [
+            (
+                r#"{ { match = "*", part = "region:panel", slot = "replace", effect = "blur" } }"#,
+                "slot",
+            ),
+            (
+                r#"{ { match = { app_id = "a" }, part = "region:panel", slot = "behind", effect = "blur" } }"#,
+                "match",
+            ),
+        ] {
+            assert_eq!(
+                parse(&super::tests::rules(rule)).expect_err("refused")[0].key,
+                key
+            );
+        }
+    }
+
+    /// **A user's rule beats an item's material**, `effect = false` takes it
+    /// away, and with neither matching the item has its own.
+    #[test]
+    fn a_users_rule_beats_an_items_material() {
+        let material = super::RuleKey {
+            origin: super::Origin::Material,
+            index: 4,
+            generation: 1,
+        };
+        let base = super::Resolved {
+            behind: Some(material),
+            ..super::Resolved::default()
+        };
+        let behind = |rules: &super::Rules| {
+            rules
+                .resolve_over(
+                    base,
+                    &[],
+                    0,
+                    super::PartRef::Hosted("panel"),
+                    &super::Facts::default(),
+                )
+                .behind
+                .map(|key| key.origin)
+        };
+        let rule = |part: &str, effect: &str| {
+            user(&format!(
+                r#"{{ {{ match = "*", part = "region:{part}", slot = "behind", effect = {effect} }} }}"#
+            ))
+        };
+        assert_eq!(
+            behind(&super::Rules::default()),
+            Some(super::Origin::Material)
+        );
+        assert_eq!(
+            behind(&rule("dock", "'blur'")),
+            Some(super::Origin::Material)
+        );
+        assert_eq!(behind(&rule("panel", "'blur'")), Some(super::Origin::User));
+        assert_eq!(behind(&rule("panel", "false")), None);
+    }
+
+    /// **A material is read as a rule's effect is**: a name, a link with its
+    /// params, its reach and its source, a chain; what is none of them is
+    /// refused in the same words.
+    #[test]
+    fn a_material_is_read_as_a_rules_effect_is() {
+        let read = |lua: &str| super::material_rule("panel", &rules(lua));
+        let link = read("{ effect = 'blur', passes = 3, source = 'live' }").expect("read");
+        assert_eq!(link.source, Some(super::Source::Live));
+        assert_eq!(
+            (link.slot, link.mask),
+            (super::Slot::Behind, super::MaskKind::Shape)
+        );
+        let Fill::Chain(links) = &link.fill else {
+            panic!("{link:?}");
+        };
+        assert_eq!(links[0].effect, "blur");
+        assert_eq!(links[0].params.len(), 1);
+        let chain = read("{ { effect = 'blur' }, { effect = 'shade' } }").expect("read");
+        assert!(matches!(&chain.fill, Fill::Chain(links) if links.len() == 2));
+        assert!(read("{ passes = 3 }").is_err());
     }
 
     #[test]

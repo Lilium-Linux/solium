@@ -114,6 +114,7 @@ mod open;
 mod placement;
 mod pointer_hold;
 mod press;
+pub(crate) mod regions;
 mod resize_bridge;
 mod round;
 pub(crate) mod snapshot;
@@ -969,6 +970,9 @@ pub(crate) struct Solium {
     pub(crate) rules: crate::effect::rules::Rules,
     /// Every rule's chain, bound at config load, by its key.
     pub(crate) chains: crate::effect::plan::Chains,
+    /// The items of the hosted scenes the compositor draws something for
+    /// (#199): `state/regions.rs`.
+    pub(crate) regions: regions::Regions,
     /// The slots on their way in or out, for a rule with a `fade`, kept from
     /// one pass to the next by `render::build_slots`.
     /// `effect::fade::tests::a_slot_fades_in_as_its_rule_comes_and_out_as_it_goes`,
@@ -1697,6 +1701,7 @@ impl Solium {
             problems_told: 0,
             rules: crate::effect::rules::Rules::default(),
             chains: crate::effect::plan::Chains::default(),
+            regions: regions::Regions::default(),
             slot_fades: crate::effect::fade::Fades::default(),
             rules_generation: 0,
             rebind: false,

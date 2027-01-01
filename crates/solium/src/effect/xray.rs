@@ -45,9 +45,15 @@ pub(crate) enum Cut {
 /// The number a live cut names its part by.
 /// `tests::a_live_cut_names_its_part_and_lets_it_go_with_its_cut`.
 pub(crate) fn owner_key(owner: &crate::effect::plan::Owner) -> u64 {
+    use crate::effect::plan::Owner;
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    owner.hash(&mut hasher);
+    // Every item of one scene reads what is below the scene, one cut for all.
+    // `tests::every_item_of_a_scene_reads_one_live_cut`.
+    match owner {
+        Owner::Region(id, monitor, _) => Owner::Surface(*id, monitor.clone()).hash(&mut hasher),
+        _ => owner.hash(&mut hasher),
+    }
     hasher.finish()
 }
 
@@ -311,7 +317,9 @@ pub(crate) fn beneath(
             (Stacked::Layer(surface, _), Whose::LayerShell(object)) => {
                 found = surface.wl_surface().id() == *object;
             }
-            (Stacked::Surface(id, ..), Whose::Surface(own, on)) => {
+            // An item's backdrop is its whole scene's: none of the scene is
+            // below another part of it.
+            (Stacked::Surface(id, ..), Whose::Surface(own, on) | Whose::Region(own, on, _)) => {
                 found = id == *own && on == monitor;
             }
             _ => {}
@@ -832,6 +840,21 @@ mod tests {
             seen.windows(2).all(|pair| pair[0] < pair[1]),
             "each redraw a new, larger generation: {seen:?}"
         );
+    }
+
+    /// **Every item of a scene reads one live cut**: what is below its scene,
+    /// so a desktop of glass cards draws what is under them once.
+    #[test]
+    fn every_item_of_a_scene_reads_one_live_cut() {
+        use crate::effect::plan::Owner;
+        let shell = crate::scripted::SurfaceId::from_raw(3);
+        let item = |on: &str, item| super::owner_key(&Owner::Region(shell, on.to_owned(), item));
+        assert_eq!(item("DP-1", 1), item("DP-1", 2));
+        assert_eq!(
+            item("DP-1", 1),
+            super::owner_key(&Owner::Surface(shell, "DP-1".to_owned()))
+        );
+        assert_ne!(item("DP-1", 1), item("DP-2", 1));
     }
 
     /// **A live cut names its part, says it is live where it is wanted, and

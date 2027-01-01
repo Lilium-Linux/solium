@@ -112,6 +112,9 @@ pub(crate) enum PartSource<'a> {
     Pane(&'a Window),
     /// A scripted surface's instance on one monitor.
     Surface(crate::scripted::SurfaceId, &'a smithay::output::Output),
+    /// One item of a scripted surface's instance (#199): its rectangle out of
+    /// the scene that draws it.
+    Region(crate::scripted::SurfaceId, &'a smithay::output::Output, u32),
     /// A client's layer surface.
     LayerShell(&'a smithay::desktop::LayerSurface),
 }
@@ -174,6 +177,13 @@ pub(crate) fn part_job(
         PartSource::Surface(id, output) => {
             vec![crate::render::scripted_instance(
                 state, renderer, id, output, corner, scale,
+            )?]
+        }
+        // The item's rectangle out of its scene, with what the scene draws
+        // round it within the pad.
+        PartSource::Region(id, output, item) => {
+            vec![crate::render::scripted_region(
+                state, renderer, id, output, item, corner, scale,
             )?]
         }
     };
@@ -260,6 +270,11 @@ fn part_pixels(state: &Solium, source: &PartSource<'_>, scale: f64) -> Option<Si
             crate::render::instance_area(state, *id, output)?.size,
             scale,
         ),
+        PartSource::Region(id, output, item) => state
+            .region_at(*id, output, *item)?
+            .bounds
+            .size
+            .to_physical_precise_round(scale),
         PartSource::LayerShell(surface) => client_pixels(
             crate::render::layer_shell_geometry(state, surface)?.size,
             scale,
@@ -327,6 +342,7 @@ where
             AsRenderElements::render_elements(*surface, renderer, corner, output_scale, 1.0)
         }
         PartSource::Layer(..) | PartSource::Pane(_) | PartSource::Surface(..) => Vec::new(),
+        PartSource::Region(..) => Vec::new(),
     }
 }
 

@@ -666,6 +666,11 @@ int solium_qml_set_dirs_desktop(const char *text);
 
 #ifdef __cplusplus
 }
+
+/* A scene asks the compositor for something that changes none of its own
+ * pixels, a material's param say: the next drain reports it, so a frame is
+ * asked for. `qml::region::tests::a_changed_material_asks_for_a_frame`. */
+void solium_qml_touched();
 #endif
 
 #endif /* SOLIUM_QML_HOST_H */

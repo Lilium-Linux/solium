@@ -2210,6 +2210,10 @@ impl Solium {
         // (`tests::a_replaced_style_holds_only_its_own_programs`).
         self.effects.hold(self.chains.programs());
         self.list_style_problems(problems);
+        // The scenes' materials with them: what has the rules bound again, an
+        // effect edited or the formats found, is as true of these.
+        // `tests::real_client::regions::a_material_is_bound_again_with_the_rules`.
+        self.rebind_materials();
         self.redraw = true;
     }
 

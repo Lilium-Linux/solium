@@ -411,7 +411,7 @@ pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
 `PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
 `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly eleven members:
+`Solium` object, which any item can read, with exactly twelve members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
@@ -423,12 +423,10 @@ what it asks Lua to do
 ([below](#what-a-hosted-shell-is-given)); `Solium.cursor`, the pointer, and
 the hotspot a pointer scene sets
 ([What a pointer scene is given](#what-a-pointer-scene-is-given));
-and `Solium.region`, `Solium.material` and `Solium.materialState`, which
-every item accepts and nothing reads until materials exist
-([#199](https://github.com/Lilium-Linux/solium/issues/199)), `materialState`
-reading `"off"` till then
-(`qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`,
-`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+and `Solium.region`, `Solium.radius`, `Solium.material` and
+`Solium.materialState`, an effect drawn behind an item
+("[Materials](#materials)", below)
+(`qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`).
 Nothing else is public: `Insets`, `ClientTreatment` and `ClientShadow` are
 internal, and the row types have no name, so a shell's own `Monitor.qml` is
 not shadowed
@@ -463,6 +461,76 @@ reserves nothing, and `Solium.keyboard` and a `Grab` hold nothing
 `Solium.input` changes nothing there either, since what reaches a pane's
 layers is decided by the pane, not by the scene's item tree. `Theme` and
 `Keyboard` are the same in every scene.
+
+<a id="materials"></a>
+**Materials.** An item names an effect, and the compositor draws it behind
+the item, inside the item's own rounded shape
+([#199](https://github.com/Lilium-Linux/solium/issues/199)):
+
+```qml
+Rectangle {
+    id: card
+    radius: 24
+    color: Solium.materialState === "full" ? "#30ffffff" : "#e0202020"
+    Solium.region: "quick-settings"
+    Solium.material: ({ effect: "glass", tint: Qt.rgba(0, 0, 0, root.shade) })
+}
+```
+
+`Solium.material` is what a rule's `effect` is: a name, `"blur"`; a name with
+its params; or a list of them, a chain
+(`effect::rules::tests::a_material_is_read_as_a_rules_effect_is`). Any folder
+of `~/.config/solium/effects/` will do as well as the shipped `glass` and
+`blur`, and a QML colour is the four numbers a colour param takes
+(`qml::region::tests::a_materials_colour_is_four_numbers`). `{ effect: "blur",
+source: "live" }` reads the windows under the item and not only the
+wallpaper. A material is behind its item and never sees the scene's own
+pixels; an effect that reads `self` is refused. What is wrong with one is on
+the problems overlay under its surface and its region
+(`state::tests::real_client::regions::a_material_that_does_not_bind_is_a_problem_and_off`).
+
+It is drawn where the scene draws the item in the same frame: after the
+frame's animations have moved and the items are laid out, before anything is
+drawn. A card that slides, grows, fades, turns, or is carried or clipped by
+what it is in has its glass with it
+(`qml::region::tests::a_region_is_where_its_item_is_drawn`,
+`state::tests::real_client::regions::a_material_is_drawn_behind_its_item`).
+Its corners are the item's own `radius`, or its `topLeftRadius` and the rest;
+`Solium.radius`, a number or a list of four (top-left, top-right,
+bottom-right, bottom-left), says them for an item that has none
+(`qml::region::tests::an_items_radius_is_its_regions`). A param bound to
+something that animates costs the effect's run and nothing else: no file is
+read and no shader compiled
+(`state::tests::real_client::regions::a_material_whose_param_moves_keeps_its_slot`).
+A hidden item costs nothing, and a still scene draws no frame.
+
+`Solium.materialState` is `"full"` while something is drawn behind the item
+and `"off"` while it is not: there is no such effect, it failed, a rule took
+it away, or the session has no GPU. Bind the plain colour to it, as above, and
+the item is never text over nothing; it is told in the frame the change is in
+(`state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`).
+
+`Solium.region` names the item for your rules, which beat its material:
+
+```lua
+sol.effects({ rules = {
+    { match = { surface = "shell" }, part = "region:quick-settings", slot = "behind",
+      effect = { "glass", tint = { 0.1, 0.1, 0.1, 0.4 } } },
+    -- nothing behind it while a window fills the monitor
+    { match = { surface = "shell", fullscreen = true }, part = "region:*",
+      slot = "behind", effect = false },
+} })
+```
+
+A named item needs no material of its own to be given one, or to have
+something drawn in `front` of it
+(`state::tests::real_client::regions::a_users_rule_replaces_a_material_or_takes_it_away`,
+`state::tests::real_client::regions::a_rule_turns_a_material_off_over_a_fullscreen_window`).
+An item of a scene with no monitor, a pane's layer, the lock and the
+pointer's among them, has no material: `materialState` stays `"off"`
+(`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+Nor has one in a scene that a group turns in three dimensions, while it is
+turned.
 
 **Its monitor, live.** `Solium.monitor` is the row of the monitor this
 instance is on: `name`, `whole` and `area` (rectangles in the global space,

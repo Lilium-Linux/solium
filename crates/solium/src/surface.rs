@@ -422,6 +422,18 @@ impl ShellSurface {
         self.scene_reserve
     }
 
+    /// The scene's regions, when anything in it changed since they were last
+    /// read. `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`.
+    pub(crate) fn read_regions(&mut self) -> Option<Vec<crate::qml::region::Region>> {
+        self.scene.read_regions()
+    }
+
+    /// Tell an item whether something is drawn behind it.
+    /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
+    pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {
+        self.scene.set_region_drawn(item, drawn);
+    }
+
     /// What the scene says of its grabs since it was last asked.
     /// `qml::hosted::tests::a_grab_is_held_while_active_and_dismissed_on_request`.
     pub(crate) fn take_grab(&mut self) -> GrabReport {

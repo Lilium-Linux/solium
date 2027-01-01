@@ -142,6 +142,9 @@ SoliumHosting::~SoliumHosting()
             keyboard->detach();
         }
     }
+    for (SoliumAttached *region : regions) {
+        region->detachRegion();
+    }
 }
 
 namespace {
@@ -447,22 +450,6 @@ SoliumCursor *SoliumAttached::cursor()
         m_cursor = new SoliumCursor(this);
     }
     return m_cursor;
-}
-
-void SoliumAttached::setRegion(const QString &region)
-{
-    if (region != m_region) {
-        m_region = region;
-        emit regionChanged();
-    }
-}
-
-void SoliumAttached::setMaterial(const QVariant &material)
-{
-    if (material != m_material) {
-        m_material = material;
-        emit materialChanged();
-    }
 }
 
 void SoliumAttached::send(const QString &action, const QJSValue &data)

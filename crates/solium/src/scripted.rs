@@ -629,6 +629,38 @@ impl Surface {
         self.instances.contains_key(&output.name())
     }
 
+    /// Each instance's monitor and its scene's regions, `None` for a scene
+    /// nothing changed in since they were last read.
+    /// `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
+    pub(crate) fn read_regions(
+        &mut self,
+        each: &mut dyn FnMut(&str, Option<Vec<crate::qml::region::Region>>),
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            for (monitor, regions) in &mut stand.regions {
+                each(monitor, regions.take());
+            }
+            return;
+        }
+        for (monitor, instance) in &mut self.instances {
+            each(monitor, instance.read_regions());
+        }
+    }
+
+    /// Tell an item of one instance whether something is drawn behind it.
+    /// `state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`.
+    pub(crate) fn set_region_drawn(&mut self, monitor: &str, item: u32, drawn: bool) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.told.push((item, drawn));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_drawn(item, drawn);
+        }
+    }
+
     /// Every action its scenes asked for since they were last looked at,
     /// each instance's in order, the instances by their monitors' names
     /// (Ruling 15).
@@ -804,6 +836,10 @@ pub(crate) struct Stand {
     pub(crate) actions: Vec<(String, Json)>,
     /// The shape the scene asks the pointer to be.
     pub(crate) cursor: Option<smithay::input::pointer::CursorIcon>,
+    /// Each monitor's scene's regions, taken once.
+    pub(crate) regions: Vec<(String, Option<Vec<crate::qml::region::Region>>)>,
+    /// What its items were told of what is drawn behind them, in order.
+    pub(crate) told: Vec<(u32, bool)>,
 }
 
 #[cfg(test)]
@@ -819,6 +855,8 @@ impl Stand {
             grab: None,
             inside: |_| false,
             dismissed: 0,
+            regions: Vec::new(),
+            told: Vec::new(),
             hosts: true,
             keyboard: None,
             let_go: 0,

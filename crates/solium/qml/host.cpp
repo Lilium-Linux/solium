@@ -58,6 +58,7 @@
 #include "attached.h"
 #include "icon.h"
 #include "lock.h"
+#include "region.h"
 
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -346,6 +347,10 @@ struct SoliumQmlScene
      * `qml::hosted::tests::a_scene_hosted_on_no_monitor_reads_an_absent_monitor`. */
     QQmlContext *context = nullptr;
     SoliumHosting *hosting = nullptr;
+    /* The names the last read of its regions handed out, and how many it had
+     * then (region.h). */
+    QList<QByteArray> region_names;
+    int region_count = 0;
     /* Whether the root item says how big it is: the compositor never writes
      * its width or height, and reads them instead. The pointer's scene is one.
      * `qml::pointer::tests::a_scene_sized_by_its_root_keeps_its_own_size`. */
@@ -2984,6 +2989,38 @@ extern "C" int solium_qml_scene_ticking(const SoliumQmlScene *scene)
     QHash<const QObject *, TransitionSeen> none;
     Census census{none, true};
     return ticking || animation_running(scene->object, census, census_classes()) ? 1 : 0;
+}
+
+void solium_qml_touched()
+{
+    ++g_dirtied;
+}
+
+extern "C" int solium_qml_scene_read_regions(SoliumQmlScene *scene, SoliumQmlRegion *out, int cap,
+                                             int again)
+{
+    if (scene == nullptr || scene->hosting == nullptr || scene->control == nullptr
+        || scene->quiet) {
+        return -1;
+    }
+    SoliumHosting *hosting = scene->hosting;
+    if (hosting->regions.isEmpty() && scene->region_count == 0) {
+        return -1;
+    }
+    if (again == 0 && !scene->dirty && !hosting->regions_dirty) {
+        return -1;
+    }
+    scene->control->polishItems();
+    scene->region_count = solium_regions_read(hosting, scene->region_names, out, cap);
+    return scene->region_count;
+}
+
+extern "C" void solium_qml_scene_set_region_drawn(SoliumQmlScene *scene, unsigned int id,
+                                                  int drawn)
+{
+    if (scene != nullptr && scene->hosting != nullptr) {
+        solium_regions_drawn(scene->hosting, id, drawn != 0);
+    }
 }
 
 extern "C" int solium_qml_scene_render(SoliumQmlScene *scene)

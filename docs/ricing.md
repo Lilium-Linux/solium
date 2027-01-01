@@ -2544,8 +2544,9 @@ and goes there when its size in device pixels fits the plane, commonly 64 or
 128 pixels a side; there moving the mouse redraws nothing else. A larger one,
 such as this one at `size = 32` on a 2x monitor (104 pixels a side), is
 drawn with everything else where the plane is smaller.
-`Solium.region` and `Solium.material` are accepted, and materials are off
-until [#199](https://github.com/Lilium-Linux/solium/issues/199):
+`Solium.region` and `Solium.material` are accepted, and nothing is drawn
+behind the pointer: a material is a hosted scene's
+([shell-boundary.md](shell-boundary.md#materials)), and here
 `Solium.materialState` reads `"off"`
 (`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
 

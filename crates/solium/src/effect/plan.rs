@@ -53,6 +53,14 @@ pub(crate) struct BoundChain {
 }
 
 impl BoundChain {
+    /// Every pass it runs, its states' included.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = &solium_effects::stage::Step> {
+        self.plan
+            .steps
+            .iter()
+            .chain(self.plan.states.iter().flat_map(|state| state.steps.iter()))
+    }
+
     /// How far beyond its part a slot's box reaches: the further of how far
     /// the chain reads (`reach`) and how far it draws (`bleed`), #375. One
     /// box serves both, because a run draws into the box it reads: a border
@@ -226,6 +234,41 @@ impl Chains {
     /// (`state::tests::a_blur_rule_without_source_binds_and_live_is_refused`).
     /// A T2 chain ends split for its memo ([`BoundChain::split`]).
     pub(crate) fn bind(host: &mut Host, rule: &Rule) -> Result<BoundChain, Problem> {
+        let split = host.memo_split();
+        Self::bind_by(rule, split, &mut |link| {
+            host.bind(&link.effect, &link.params)
+        })
+    }
+
+    /// [`Chains::bind`] of a rule whose links' params alone differ from those
+    /// `was` was bound with: the passes' programs are `was`'s, so nothing is
+    /// read from disk or compiled, and a material's param may move on every
+    /// frame. `None` when a pass is not one of `was`'s, or the rule does not
+    /// bind: then [`Chains::bind`] says why.
+    /// `tests::a_chain_bound_again_with_a_param_moved_keeps_its_programs`.
+    pub(crate) fn bind_again(host: &Host, rule: &Rule, was: &BoundChain) -> Option<BoundChain> {
+        let plain = Problem::error("rules", Path::new("effects.rules"), None, String::new());
+        Self::bind_by(rule, host.memo_split(), &mut |link| {
+            host.bind_known(&link.effect, &link.params, &|step| {
+                was.steps()
+                    .find(|each| {
+                        each.effect == step.effect
+                            && each.frag == step.frag
+                            && each.signature == step.signature
+                    })
+                    .map(|each| (each.key, each.per_part))
+            })
+            .ok_or_else(|| plain.clone())
+        })
+        .ok()
+    }
+
+    /// A rule's chain, each of its links bound by `each`.
+    fn bind_by(
+        rule: &Rule,
+        split: Split,
+        each: &mut dyn FnMut(&super::rules::Link) -> Result<super::host::Bound, Problem>,
+    ) -> Result<BoundChain, Problem> {
         let plain =
             |message: String| Problem::error("rules", Path::new("effects.rules"), None, message);
         let Fill::Chain(links) = &rule.fill else {
@@ -236,7 +279,7 @@ impl Chains {
         let mut opacity = Some(1.0_f64);
         let mut hashed: Vec<u8> = Vec::new();
         for (index, link) in links.iter().enumerate() {
-            let bound = host.bind(&link.effect, &link.params)?;
+            let bound = each(link)?;
             // A link's own `reach` and `bleed` win over its file's (Ruling 5):
             // `rules::tests::a_links_reach_and_bleed_override_the_files`,
             // `tests::a_chain_reaches_as_its_first_link_and_bleeds_as_all_of_them`.
@@ -279,11 +322,7 @@ impl Chains {
             opacity,
             tier,
             params_hash: solium_effects::glsl::content_hash(&[&hashed]),
-            split_by: if rule.memo {
-                host.memo_split()
-            } else {
-                Split::Off
-            },
+            split_by: if rule.memo { split } else { Split::Off },
             cut: rule.cut,
             memo: None,
             memo_keys: Vec::new(),
@@ -345,15 +384,7 @@ impl Chains {
         let mut keys: Vec<u64> = self
             .by_key
             .values()
-            .flat_map(|chain| {
-                chain.plan.steps.iter().chain(
-                    chain
-                        .plan
-                        .states
-                        .iter()
-                        .flat_map(|state| state.steps.iter()),
-                )
-            })
+            .flat_map(BoundChain::steps)
             .map(|step| step.key)
             .collect();
         keys.sort_unstable();
@@ -423,6 +454,10 @@ pub(crate) enum Owner {
     /// A scripted surface's instance on the output of this name.
     Surface(crate::scripted::SurfaceId, String),
     LayerShell(smithay::reexports::wayland_server::backend::ObjectId),
+    /// An item of a scripted surface's instance on the output of this name:
+    /// its number (`qml::region::Region::id`).
+    /// `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
+    Region(crate::scripted::SurfaceId, String, u32),
 }
 
 /// A slot's result, ready to place: the element, and the padded box it covers
@@ -1066,6 +1101,64 @@ mod tests {
         chains.retain_generation(Origin::User, 2);
         assert!(chains.refuse_once(key(0, 2), "failed"), "a new rule set");
         assert_eq!(chains.refused.len(), 1, "the old set's latches stayed");
+    }
+
+    /// **A chain bound again with a param moved keeps its programs** and reads
+    /// no file, which is what lets a material's param move on every frame:
+    /// the effect's shader is gone from the disk and it still binds, its
+    /// value, its reach and its hash the new ones. One whose passes are not
+    /// the same is left to a whole bind.
+    #[test]
+    fn a_chain_bound_again_with_a_param_moved_keeps_its_programs() {
+        let place = scratch("plan-again");
+        folder(
+            &place,
+            "wide",
+            "api = 2\ninputs = [\"backdrop\"]\nreach = \"amount * 2\"\n[params]\namount = { default = 1.0, min = 0.0, max = 9.0 }\nedge = false\n[[stages]]\npass = \"effect.frag\"\n[[stages]]\npass = \"edge.frag\"\nwhen = \"edge\"\n",
+            &[
+                (
+                    "effect.frag",
+                    "vec4 sol_effect(vec2 uv) { return sol_backdrop(uv) * p_amount; }\n",
+                ),
+                (
+                    "edge.frag",
+                    "vec4 sol_effect(vec2 uv) { return sol_tex(uv) * p_amount; }\n",
+                ),
+            ],
+        );
+        let mut host = crate::effect::host::Host::new(crate::effect::host::Library::with(
+            Some(place.clone()),
+            place.join("none"),
+        ));
+        host.want("rules", ["wide".to_owned()]);
+        let rule = |amount: f64, edge: bool| {
+            rules(&format!(
+                r#"{{ {{ match = "*", part = "client", slot = "behind", effect = {{ "wide", amount = {amount:?}, edge = {edge} }} }} }}"#
+            ))
+            .remove(0)
+        };
+        let was = Chains::bind(&mut host, &rule(1.0, false)).expect("binds");
+        std::fs::remove_file(place.join("wide/effect.frag")).expect("removed");
+        let again =
+            Chains::bind_again(&host, &rule(3.0, false), &was).expect("its passes are known");
+        let edged = Chains::bind_again(&host, &rule(3.0, true), &was);
+        let _ = std::fs::remove_dir_all(place);
+        let keys =
+            |chain: &super::BoundChain| chain.steps().map(|each| each.key).collect::<Vec<_>>();
+        assert_eq!(keys(&again), keys(&was));
+        assert_ne!(keys(&again), [0]);
+        assert_eq!((was.reach, again.reach), (2.0, 6.0));
+        assert_ne!(again.params_hash, was.params_hash);
+        assert!(
+            again.plan.steps[0]
+                .uniforms
+                .iter()
+                .any(|(name, value)| name == "amount"
+                    && *value == solium_effects::spec::Value::Number(3.0)),
+            "{:?}",
+            again.plan.steps[0].uniforms
+        );
+        assert!(edged.is_none(), "a pass nobody compiled was taken as known");
     }
 
     /// **A region's own pixels wait for P15**: a titlebar rule whose chain

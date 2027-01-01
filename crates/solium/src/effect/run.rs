@@ -217,12 +217,9 @@ impl Held {
         self.output.as_ref().map(|(_, size)| *size)
     }
 
-    /// Whether the chain failed, latched: wirecheck 12q. The compositor
-    /// reads a run's `Outcome` instead.
-    #[expect(
-        dead_code,
-        reason = "read by wirecheck's case 12q, which includes this file"
-    )]
+    /// Whether the chain failed, latched: wirecheck 12q. What a
+    /// scene's item is told its material came to reads it
+    /// (`Solium::tell_regions`).
     pub(crate) fn failed(&self) -> bool {
         self.failed
     }
