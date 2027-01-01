@@ -1385,7 +1385,7 @@ impl Solium {
         let lifted = monitor::at(&self.space, location)
             .and_then(|output| self.space.output_geometry(&output))
             .and_then(|screen| self.lifted_on(screen));
-        let layered = self.layered(lifted);
+        let layered = self.layered(location, lifted);
         let plain = layered.is_none();
         lifted
             .and_then(|id| self.panes.get(id))
@@ -1403,7 +1403,11 @@ impl Solium {
     /// The panes but `lifted`, topmost first, when their depths put them in
     /// another order than the stack's; `None` when they do not, which is asked
     /// of no window's frame while none is presented and none is in a group.
-    fn layered(&self, lifted: Option<crate::pane::PaneId>) -> Option<Vec<&Pane>> {
+    fn layered(
+        &self,
+        location: Point<f64, Logical>,
+        lifted: Option<crate::pane::PaneId>,
+    ) -> Option<Vec<&Pane>> {
         if self.groups.is_empty() && !self.panes.iter().any(present::transformed) {
             return None;
         }
@@ -1414,6 +1418,7 @@ impl Solium {
             .panes
             .iter()
             .all(|pane| (depth(pane) - *first.get_or_insert_with(|| depth(pane))).abs() < 1e-6)
+            && !(self.effect_settings.depth.is_some() && self.presented.in_space())
         {
             return None;
         }
@@ -1425,7 +1430,46 @@ impl Solium {
             .map(|pane| (pane, depth(pane)))
             .collect();
         crate::render::by_depth(&mut layered);
+        if self.effect_settings.depth.is_some() {
+            self.nearest_at(location, &mut layered);
+        }
         Some(layered.into_iter().map(|(pane, _)| pane).collect())
+    }
+
+    /// Each run of windows in three dimensions, drawn as one scene with depth
+    /// (`crate::scene3d`), in the order the ray through `location` meets
+    /// them: which of two that cross is in front is another on each side of
+    /// the line.
+    /// `tests::real_client::reflow_on_close::scene3d::of_two_windows_that_cross_the_nearer_there_takes_the_press`.
+    fn nearest_at(&self, location: Point<f64, Logical>, layered: &mut [(&Pane, f32)]) {
+        let now = self.clock.now();
+        let met: Vec<Option<f64>> = layered
+            .iter()
+            .map(|(pane, _)| {
+                let drawn = self.drawn_at(pane, self.pane_outer(pane), now);
+                self.in_space(pane, &drawn).then(|| {
+                    self.touched(pane, &drawn, location)
+                        .filter(|touch| drawn.covers(touch.at))
+                        .map_or(f64::MIN, |touch| {
+                            touch.near + f64::from(crate::render::lift_of(&drawn))
+                        })
+                })
+            })
+            .collect();
+        let mut from = 0;
+        while from < met.len() {
+            let run = met[from..].iter().take_while(|near| near.is_some()).count();
+            if run > 1 {
+                let mut order: Vec<usize> = (from..from + run).collect();
+                // Within a hair of each other they are on one plane, in the
+                // order they are drawn in.
+                let near = |at: usize| (met[at].unwrap_or(f64::MIN) * 8.0).round();
+                order.sort_by(|a, b| near(*b).total_cmp(&near(*a)));
+                let sorted: Vec<(&Pane, f32)> = order.iter().map(|at| layered[*at]).collect();
+                layered[from..from + run].copy_from_slice(&sorted);
+            }
+            from += run.max(1);
+        }
     }
 
     /// Who a press at `location` would belong to.

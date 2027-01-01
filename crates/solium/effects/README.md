@@ -694,8 +694,24 @@ vec3 sol_mesh(vec2 uv) {
 At progress 0 every depth must be 0, as every point must be where the window
 is. A window that folds over itself draws what is nearer the viewer over what
 is farther, sorted by the mesh's triangles: two that pass through each other
-are not cut where they meet. Under a `sol.present` that tilts the window with
+are cut where they meet only with [`effects.depth`](#windows-that-cross). Under a `sol.present` that tilts the window with
 a `perspective` of its own, the depth is seen from the nearer of the two.
+
+### Windows that cross
+
+Windows and scenes in three dimensions, tilted, posed by a group or bent by a
+mesh with a depth, are drawn one over the other, the nearest last. Two that
+pass through each other are then drawn as if they did not. `depth = true`
+in `sol.effects`, `effects.depth` of the default configuration, draws every
+run of them, with nothing flat between, as one scene with a depth buffer: each
+pixel is the nearest window's there, a ball stands in front of the wall it is
+before and a folded window covers itself. What is see-through is drawn over
+what is solid, the farthest first, so two see-through windows that cross are
+each drawn whole over the other's pixels; one with glass behind it is solid in
+its own shape. `depth = { samples = 8 }` takes eight samples of a pixel where
+`true` takes four, which smooth the line two windows meet in and every edge of
+the scene. A run in which nothing can cross anything is drawn as without it,
+and no buffer is held while there is none.
 
 ### Clicks on a bent window
 

@@ -86,6 +86,7 @@ mod scenario;
 mod screencopy;
 mod screensaver;
 mod script;
+mod scene3d;
 mod scripted;
 mod services;
 mod session;

@@ -208,9 +208,26 @@ pub(crate) struct Beneath {
     /// too: what of the window it has burnt away, it has of the glass.
     pixels: Option<crate::warp::Pixels>,
     seen: Option<super::element::Seen>,
+    share: Option<crate::scene3d::Share>,
 }
 
 impl Beneath {
+    /// The same, which may share a scene with depth, its window's share.
+    pub(crate) fn sharing(self, share: crate::scene3d::Share) -> Self {
+        Self {
+            share: Some(share),
+            ..self
+        }
+    }
+
+    pub(crate) const fn share(&self) -> Option<crate::scene3d::Share> {
+        self.share
+    }
+
+    pub(crate) const fn mesh(&self) -> &Mesh {
+        &self.mesh
+    }
+
     pub(crate) fn new(
         under: &Under,
         mesh: Mesh,
@@ -231,6 +248,7 @@ impl Beneath {
             program,
             pixels: None,
             seen: under.seen.clone(),
+            share: None,
         }
     }
 

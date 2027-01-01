@@ -124,13 +124,31 @@ varying highp vec3 v_uvq;
 // Where the vertex is in the frame's own pixels, for what is drawn beneath a
 // window through its effect: linear on the screen, as a backdrop is.
 varying highp vec2 v_screen;
+// What a scene in three dimensions gives each of its members (`SCENE_ATTRIBUTES`):
+// how deep the vertex is, which half of its pixels is drawn, and what its
+// back is painted with. Nothing gives them anywhere else, and an attribute
+// nothing gives is (0, 0, 0, 1), which is none of it.
+attribute float sol_near;
+attribute float sol_cut;
+attribute vec4 sol_behind;
+varying highp float v_cut;
+varying highp vec4 v_behind;
 void main() {
     vec3 clip = projection * vec3(position, 1.0);
-    gl_Position = vec4(clip.xy, 0.0, 1.0);
+    gl_Position = vec4(clip.xy, sol_near, 1.0);
     v_screen = position;
     v_uvq = uvq;
+    v_cut = sol_cut;
+    v_behind = sol_behind;
 }
 ";
+
+/// Where a program drawn in a scene in three dimensions has the attributes
+/// the scene gives: the same in every one, so a scene sets them once whatever
+/// draws next. Every program made from [`WARP_VERTEX`] binds them before it
+/// is linked.
+pub const SCENE_ATTRIBUTES: [(u32, &std::ffi::CStr); 3] =
+    [(7, c"sol_near"), (6, c"sol_cut"), (5, c"sol_behind")];
 
 /// The warp's: the same divide its own fragment shader does
 /// (`warp/gl.rs`), so one `.frag` runs in either host.
@@ -145,6 +163,8 @@ uniform vec4 sol_beneath_radii;
 uniform vec2 sol_beneath_size;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
+varying highp float v_cut;
+varying highp vec4 v_behind;
 void main() {
     vec2 uv = v_uvq.xy / v_uvq.z;
     if (sol_beneath > 0.5) {
@@ -158,9 +178,15 @@ void main() {
         vec2 px = uv * sol_beneath_size - sol_beneath_rect.xy;
         float inside = clamp(0.5 - sol_sdf_rrect(px, sol_beneath_rect.zw, sol_beneath_radii), 0.0, 1.0);
         gl_FragColor = texture2D(sol_beneath_sampler, v_screen * sol_beneath_map.xy + sol_beneath_map.zw) * (alpha * inside * kept);
-        return;
+    } else {
+        gl_FragColor = sol_effect(uv) * alpha;
+        if (v_behind.a < 1.0) {
+            gl_FragColor.rgb = mix(v_behind.rgb * gl_FragColor.a, gl_FragColor.rgb, v_behind.a);
+        }
     }
-    gl_FragColor = sol_effect(uv) * alpha;
+    if (v_behind.a > 1.5 || (v_cut != 0.0 && (gl_FragColor.a >= 0.996) == (v_cut > 0.0))) {
+        discard;
+    }
 }
 ";
 

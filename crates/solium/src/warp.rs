@@ -41,7 +41,7 @@ use smithay::{
 use crate::mat4::Mat4;
 
 mod gl;
-pub(crate) use gl::{BeneathProgram, Draw, Program, bind_texture, scissor_box, triangles};
+pub(crate) use gl::{BeneathProgram, Draw, Program, bind_texture, link, scissor_box, triangles};
 
 /// One corner: where it lands, and its projective weight.
 #[derive(Clone, Copy, Debug)]
@@ -97,9 +97,27 @@ pub(crate) struct Warp {
     /// The effects that move on their own in its texture, marked as it is
     /// drawn (#210).
     seen: crate::effect::element::Watch,
+    /// What it brings to a scene with depth, if it may be in one.
+    share: Option<crate::scene3d::Share>,
 }
 
 impl Warp {
+    /// The same warp, which may share a scene with depth (`crate::scene3d`).
+    pub(crate) fn sharing(self, share: crate::scene3d::Share) -> Self {
+        Self {
+            share: Some(share),
+            ..self
+        }
+    }
+
+    pub(crate) const fn share(&self) -> Option<crate::scene3d::Share> {
+        self.share
+    }
+
+    pub(crate) const fn mesh(&self) -> &Mesh {
+        &self.mesh
+    }
+
     /// Draw `texture` through `mesh`, with `program`.
     pub(crate) fn new(
         id: Id,
@@ -124,6 +142,7 @@ impl Warp {
             pixels: None,
             old: None,
             seen: crate::effect::element::Watch::default(),
+            share: None,
         }
     }
 
@@ -366,9 +385,7 @@ impl Mesh {
     }
 }
 
-#[cfg(test)]
 impl Mesh {
-    /// Its vertices, for the tests of where a mesh lands.
     pub(crate) fn vertices(&self) -> &[Corner] {
         &self.vertices
     }

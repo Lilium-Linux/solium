@@ -26,12 +26,23 @@ precision highp float;
 uniform sampler2D tex;
 uniform float alpha;
 varying highp vec3 v_uvq;
+varying highp float v_cut;
+varying highp vec4 v_behind;
 void main() {
     // The divide is the perspective correction: without it the texture is
     // interpolated affinely across each triangle and creases along the
     // diagonal they share.
     vec2 uv = v_uvq.xy / v_uvq.z;
     gl_FragColor = texture2D(tex, uv) * alpha;
+    // Its back, where that is painted or not drawn (`Warp::draw`), and the
+    // half of a scene's pixels this pass leaves to the other
+    // (`scene3d::Scene`).
+    if (v_behind.a < 1.0) {
+        gl_FragColor.rgb = mix(v_behind.rgb * gl_FragColor.a, gl_FragColor.rgb, v_behind.a);
+    }
+    if (v_behind.a > 1.5 || (v_cut != 0.0 && (gl_FragColor.a >= 0.996) == (v_cut > 0.0))) {
+        discard;
+    }
 }
 ";
 
@@ -172,11 +183,16 @@ varying highp vec3 v_uvq;
 // Where the vertex is in the frame's own pixels: what the backdrop is
 // sampled at, linear on the screen as it should be.
 varying highp vec2 v_screen;
+// As `solium_effects::glsl::WARP_VERTEX` has them.
+attribute float sol_near;
+attribute float sol_cut;
+varying highp float v_cut;
 void main() {
     vec3 clip = projection * vec3(position, 1.0);
-    gl_Position = vec4(clip.xy, 0.0, 1.0);
+    gl_Position = vec4(clip.xy, sol_near, 1.0);
     v_uvq = uvq;
     v_screen = position;
+    v_cut = sol_cut;
 }
 ";
 
@@ -191,6 +207,7 @@ uniform vec2 mask_size;
 uniform float erase;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
+varying highp float v_cut;
 void main() {
     // Where the fragment is in the pane's own capture: the mesh's texture
     // coordinate, divided for perspective as the warp divides it, then
@@ -211,6 +228,9 @@ void main() {
     // The backdrop where the fragment itself is: a memo spans the monitor,
     // a T2 result its place's box (ScreenMap).
     gl_FragColor = texture2D(tex, v_screen * screen_map.xy + screen_map.zw) * (alpha * coverage);
+    if (v_cut != 0.0 && (gl_FragColor.a >= 0.996) == (v_cut > 0.0)) {
+        discard;
+    }
 }
 ";
 
@@ -478,7 +498,7 @@ pub(crate) unsafe fn triangles(
 ///
 /// # Safety
 /// A GL context is current: inside `with_context`.
-unsafe fn link(
+pub(crate) unsafe fn link(
     gl: &ffi::Gles2,
     (vertex, fragment): (&str, &str),
     what: (&'static str, &'static str, &'static str),
@@ -490,6 +510,9 @@ unsafe fn link(
         let id = gl.CreateProgram();
         gl.AttachShader(id, vertex);
         gl.AttachShader(id, fragment);
+        for (at, name) in solium_effects::glsl::SCENE_ATTRIBUTES {
+            gl.BindAttribLocation(id, at, name.as_ptr().cast());
+        }
         gl.LinkProgram(id);
         gl.DeleteShader(vertex);
         gl.DeleteShader(fragment);

@@ -20,6 +20,7 @@ pub(crate) const KEYS: &[&str] = &[
     "load",
     "on",
     "perspective",
+    "depth",
 ];
 
 /// Everything under `effects` that is not a rule or a transition.
@@ -63,6 +64,40 @@ pub(crate) struct Settings {
     /// pixels, where a mesh gives its points a depth.
     /// `tests::on_and_perspective_are_read_and_refused_at_their_keys`.
     pub(crate) perspective: f64,
+    /// `effects.depth`: whether what shares a scene in three dimensions
+    /// covers each other pixel by pixel, and by how many samples of each;
+    /// `None` is `false`.
+    /// `tests::depth_is_true_false_or_its_samples`.
+    pub(crate) depth: Option<u8>,
+}
+
+/// How many samples of a pixel a scene with depth is drawn with unless it
+/// says: what smooths the line where two windows cross.
+const SAMPLES: u8 = 4;
+
+/// `effects.depth`: `false`, `true`, or `{ samples = 1, 2, 4 or 8 }`.
+fn depth(options: &Doc) -> Result<Option<u8>, String> {
+    const SHAPE: &str = "`effects.depth` is true, false or { samples = 1, 2, 4 or 8 }";
+    match options.field("depth") {
+        None | Some(Doc::Bool(false)) => Ok(None),
+        Some(Doc::Bool(true)) => Ok(Some(SAMPLES)),
+        Some(tree @ Doc::Table(_)) => {
+            known(tree, ".depth", &["samples"])?;
+            match tree.field("samples") {
+                None => Ok(Some(SAMPLES)),
+                Some(samples) => [1_u8, 2, 4, 8]
+                    .into_iter()
+                    .find(|each| match samples {
+                        Doc::Int(int) => *int == i64::from(*each),
+                        Doc::Num(number) => (number - f64::from(*each)).abs() < f64::EPSILON,
+                        _ => false,
+                    })
+                    .map(Some)
+                    .ok_or_else(|| SHAPE.to_owned()),
+            }
+        }
+        Some(_) => Err(SHAPE.to_owned()),
+    }
 }
 
 /// What `effects.client_blur` is when nothing says: the shipped `blur`.
@@ -125,6 +160,7 @@ impl Default for Settings {
             client_blur: client_blur_default(),
             on: crate::effect::transitions::Transitions::default(),
             perspective: crate::present::LENS,
+            depth: None,
         }
     }
 }
@@ -441,6 +477,7 @@ pub(crate) fn parse(options: &Doc) -> Result<Settings, String> {
     Ok(Settings {
         on,
         perspective,
+        depth: depth(options)?,
         limits: Limits { params },
         present: Present { failed, on_reload },
         load: wanted,
@@ -698,5 +735,26 @@ mod tests {
             let refused = super::parse(&tree(lua)).expect_err(lua);
             assert!(refused.contains(says), "{lua}: {refused}");
         }
+    }
+
+    /// **`effects.depth` is off unless it says**, `true` for four samples a
+    /// pixel, or as many as it names.
+    #[test]
+    fn depth_is_true_false_or_its_samples() {
+        for (lua, want) in [
+            ("{}", None),
+            ("{ depth = false }", None),
+            ("{ depth = true }", Some(4)),
+            ("{ depth = {} }", Some(4)),
+            ("{ depth = { samples = 8 } }", Some(8)),
+        ] {
+            assert_eq!(super::parse(&tree(lua)).expect(lua).depth, want, "{lua}");
+        }
+        for lua in ["{ depth = 3 }", "{ depth = { samples = 3 } }"] {
+            let refused = super::parse(&tree(lua)).expect_err(lua);
+            assert!(refused.contains("`effects.depth` is"), "{refused}");
+        }
+        let refused = super::parse(&tree("{ depth = { sample = 4 } }")).expect_err("a typo");
+        assert!(refused.contains("sample"), "{refused}");
     }
 }

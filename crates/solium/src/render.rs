@@ -75,6 +75,8 @@ render_elements! {
         smithay::backend::renderer::element::texture::TextureRenderElement<GlesTexture>,
     >,
     Warped = crate::warp::Warp,
+    /// What shares one scene in three dimensions, drawn with a depth buffer.
+    Scene = crate::scene3d::Scene,
     /// A surface drawn straight, with no rescale wrapper: the offscreen pass
     /// draws at real size, so there is nothing to scale.
     Window2 = WaylandSurfaceRenderElement<GlesRenderer>,
@@ -347,14 +349,22 @@ impl Posed {
     fn element(&self, screen: Rectangle<i32, Logical>, scale: f64) -> Option<Element> {
         let (texture, program, id, commit) = self.drawn.as_ref()?;
         let mesh = posed_mesh(screen, &self.frame, scale)?;
-        Some(Element::Warped(crate::warp::Warp::new(
-            id.clone(),
-            *commit,
-            texture.clone(),
-            mesh,
-            self.frame.opacity,
-            *program,
-        )))
+        Some(Element::Warped(
+            crate::warp::Warp::new(
+                id.clone(),
+                *commit,
+                texture.clone(),
+                mesh,
+                self.frame.opacity,
+                *program,
+            )
+            // No window has a number so high.
+            .sharing(share_of(
+                u64::MAX - u64::from(self.surface.number()),
+                &self.frame,
+                false,
+            )),
+        ))
     }
 }
 
@@ -1469,6 +1479,7 @@ pub(crate) fn prepare(
     let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
     state.memory_report();
     crate::colour::prepare(state, renderer);
+    state.scene3d.begin(renderer);
     // What the pointer is standing on can change without the pointer moving --
     // a window slides under it, a mode opens -- and there is no input event for
     // that. Asked here rather than in `Solium::settle`, which runs *after* the
@@ -6994,7 +7005,36 @@ pub(crate) fn elements(
         None => listed.into_iter().map(Walked::Stacked).for_each(&mut draw),
     }
 
+    let elements = match (state.effect_settings.depth, output.as_ref()) {
+        (Some(samples), Some(output)) => {
+            state
+                .scene3d
+                .gather(elements, &output.name(), samples)
+        }
+        _ => elements,
+    };
     state.colour.described(elements)
+}
+
+/// What a picture drawn as `frame` brings to a scene with depth: its
+/// owner, and how far a present's `z` lifts it past where its matrix has it.
+/// `tests::a_present_lifts_a_picture_past_where_its_pose_has_it`.
+fn share_of(owner: u64, frame: &present::Frame, deep: bool) -> crate::scene3d::Share {
+    crate::scene3d::Share {
+        owner,
+        lift: lift_of(frame),
+        deep,
+    }
+}
+
+/// How far `frame`'s depth is past the one its matrix gives its middle.
+pub(crate) fn lift_of(frame: &present::Frame) -> f32 {
+    let w = frame.matrix.homogeneous(0.0, 0.0, 0.0)[2];
+    if w > 0.0 {
+        frame.z - frame.matrix.depth(0.0, 0.0, 0.0) / w
+    } else {
+        0.0
+    }
 }
 
 /// One entry of [`stacked`] as elements, pushed onto `elements`:
@@ -7402,6 +7442,14 @@ fn push_warp(
         // pane. Popups first, nearer the front:
         // `tests::a_warped_panes_popups_are_in_front_of_it`, and
         // `dev/present-check.sh`'s `menu` case through the real draw.
+        let share = share_of(
+            pane.get(),
+            &frame,
+            warped
+                .grid
+                .as_ref()
+                .is_some_and(|grid| !grid.depths.is_empty()),
+        );
         let mut pane_warp = Some((id, texture, pane_mesh));
         for piece in WARP_ORDER {
             match piece {
@@ -7428,7 +7476,8 @@ fn push_warp(
                                 frame.client_alpha(),
                                 over.program,
                             )
-                            .with_pixels(over.pixels.clone()),
+                            .with_pixels(over.pixels.clone())
+                            .sharing(share),
                         ));
                     }
                 }
@@ -7454,7 +7503,8 @@ fn push_warp(
                                     .get(pane)
                                     .and_then(|held| held.captures().earlier()),
                             )
-                            .holding(warped.seen.clone()),
+                            .holding(warped.seen.clone())
+                            .sharing(share),
                         ));
                         // Beneath the warp, in its capture's order, through
                         // its mesh, each fragment reading the backdrop where
@@ -7486,7 +7536,8 @@ fn push_warp(
                                         frame.opacity,
                                         beneath,
                                     )
-                                    .with_pixels(warped.pixels.clone()),
+                                    .with_pixels(warped.pixels.clone())
+                                    .sharing(share),
                                 ));
                             }
                         }
@@ -13617,6 +13668,30 @@ pub(crate) mod tests {
         fn sweep(&mut self) {
             self.did.push("sweep".to_owned());
         }
+    }
+
+    /// **A present's `z` lifts a picture past where its matrix has it**, and a
+    /// pose's own depth, which its frame's `z` counts too, is not counted
+    /// twice.
+    #[test]
+    fn a_present_lifts_a_picture_past_where_its_pose_has_it() {
+        let rect = smithay::utils::Rectangle::new((100, 100).into(), (400, 300).into());
+        let lifted = crate::present::Frame {
+            z: 40.0,
+            matrix: crate::mat4::Mat4::rotate_y(0.4),
+            ..crate::present::Frame::real(rect)
+        };
+        assert!((super::lift_of(&lifted) - 40.0).abs() < 1e-3);
+        let posed = crate::group::Shift::NONE
+            .posed(crate::group::Pose {
+                translate: [0.0, 0.0, -700.0],
+                perspective: 1000.0,
+                origin: [960.0, 540.0, 0.0],
+                ..crate::group::Pose::NONE
+            })
+            .apply(crate::present::Frame::real(rect));
+        assert!(posed.z < -100.0, "{}", posed.z);
+        assert!(super::lift_of(&posed).abs() < 0.5, "{}", super::lift_of(&posed));
     }
 
     /// **`prepare` compiles first, and builds the warp and `over` jobs only

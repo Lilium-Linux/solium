@@ -172,6 +172,9 @@ impl Program {
             gl.AttachShader(id, vs);
             gl.AttachShader(id, fs);
             gl.BindAttribLocation(id, 0, c"position".as_ptr().cast());
+            for (at, name) in solium_effects::glsl::SCENE_ATTRIBUTES {
+                gl.BindAttribLocation(id, at, name.as_ptr().cast());
+            }
             gl.LinkProgram(id);
             gl.DeleteShader(vs);
             gl.DeleteShader(fs);

@@ -255,6 +255,32 @@ fn the_nearest_of_two_posed_windows_takes_the_press() {
     assert_eq!(on(&desk, (450.0, 500.0)), Some(below.pane));
 }
 
+/// **Of two windows that cross, the nearer there takes the press**, on each
+/// side of the line they cross at, with `effects.depth`; without it the one
+/// drawn over the other has both sides.
+#[test]
+fn of_two_windows_that_cross_the_nearer_there_takes_the_press() {
+    let mut desk = desk();
+    let below = floating(&mut desk, (400, 200), (800, 600));
+    let above = floating(&mut desk, (400, 200), (800, 600));
+    let turned = |angle: f32| Mat4::rotate_y(angle).then(Mat4::perspective(1600.0));
+    tilt(&mut desk, &below, turned(0.5), 0.0);
+    tilt(&mut desk, &above, turned(-0.5), 0.0);
+    let on = |desk: &Desk, x: f64| {
+        desk.state
+            .window_under((x, 500.0).into())
+            .and_then(|(window, _)| desk.state.panes.id_of(&window))
+    };
+    let (left, right) = (600.0, 1000.0);
+    assert_eq!((on(&desk, left), on(&desk, right)), (Some(above.pane), Some(above.pane)));
+    desk.state.effect_settings.depth = Some(4);
+    let sides = (on(&desk, left), on(&desk, right));
+    assert!(
+        sides == (Some(above.pane), Some(below.pane)) || sides == (Some(below.pane), Some(above.pane)),
+        "{sides:?}"
+    );
+}
+
 fn pose(desk: &mut Desk, name: &str, member: Member, pose: Pose, backface: bool) {
     let now = desk.state.clock.now();
     desk.state.groups.declare(

@@ -68,6 +68,11 @@ use std::{
 pub(crate) struct SurfaceId(u32);
 
 impl SurfaceId {
+    /// Its number, which no other surface of the session has.
+    pub(crate) const fn number(self) -> u32 {
+        self.0
+    }
+
     /// For tests in other modules, which need an id without a live surface
     /// behind it. Nothing outside a test should be inventing one of these:
     /// [`Surfaces::id_of`] is where they come from.

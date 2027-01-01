@@ -483,6 +483,8 @@ pub(crate) struct Solium {
     /// What clients say their pixels mean, and which monitors are in HDR
     /// (#250). See `colour.rs`.
     pub(crate) colour: crate::colour::Colour,
+    /// What is drawn with a depth buffer (`effects.depth`).
+    pub(crate) scene3d: crate::scene3d::Scenes,
     /// `ext-workspace-v1`: the declared workspaces, for a shell that is its
     /// own program (#60). See `ext_workspace.rs`.
     pub(crate) ext_workspaces: crate::ext_workspace::ExtWorkspaces,
@@ -1661,6 +1663,7 @@ impl Solium {
             screencopy_state: crate::screencopy::ScreencopyState::new::<Self>(&display_handle),
             background_effect: crate::background_effect::BackgroundEffect::new(&display_handle),
             colour: crate::colour::Colour::new(&display_handle),
+            scene3d: crate::scene3d::Scenes::default(),
             ext_workspaces: {
                 // River's window management globals, beside the other
                 // window-management protocol: a window manager written for

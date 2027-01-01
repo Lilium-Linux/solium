@@ -2569,6 +2569,13 @@ local defaults = {
         -- in logical pixels (100 to 100000): nearer bends it harder to the
         -- eye. A link or a deform may say its own.
         perspective = 1400,
+        -- Whether windows and scenes drawn in three dimensions, one after
+        -- another with nothing flat between, cover each other pixel by pixel:
+        -- two that cross are cut where they meet. Without it each is drawn
+        -- whole over the one behind it. `{ samples = 8 }` smooths the line
+        -- they meet in more than the 4 of `true` (1, 2, 4 or 8). Nothing is
+        -- held while nothing is in three dimensions.
+        depth = false,
         -- What T2 effects read as the backdrop: a sharp picture of these
         -- layers, per monitor, rebuilt only when it changes. It always holds
         -- "background"; "bottom" beside it adds desktop widgets, at the cost
