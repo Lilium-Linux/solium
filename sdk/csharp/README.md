@@ -3,8 +3,9 @@
 `Solium.Wm` is what a window manager in C# is built on: the protocol's
 types, the connection to the compositor, and the conversation kept for you.
 [`Tiny`](Tiny/Program.cs) is a whole window manager on it, in about a hundred
-lines, and [`examples/bad-apple`](../../examples/bad-apple/README.md) is a
-larger one.
+lines, and [`examples/bad-apple`](../../examples/bad-apple/README.md),
+[`examples/space`](../../examples/space/README.md) and
+[`examples/weight`](../../examples/weight/README.md) are larger ones.
 
 ```csharp
 using System.Collections.Generic;
@@ -51,9 +52,10 @@ how that reads in C#.
 | | |
 |---|---|
 | The protocol's types | `Command`, `Event`, `Window`, `Place` and the rest. They are not written here: protobuf's own generator writes them from [`solium_wm.proto`](../../crates/wm-protocol/proto/solium_wm.proto) when the project is built. |
-| `WindowManager` | The conversation: the handshake, every batch answered once and in order, a reload, the goodbye. You write `Setup` and `Handle`. `Changing` shows a change before it is taken, `Submit` sends commands no batch asked for, and `Ask` asks the compositor a question. |
+| `WindowManager` | The conversation: the handshake, every batch answered once and in order, a reload, the goodbye. You write `Setup` and `Handle`. `Changing` shows a change before it is taken, `Submit` sends commands no batch asked for, `Ask` asks the compositor a question, and `StateOf` where a body is. |
 | `Desktop` | Your copy of the desktop, kept current from each batch before `Handle` is called: `Windows`, `Stacking`, `Monitors`, `WorkArea`, `Focused`, `PointerWindow` and the rest. |
-| `Commands` | The commands written most, each in one call: `Bind`, `Listen`, `Configure`, `Place`, `Stack`, `Border`, `StartOperation`, `Focus`, `Close`, `Spawn`, `Every`. Every other command is written as its type has it. |
+| `Commands` | The commands written most, each in one call: `Bind`, `Listen`, `Configure`, `Place`, `Stack`, `Border`, `StartOperation`, `Focus`, `Close`, `Spawn`, `Every`, and for windows with weight `World`, `Body`, `Push` and `BodyGone`. `FrameClock` asks for a monitor's frames. Every other command is written as its type has it. |
+| `Bodies` | What a body is made of: whose it is (`Window`, `Group`) and its springs (`ToPoint`, `ToPointer`, `ToBody`). |
 | `Document` | A settings section from an object: `Commands.Configure("idle", new { lock_after = 0 })`. |
 | `Connection` | The socket and its frames, for a program that wants to keep the conversation itself. |
 
