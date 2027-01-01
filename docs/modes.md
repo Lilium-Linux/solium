@@ -571,7 +571,7 @@ token such as a notification you clicked hands it, and it comes after the
 compositor has answered. Any client can make a token, so one counts only with
 your hand behind it (#136): Solium's own, for a program it started, a
 notification's action or a tray item, or a client's made with the serial of a
-key or a press it was given, no older than `focus.activation_timeout` and with
+key or a press it was given, no older than `focus.activation_timeout`, with
 nothing pressed in another application since. Any other leaves the keyboard
 where it is, marks the window `urgent`, and you hear why `"refused"`. For one
 that counts the answer is the same whoever made it: a window

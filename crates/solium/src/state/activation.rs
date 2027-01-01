@@ -13,10 +13,14 @@
 //!
 //! The tokens Solium makes itself, for a program it starts, a notification's
 //! action and a tray item's, name no client, and need no serial: the user's
-//! hand is why they were made.
+//! hand is why they were made. They go stale as well, but not for a short
+//! `activation_timeout`, which is about applications asking by themselves:
+//! with `0`, a click on a notification still brings its window forward.
 //!
 //! A popup's grab is the keyboard as well, so one from a window without the
-//! keyboard is held to the same question ([`Solium::grab_by_hand`]).
+//! keyboard is held to the same question ([`Solium::grab_by_hand`]), but for
+//! that setting: a bar's menu is opened by a press in a surface that never has
+//! the keyboard.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -147,7 +151,13 @@ impl Solium {
         } else {
             self.hand.released(client.as_ref(), serial, now);
         }
-        self.hand.forget(now, self.activation_timeout);
+        self.hand.forget(now, self.patience());
+    }
+
+    /// How long what the user did is good for where no application is asking to
+    /// be brought forward: `activation_timeout`, and no less than its default.
+    fn patience(&self) -> Duration {
+        self.activation_timeout.max(ACTIVATION_TIMEOUT)
     }
 
     /// The keyboard goes to `surface`, and `source` is why. Only what the user
@@ -178,7 +188,7 @@ impl Solium {
             // Solium's own. It is as old as the press it was made for, and one
             // a program never used is left to its children, who get to bring
             // nothing forward with it an hour later.
-            (None, _) => data.timestamp.elapsed() <= self.activation_timeout,
+            (None, _) => data.timestamp.elapsed() <= self.patience(),
             // And not while a scene holds the keyboard, which is being typed
             // into whatever client was pressed in before it.
             (Some(client), Some((serial, _))) => {
@@ -209,7 +219,7 @@ impl Solium {
         focused.as_ref() == Some(root)
             || client_of(Some(root)).is_some_and(|client| {
                 self.hand
-                    .holds(&client, serial, self.clock.now(), self.activation_timeout)
+                    .holds(&client, serial, self.clock.now(), self.patience())
             })
     }
 

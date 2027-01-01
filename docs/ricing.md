@@ -2773,7 +2773,8 @@ pressed in it: a link clicked in a chat opens the browser with the keyboard,
 and a program that asks by itself is marked urgent and waits (#136).
 `focus.activation_timeout` is how long after the press it may still ask, in
 milliseconds: 10000, and `0` is never. Programs you launch, notifications you
-click and tray items are not held to it. A window an application *opens* takes
+click and tray items are not applications asking by themselves, and still bring
+their windows forward with `0`. A window an application *opens* takes
 the keyboard as ever; a rule's `focus = false`, below, is for the one that
 should not.
 

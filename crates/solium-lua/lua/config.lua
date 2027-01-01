@@ -1118,7 +1118,8 @@ local defaults = {
         -- link clicked in a chat (#136). An application asking later, or with
         -- nothing of yours behind it, or once you have pressed something in
         -- another, leaves the keyboard where it is, and its window is marked
-        -- `urgent` instead. `0` is never. A new window is not asked about: it
+        -- `urgent` instead. `0` is never, and a notification or a tray item you
+        -- click still brings its window forward. A new window is not asked about: it
         -- takes the keyboard as it opens, unless a rule says `focus = false`
         -- (`windows.rules`).
         -- `a_token_a_client_mints_itself_does_not_take_the_keyboard`,

@@ -317,6 +317,9 @@ impl Solium {
             return Claimed::Arrived;
         }
 
+        let covered = self
+            .real_geometry(&window)
+            .and_then(|real| self.output_of(real));
         if let Some(held) = self.panes.get_mut(pane) {
             held.adopt(window.clone());
             // Claimed by its token: it is the application's whatever it is,
@@ -340,7 +343,7 @@ impl Solium {
         // there, beside the room the layout had made for it.
         // `asking::a_window_claimed_by_its_token_takes_the_slot_kept_for_it`.
         // Its first frame has been drawn, so the hold's patience runs now.
-        self.take_slot(pane);
+        self.take_slot_as_it_is(pane, &window, covered);
         self.arrival_drawn(pane, self.clock.now());
         self.trigger_close(wrong);
         tracing::debug!(
@@ -438,6 +441,44 @@ impl Solium {
             size_window(&window, slot);
             self.map_stacked(window.clone(), slot.loc, false);
             self.hold_arrival(id, &window, self.clock.now());
+        }
+    }
+
+    /// [`Self::take_slot`], for a window that has been shown somewhere already
+    /// and may have gone fullscreen there, on `covered`, or maximised: a game
+    /// goes on covering its monitor, with the slot as its way back. A
+    /// maximised one is let into a tile, as one its client asks for in a tile
+    /// is, and is maximised again where there is none.
+    /// `asking::a_window_claimed_while_it_covers_its_monitor_goes_on_covering_it`.
+    fn take_slot_as_it_is(
+        &mut self,
+        id: crate::pane::PaneId,
+        window: &Window,
+        covered: Option<Output>,
+    ) {
+        let states = window_state::states(window);
+        let Some((slot, tiled)) = self
+            .panes
+            .get(id)
+            .map(|pane| (pane.slot(), pane.placed().is_some()))
+        else {
+            return;
+        };
+        if states.fullscreen {
+            window_state::write_fullscreen(window, false);
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.set_restore(Some(slot));
+            }
+            self.map_stacked(window.clone(), slot.loc, false);
+            self.fullscreen(window, covered);
+            return;
+        }
+        if states.maximized {
+            window_state::write_maximized(window, false);
+        }
+        self.take_slot(id);
+        if states.maximized && !tiled {
+            self.maximize_toggled(window, window_state::Asker::Client);
         }
     }
 

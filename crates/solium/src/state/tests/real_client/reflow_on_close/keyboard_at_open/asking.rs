@@ -229,24 +229,99 @@ fn a_token_solium_made_takes_the_keyboard_without_a_serial() {
         Some(window_of(&desk, asking.pane))
     );
 
-    let (mut desk, working, asking) = two_windows();
+    // `0` is that no application brings itself forward, and a notification
+    // the user clicked is not one that did.
+    let (mut desk, _working, asking) = two_windows();
     desk.state.activation_timeout = Duration::ZERO;
     let token = genuine_token(&mut desk);
     std::thread::sleep(Duration::from_millis(2));
     activates(&mut desk, &asking.surface, &token);
     assert_eq!(
         desk.state.focused_window(),
+        Some(window_of(&desk, asking.pane)),
+        "`activation_timeout = 0` made a click on a notification worth nothing"
+    );
+
+    let (mut desk, working, asking) = two_windows();
+    let old = std::time::Instant::now()
+        .checked_sub(Duration::from_secs(11))
+        .expect("the machine has been up for longer");
+    let (token, _) = desk
+        .state
+        .activation_state
+        .create_external_token(XdgActivationTokenData {
+            timestamp: old,
+            ..XdgActivationTokenData::default()
+        });
+    let token = token.as_str().to_owned();
+    activates(&mut desk, &asking.surface, &token);
+    assert_eq!(
+        desk.state.focused_window(),
         Some(working),
-        "a token older than `activation_timeout` was honoured"
+        "a token a program was left with long ago was honoured"
     );
 }
 
+/// **A finger's serials count, the one it lifts with as well.**
+#[test]
+fn a_token_with_the_serial_of_a_touch_takes_the_keyboard() {
+    for lifted in [false, true] {
+        let (mut desk, working, asking) = two_windows();
+        let _touch = desk.client.seat_touch(&desk.qh);
+        desk.pump();
+        let at = desk
+            .state
+            .space
+            .element_location(&working)
+            .expect("the window is mapped");
+        let at = (f64::from(at.x) + 32.0, f64::from(at.y) + 32.0);
+        let region = crate::monitor::union(&desk.state.space).expect("a monitor");
+        crate::synth::touch_down(&mut desk.state, region, 0, at, 10);
+        crate::synth::touch_frame(&mut desk.state, region);
+        crate::synth::touch_up(&mut desk.state, region, 0, 20);
+        crate::synth::touch_frame(&mut desk.state, region);
+        desk.pump();
+        let serial = desk
+            .client
+            .touches
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                wl_touch::Event::Up { serial, .. } if lifted => Some(*serial),
+                wl_touch::Event::Down { serial, .. } if !lifted => Some(*serial),
+                _ => None,
+            });
+        assert!(
+            serial.is_some(),
+            "the premise: the client was touched at {at:?}: {:?}",
+            desk.client.touches
+        );
+        let token = minted(&mut desk, serial);
+        activates(&mut desk, &asking.surface, &token);
+        assert_eq!(
+            desk.state.focused_window(),
+            Some(window_of(&desk, asking.pane)),
+            "with the serial it lifted with: {lifted}"
+        );
+    }
+}
+
 /// **A menu of a window without the keyboard does not take it** by a grab: it
-/// is dismissed. One of the window that has it opens as it always did.
+/// is dismissed. One of the window that has it opens as it always did, and so
+/// does one a press in its application asked for, as a bar's menu is, whose
+/// window has no keyboard to have: with `activation_timeout = 0` as well, which
+/// is about windows brought forward.
 #[test]
 fn a_popup_of_a_window_without_the_keyboard_does_not_grab_it() {
-    for focused in [false, true] {
+    for (focused, pressed) in [(false, false), (true, false), (false, true)] {
         let (mut desk, working, asking) = two_windows();
+        let mut serial = desk.client.serial;
+        if pressed {
+            desk.state.activation_timeout = Duration::ZERO;
+            presses(&mut desk, KEY_A);
+            serial = desk.client.key_serial.expect("the client was given a key");
+            desk.state.clock.advance(Duration::from_millis(40));
+        }
         if focused {
             let window = window_of(&desk, asking.pane);
             goes_to(&mut desk, &window, crate::script::FocusSource::Script);
@@ -260,7 +335,7 @@ fn a_popup_of_a_window_without_the_keyboard_does_not_grab_it() {
         positioner.set_size(32, 32);
         positioner.set_anchor_rect(0, 0, 1, 1);
         let popup = xdg.get_popup(Some(&asking.xdg), &positioner, &desk.qh, ());
-        popup.grab(&seat, desk.client.serial);
+        popup.grab(&seat, serial);
         surface.commit();
         desk.pump();
         commit_buffer(&desk.client, &desk.qh, &surface, 32, 32);
@@ -271,11 +346,11 @@ fn a_popup_of_a_window_without_the_keyboard_does_not_grab_it() {
             .get_keyboard()
             .and_then(|keyboard| keyboard.current_focus())
             .map(|surface| surface.id().protocol_id());
-        if focused {
+        if focused || pressed {
             assert_eq!(
                 on,
                 Some(wayland_client::Proxy::id(&surface).protocol_id()),
-                "the focused window's menu did not get the keyboard"
+                "focused: {focused}, pressed: {pressed}: the menu did not get the keyboard"
             );
         } else {
             assert_eq!(
@@ -385,6 +460,46 @@ fn a_window_claimed_by_its_token_takes_the_slot_kept_for_it() {
                 .and_then(|toplevel| toplevel.with_pending_state(|state| state.size)),
             Some(client.size),
             "{mode}: and was not asked for the slot's size"
+        );
+    }
+}
+
+/// **A window that has gone fullscreen before its token claims it stays so**:
+/// a game that the launcher it was started by is not the process of. It was
+/// drawn into the slot kept for it, still told it is fullscreen. Leaving it, it
+/// goes to that slot.
+#[test]
+fn a_window_claimed_while_it_covers_its_monitor_goes_on_covering_it() {
+    for (key, mode) in [(None, "floating"), (Some("super+t"), "tiling")] {
+        let (mut desk, _working) = working_in(SHIPPED_HEARING_FOCUS, key);
+        let source = crate::pane::loading_source(None);
+        let launched = desk.state.open_loading("game", None, source, None);
+        let token = desk.state.launch_token(launched);
+        let game = desk.open_surface();
+        game.toplevel.set_fullscreen(None);
+        frame(&mut desk);
+        let window = window_of(&desk, game.pane);
+        assert!(in_state(&window, Said::Fullscreen), "{mode}: the premise");
+        activates(&mut desk, &game.surface, &token);
+        assert_eq!(
+            desk.state.panes.id_of(&window),
+            Some(launched),
+            "{mode}: the premise: the token claimed the window"
+        );
+        assert!(in_state(&window, Said::Fullscreen), "{mode}");
+        assert_eq!(
+            desk.state.panes.get(launched).map(Pane::slot),
+            Some(Rectangle::new((0, 0).into(), (1920, 1080).into())),
+            "{mode}: a fullscreen window was put into the slot"
+        );
+        desk.state.toggle_fullscreen(&window);
+        frame(&mut desk);
+        assert!(
+            desk.state
+                .panes
+                .get(launched)
+                .is_some_and(|pane| pane.slot().size.w < 1920),
+            "{mode}: and has no way back"
         );
     }
 }
