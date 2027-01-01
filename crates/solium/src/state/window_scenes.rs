@@ -19,6 +19,23 @@ impl Solium {
     /// `tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`.
     pub(crate) fn open_window_scene(&mut self, declared: Declared) {
         let bag = Json::Object(declared.properties.clone()).render();
+        // Closed a moment ago: brought back while its client has not been asked,
+        // and otherwise on its way out, and another.
+        // `tests::real_client::reflow_on_close::flights::a_window_opened_again_as_it_closes_is_the_same_one`.
+        let closing = self
+            .windowed
+            .open
+            .get(&declared.name)
+            .and_then(|window| self.panes.get(window.pane?))
+            .filter(|pane| pane.leaving())
+            .map(|pane| (pane.id(), pane.asked_at().is_some()));
+        if let Some((pane, asked)) = closing {
+            if asked {
+                drop(self.windowed.forget(&declared.name));
+            } else {
+                self.give_back(pane, self.clock.now());
+            }
+        }
         if let Some(window) = self.windowed.open.get_mut(&declared.name) {
             window.set_title(&declared.title);
             let changed: Vec<(String, Json)> = declared

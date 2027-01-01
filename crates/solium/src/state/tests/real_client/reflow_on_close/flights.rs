@@ -198,6 +198,30 @@ fn a_flight_is_turned_round_where_it_is() {
     });
 }
 
+/// **Opened again as it closes**, before its client is asked to go, it is
+/// the same window, and goes out again from where it is.
+#[test]
+fn a_window_opened_again_as_it_closes_is_the_same_one() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        land(&mut scene.desk, pane, 60.0);
+        scene.desk.state.close_window_scene("player");
+        for _ in 0..10 {
+            tick(&mut scene.desk, 4);
+        }
+        let before = drawn(&scene.desk, pane).rect;
+        assert_eq!(opened(&mut scene), pane);
+        assert!(apart(drawn(&scene.desk, pane).rect, before) < 60.0);
+        land(&mut scene.desk, pane, 80.0);
+        for _ in 0..40 {
+            tick(&mut scene.desk, 16);
+        }
+        let rests = scene.desk.state.pane_outer_of(pane).expect("it stayed");
+        assert!(apart(drawn(&scene.desk, pane).rect, rests.to_f64()) < 0.01);
+    });
+}
+
 /// **Opened again while the last one goes back**, the new window goes on
 /// from where that is.
 #[test]

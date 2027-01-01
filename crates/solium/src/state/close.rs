@@ -533,7 +533,7 @@ impl Solium {
     /// time had passed since `now` for the fade to show. See [`super::workspaces::SETTLED`], and
     /// `a_refused_close_gives_the_keyboard_back_to_the_window_it_brings_back`,
     /// which pins the progress-zero case rather than hoping for it.
-    fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
+    pub(super) fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
         /// How long the window takes to fade back in.
         const RETURN: std::time::Duration = std::time::Duration::from_millis(150);
         // **A let-go the close kept waiting is taken first, before the return
