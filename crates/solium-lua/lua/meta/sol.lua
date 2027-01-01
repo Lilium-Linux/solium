@@ -309,6 +309,7 @@
 ---@field failed? "flat"|"hide" This present's own: what it draws when its mesh is refused or its folder is missing, the window undeformed or nothing of it; `effects.present.failed`'s when it is left out.
 ---@field on_reload? "flat"|"keep" This present's own: when a reload finds its folder changed while it plays, drawn flat for the rest of the move, or on the version it began with; a reload that leaves the folder as it was changes nothing. `effects.present.on_reload`'s when it is left out.
 ---@field perspective? number How far away the viewer is, in logical pixels, for a mesh that answers a depth, 100 to 100000; `effects.perspective`'s when it is left out.
+---@field back? "mirrored"|"none"|string What the side turned away shows: the window seen from behind (the default), nothing, or a colour such as `"#202024"`; an effect with a param of this name takes it instead.
 ---@field spread? number The genie's param: how much of the window is in motion at once. 0 is rigid.
 
 ---Where `sol.place` puts a window.
@@ -815,6 +816,28 @@ function sol.problems() end
 ---outside its words refuses the whole set, its rules too, named by
 ---`sol.problems()` under `"settings"`, and what ran stays; `solium --check`
 ---fails on it.
+---A part that stands bent (`effects.bend`), and what turns it. It bends from
+---flat and goes back to flat when nothing bends it any more; a param given
+---another value goes there on its spring, from where it is.
+---@class sol.BendEntry
+---@field part? string `"pane"` (the default: a window, its frame and its menus), `"popup"` (each menu by itself), `"surface:<name>"` (a scripted surface), `"layer_shell:<namespace>"` or `"drag"` (what a drag carries).
+---@field match? "*"|table Which windows or surfaces, as a rule's `match` for that part; every one when it is left out.
+---@field effect string|table|false An effect with a `mesh`, by name or as `{ "sphere", turn = 30, perspective = 1200 }`; `false` leaves the part flat.
+---@field back? "mirrored"|"none"|string|table What the side turned away shows: what is drawn on it seen from behind (the default), nothing (and then it is not pressed either), a colour such as `"#202024"` (`"#20202480"` covers half), or another effect's `frag`, by name or link.
+---@field spring? { stiffness?: number, damping?: number, mass?: number } What its params and its bending are pulled by: 260, the damping that does not swing past, and 1 by default.
+---@field drive? table<string, sol.BendDrive> What moves which param.
+---@field at_once? boolean Bent from the moment it is there and not from flat. Default `false`.
+---@field press? "under"|"front" A menu's alone: whether a press is on the item drawn under the pointer (the default) or, wherever on the menu it is, on the one in front.
+
+---@class sol.BendDrive
+---@field by "wheel"|"drag_x"|"drag_y"|"pointer_x"|"pointer_y" The wheel over the part, a drag begun on it, or where over it the pointer is (then from `min` to `max`).
+---@field with? string The modifiers held for it, such as `"super"` or `"super+shift"`; none by default, and then the wheel or the press is the part's and not its application's.
+---@field per? number How far a notch, or a dragged pixel, moves the param. Default 1.
+---@field min? number|"width"|"height" Where it ends; `"height"` is the part's own.
+---@field max? number|"width"|"height"
+---@field step? number It comes to rest at a whole number of these.
+---@field keys? string[] Two keys that move it back and on by one `per`, such as `{ "Up", "Down" }`: a menu's while it is open, a window's while it is focused.
+
 ---@class sol.EffectsOptions
 ---@field rules? sol.Rule[] The rules; left out, none.
 ---@field load? string[] Effect folders to load with the configuration, before anything plays them: what your `sol.present` deforms will name, which nothing else names up front, so the first one finds its folder compiled rather than drawing the window flat. Each a folder's name; a bad one refuses the set.
@@ -823,6 +846,8 @@ function sol.problems() end
 ---@field on? sol.TransitionsOptions|false What a window plays as it opens, closes, is moved and changes size. Nothing by default.
 ---@field perspective? number How far away the viewer of a window bent in three dimensions is, in logical pixels, 100 to 100000. Default 1400.
 ---@field depth? boolean|{ samples?: 1|2|4|8 } Whether what is drawn in three dimensions covers each other pixel by pixel, so two windows that cross are cut where they meet, and how many samples of a pixel smooth that line (4 for `true`). Default `false`: each is drawn whole over the one behind it.
+---@field detail? boolean|{ most?: number } Capture a window drawn in three dimensions at the size it is seen at, in steps: a far one at a part of its own. `most`, 1 to 4, also lets one seen nearer than its own size be captured at up to that many times it, and asks its application to draw at that much larger a scale while it stays there. Default `false`, its own size whenever it is tilted.
+---@field bend? false|sol.BendEntry[] What stands bent for as long as its entry matches: a window as a ball, a menu as a drum. The later entry that matches a part wins. Default `false`.
 ---@field xray? sol.XrayOptions What T2 effects read as the backdrop.
 ---@field memo? sol.MemoOptions How a chain's backdrop-only part is shared per monitor.
 ---@field motion_hz? number How many times a second, at most, an effect's own steps for a part run again while only the part's place or size moves (a glide, a drag, a resize): a T2 effect's (the glass's refraction) as it moves, a T0 effect's (the shade) as it changes size. 0, the default, runs them on every pass the part moved on, so what shows through is where the part is on every frame. 10 to 1000 is a cap for a weak GPU: between runs the last result is drawn where the part is, stretched to its size, so what shows through lags the part by up to `1 / motion_hz` of its motion and is right again within that once it stops. A backdrop redrawn or new params run it at once.

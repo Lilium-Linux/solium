@@ -327,6 +327,8 @@ pub(crate) struct Prepared {
     scenes: Vec<Posed>,
     /// A leaning drag, on each monitor it is on (`crate::drag::draw`).
     drag: Vec<crate::drag::draw::Bent>,
+    /// The menus and the layer surfaces that stand bent (`crate::bend::draw`).
+    parts: Vec<crate::bend::draw::Drawn>,
 }
 
 /// A scene a group poses in three dimensions, as this pass draws it on one
@@ -339,6 +341,8 @@ pub(crate) struct Posed {
     monitor: String,
     frame: present::Frame,
     drawn: Option<(GlesTexture, crate::warp::Program, Id, CommitCounter)>,
+    /// What it stands bent through, if it does (`crate::bend`).
+    through: Option<Through>,
 }
 
 impl Posed {
@@ -348,7 +352,11 @@ impl Posed {
     /// `tests::a_posed_scene_is_drawn_through_its_frame_and_not_at_its_rectangle`.
     fn element(&self, screen: Rectangle<i32, Logical>, scale: f64) -> Option<Element> {
         let (texture, program, id, commit) = self.drawn.as_ref()?;
-        let mesh = posed_mesh(screen, &self.frame, scale)?;
+        let (pixels, back) = self.through.as_ref().map_or((None, None), |through| {
+            (through.pixels.clone(), through.back.clone())
+        });
+        let grid = self.through.as_ref().map(|through| &through.grid);
+        let mesh = posed_mesh(screen, &self.frame, grid, scale)?;
         Some(Element::Warped(
             crate::warp::Warp::new(
                 id.clone(),
@@ -358,11 +366,13 @@ impl Posed {
                 self.frame.opacity,
                 *program,
             )
+            .with_pixels(pixels)
+            .with_back(self.frame.back(), back)
             // No window has a number so high.
             .sharing(share_of(
                 u64::MAX - u64::from(self.surface.number()),
                 &self.frame,
-                false,
+                grid.is_some_and(|grid| !grid.depths.is_empty()),
             )),
         ))
     }
@@ -373,9 +383,10 @@ impl Posed {
 fn posed_mesh(
     screen: Rectangle<i32, Logical>,
     frame: &present::Frame,
+    grid: Option<&crate::warp::Grid>,
     scale: f64,
 ) -> Option<crate::warp::Mesh> {
-    warp_mesh_on(screen, frame, None, crate::warp::UnitRect::WHOLE, scale)
+    warp_mesh_on(screen, frame, grid, crate::warp::UnitRect::WHOLE, scale)
         .filter(|mesh| !mesh.is_empty())
 }
 
@@ -401,6 +412,8 @@ pub(crate) struct Warped {
     /// What it is drawn through in place of `program`: its present
     /// geometry's pixels, once they compiled ([`present_pixels`]).
     pixels: Option<crate::warp::Pixels>,
+    /// What its back is drawn through instead, when it is another effect's.
+    back: Option<crate::warp::Pixels>,
     /// The effects that move on their own in its capture, seen when it is.
     seen: crate::effect::element::Watch,
 }
@@ -689,11 +702,6 @@ fn source_of(
 /// warp draws.
 /// `state::tests::real_client::a_present_draws_its_folders_frag_as_its_pixels`,
 /// `state::tests::real_client::a_present_through_a_pixels_effect_reads_the_params_it_blends`.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    reason = "what a shader reads, as f32"
-)]
 pub(crate) fn present_pixels(
     state: &Solium,
     pane: crate::pane::PaneId,
@@ -702,6 +710,29 @@ pub(crate) fn present_pixels(
     size: Size<i32, Physical>,
 ) -> Option<crate::warp::Pixels> {
     let loaded = source_of(state, pane, geometry)?;
+    let scale = state
+        .pane_outer_of(pane)
+        .map_or(1.0, |outer| state.scale_of(outer));
+    pixels_through(
+        state,
+        &loaded,
+        geometry,
+        (part, content),
+        (size, scale),
+        || old_in(state, pane, part),
+    )
+}
+
+/// [`present_pixels`] of an effect in hand, with where the picture from before
+/// lies in the capture.
+fn pixels_through(
+    state: &Solium,
+    loaded: &crate::effect::host::Loaded,
+    geometry: present::Geometry,
+    (part, content): (crate::warp::UnitRect, [f32; 4]),
+    (size, scale): (Size<i32, Physical>, f64),
+    old: impl FnOnce() -> [f32; 4],
+) -> Option<crate::warp::Pixels> {
     let pixels = loaded.pixels.as_ref()?;
     let program = state.effects.program(pixels.key)?.clone();
     // Read only by a frag that reads it, so a still warp whose frag does
@@ -718,6 +749,7 @@ pub(crate) fn present_pixels(
         seed: geometry.seed as f32,
         time,
         size: [size.w as f32, size.h as f32],
+        scale: scale as f32,
         content,
         part: [
             part.u0 as f32,
@@ -726,12 +758,125 @@ pub(crate) fn present_pixels(
             part.v1 as f32,
         ],
         params: geometry.pixels,
-        old: old_in(state, pane, part),
+        old: old(),
         axis: solium_effects::mesh::axis_index(geometry.axis),
         grab: [geometry.grab.0 as f32, geometry.grab.1 as f32],
         lag: [geometry.lag.0 as f32, geometry.lag.1 as f32],
     };
     Some((program, uniforms, pixels.names.clone()))
+}
+
+/// The pixels the back of what `bending` bends is drawn through, when its
+/// `back` is another effect's: `None` for any other back, and before that
+/// effect compiled, which leaves the back as the front is.
+pub(crate) fn back_pixels(
+    state: &Solium,
+    bending: &crate::bend::Bending,
+    at: (crate::warp::UnitRect, [f32; 4]),
+    size: (Size<i32, Physical>, f64),
+) -> Option<crate::warp::Pixels> {
+    let geometry = bending.back()?;
+    let loaded = state.effects.by_id(geometry.effect)?;
+    pixels_through(state, &loaded, geometry, at, size, || [0.0, 0.0, 1.0, 1.0])
+}
+
+/// [`back_pixels`] of a window standing bent, over `part` of it.
+fn backs_of(
+    state: &Solium,
+    pane: crate::pane::PaneId,
+    part: crate::warp::UnitRect,
+) -> Option<crate::warp::Pixels> {
+    let held = state.panes.get(pane)?;
+    let bending = held.bending()?;
+    let outer = state.pane_outer_of(pane)?;
+    let scale = state.scale_of(outer);
+    let across = |from: f64, to: f64, size: i32| {
+        #[expect(clippy::cast_possible_truncation, reason = "pixels on a screen")]
+        let pixels = ((to - from) * f64::from(size) * scale).round() as i32;
+        pixels
+    };
+    let size = (
+        across(part.u0, part.u1, outer.size.w),
+        across(part.v0, part.v1, outer.size.h),
+    );
+    back_pixels(
+        state,
+        bending,
+        (part, content_in(part)),
+        (size.into(), scale),
+    )
+}
+
+/// What a part that stands bent and is no window is drawn through this pass.
+#[derive(Clone, Debug)]
+pub(crate) struct Through {
+    /// Its frame, bent.
+    pub(crate) frame: present::Frame,
+    pub(crate) grid: crate::warp::Grid,
+    pub(crate) pixels: Option<crate::warp::Pixels>,
+    pub(crate) back: Option<crate::warp::Pixels>,
+}
+
+/// What `key`'s part, flat as `frame` has it, is drawn through this pass over
+/// `part` of itself, captured at `size`: `None` while it stands flat, and
+/// where its mesh will not run, which draws it flat. Kept with the part for
+/// what the pointer is over.
+/// `state::tests::real_client::reflow_on_close::bends::a_menu_stands_bent_and_a_press_lands_on_the_item_drawn_there`.
+pub(crate) fn bend_part(
+    state: &mut Solium,
+    mesher: &mut impl Mesher,
+    key: &crate::bend::Key,
+    frame: present::Frame,
+    (part, size): (crate::warp::UnitRect, Size<i32, Physical>),
+    (monitor, scale): (Rectangle<f64, Logical>, f64),
+) -> Option<Through> {
+    let geometry = state
+        .parts
+        .get(key)
+        .and_then(|held| held.bending.geometry())?;
+    let loaded = state.effects.by_id(geometry.effect)?;
+    let held = state.parts.get_mut(key)?;
+    let grid = if loaded.mesh.is_none() {
+        crate::warp::Grid::identity(frame.rect, part)
+    } else {
+        match grid_through(
+            &state.effects,
+            mesher,
+            &loaded,
+            (geometry, frame.rect, frame.rect),
+            (WarpPiece::Pane, part),
+            (monitor, scale),
+            &mut held.meshes,
+        ) {
+            Gridded::Grid(grid) => grid,
+            Gridded::Undeformed | Gridded::Refused => {
+                held.bent = None;
+                return None;
+            }
+        }
+    };
+    let frame = present::Frame {
+        deform: Some(present::Deform {
+            effect: geometry,
+            anchor: present::Anchor::Own,
+        }),
+        ..frame
+    };
+    held.bent = Some(Bent::new(frame, grid.clone()));
+    let at = (part, content_in(part));
+    let pixels = pixels_through(state, &loaded, geometry, at, (size, scale), || {
+        [0.0, 0.0, 1.0, 1.0]
+    });
+    let back = state
+        .parts
+        .get(key)
+        .and_then(|held| back_pixels(state, &held.bending, at, (size, scale)));
+    Some(Through {
+        frame,
+        grid,
+        pixels,
+        back,
+    })
 }
 
 /// Where a capture of `part` of the pane's unit square lies in the picture of
@@ -794,6 +939,31 @@ pub(crate) fn capture_fraction(
         .copied()
         .find(|step| *step >= needed)
         .unwrap_or(1.0)
+}
+
+/// How many times its own `outer` size a pane is drawn at, where it is drawn
+/// largest, through its matrix and its grid: what `effects.detail` captures
+/// it for (`state::detail`).
+/// `tests::what_is_far_and_what_is_near_is_measured_through_its_matrix`.
+pub(crate) fn magnified(
+    frame: &present::Frame,
+    grid: Option<&crate::warp::Grid>,
+    outer: Size<i32, Logical>,
+) -> f64 {
+    let (w, h) = (f64::from(outer.w.max(1)), f64::from(outer.h.max(1)));
+    let placed = match grid {
+        Some(grid) => grid_magnification(grid, seen_from(frame), w, h),
+        None => (frame.rect.size.w / w).max(frame.rect.size.h / h),
+    };
+    if frame.matrix.is_identity() {
+        return placed;
+    }
+    let whole = crate::warp::UnitRect::WHOLE;
+    let Some(mesh) = crate::warp::mesh_part(frame.rect, whole, frame.matrix, frame.pivot, 1.0)
+    else {
+        return placed;
+    };
+    placed * mesh.magnification((frame.rect.size.w, frame.rect.size.h))
 }
 
 /// The point a frame's mesh is seen from in front of: its pivot, where
@@ -982,7 +1152,6 @@ fn present_grid(
     (piece, part): (WarpPiece, crate::warp::UnitRect),
     scale: f64,
 ) -> Gridded {
-    use crate::effect::geometry::{Ask, MeshKey, run, turned, unpacked};
     let geometry = aimed.effect;
     if geometry.effect == crate::effect::host::EffectId::NONE {
         return Gridded::Refused;
@@ -1013,10 +1182,44 @@ fn present_grid(
     if loaded.mesh.is_none() {
         return Gridded::Grid(crate::warp::Grid::identity(frame.rect, part));
     }
-    let (from, to) = (
-        present::for_effects(frame.rect),
-        present::for_effects(aimed.to),
-    );
+    let monitor = state
+        .pane_outer_of(pane)
+        .and_then(|slot| state.output_of(slot))
+        .and_then(|output| state.space.output_geometry(&output))
+        .map_or(frame.rect, |area| area.to_f64());
+    let Some(held) = state.panes.get_mut(pane) else {
+        return Gridded::Undeformed;
+    };
+    grid_through(
+        &state.effects,
+        mesher,
+        &loaded,
+        (geometry, frame.rect, aimed.to),
+        (piece, part),
+        (monitor, scale),
+        held.meshes_mut(),
+    )
+}
+
+/// `geometry`'s grid over `part` of `rect`, aimed at `to`, on `monitor` at
+/// `scale`, run through `loaded` or kept in `meshes` from when it last was:
+/// what a pane's piece is drawn through ([`present_grid`]) and any other part
+/// that stands bent (`crate::bend::draw`).
+fn grid_through(
+    effects: &crate::effect::host::Host,
+    mesher: &mut impl Mesher,
+    loaded: &crate::effect::host::Loaded,
+    (geometry, rect, to): (
+        present::Geometry,
+        Rectangle<f64, Logical>,
+        Rectangle<f64, Logical>,
+    ),
+    (piece, part): (WarpPiece, crate::warp::UnitRect),
+    (monitor, scale): (Rectangle<f64, Logical>, f64),
+    meshes: &mut crate::effect::geometry::Meshes,
+) -> Gridded {
+    use crate::effect::geometry::{Ask, MeshKey, run, turned, unpacked};
+    let from = present::for_effects(rect);
     #[cfg(debug_assertions)]
     if crate::dev::geometry_oracle().as_deref() == Some(loaded.name()) {
         let spread = unpacked(loaded.defaults(), &geometry.params)
@@ -1032,13 +1235,9 @@ fn present_grid(
             spread: spread as f32,
             axis: geometry.axis,
         };
-        return Gridded::Grid(crate::warp::oracle_grid(frame.rect, aimed.to, deform, part));
+        return Gridded::Grid(crate::warp::oracle_grid(rect, to, deform, part));
     }
-    let monitor = state
-        .pane_outer_of(pane)
-        .and_then(|slot| state.output_of(slot))
-        .and_then(|output| state.space.output_geometry(&output))
-        .map_or(from, |area| present::for_effects(area.to_f64()));
+    let monitor = present::for_effects(monitor);
     let (cols, rows) = turned(
         loaded
             .spec()
@@ -1055,7 +1254,7 @@ fn present_grid(
         direction: geometry.direction,
         axis: geometry.axis,
         from,
-        to: Some(to),
+        to: Some(present::for_effects(to)),
         part,
         seed: geometry.seed,
         monitor,
@@ -1069,12 +1268,8 @@ fn present_grid(
     let program = loaded
         .mesh
         .as_ref()
-        .and_then(|mesh| state.effects.program(mesh.key))
+        .and_then(|mesh| effects.program(mesh.key))
         .cloned();
-    let Some(held) = state.panes.get_mut(pane) else {
-        return Gridded::Undeformed;
-    };
-    let meshes = held.meshes_mut();
     let built = meshes
         .get_or_build(key, || {
             let params = unpacked(loaded.defaults(), &geometry.params);
@@ -1427,6 +1622,11 @@ impl Prepared {
         self.overs.iter().find(|each| each.pane == pane)
     }
 
+    /// The menu or layer surface `key` is, if it stands bent this pass.
+    fn part(&self, key: &crate::bend::Key) -> Option<&crate::bend::draw::Drawn> {
+        self.parts.iter().find(|each| each.key == *key)
+    }
+
     /// The scene `id`'s instance on `monitor`, posed this pass, if a group
     /// poses it: drawn through its capture and not as a rectangle.
     fn scene(&self, id: crate::scripted::SurfaceId, monitor: &str) -> Option<&Posed> {
@@ -1524,6 +1724,7 @@ pub(crate) fn prepare(
         hidden: Vec::new(),
         scenes: Vec::new(),
         drag: Vec::new(),
+        parts: Vec::new(),
         pass: 0,
         drawing,
         instant,
@@ -1543,6 +1744,7 @@ pub(crate) fn prepare(
         hidden,
         scenes,
         drag,
+        parts,
         ..
     } = gpu;
     // Once a pass, after the sweep, whatever the number of monitors: the
@@ -1558,6 +1760,7 @@ pub(crate) fn prepare(
         now: state.presented.at(),
         scenes,
         drag,
+        parts,
     }
 }
 
@@ -1711,6 +1914,7 @@ struct Gpu<'a> {
     hidden: Vec<crate::pane::PaneId>,
     scenes: Vec<Posed>,
     drag: Vec<crate::drag::draw::Bent>,
+    parts: Vec<crate::bend::draw::Drawn>,
     /// The store's pass, set by `resolve`.
     pass: u64,
     /// The monitors this pass draws: a cut of another is kept as it is
@@ -1777,6 +1981,10 @@ impl Phases for Gpu<'_> {
         // What lags behind a hand is moved on to that instant first
         // (`effects.on.move`).
         state.sway(self.instant);
+        // And what stands bent (`effects.bend`).
+        state.bend(self.instant);
+        // And who is seen near enough to be asked for more (`effects.detail`).
+        state.detail(self.instant);
         plan_warps(
             state,
             &mut crate::effect::GlCompiler(self.renderer),
@@ -2192,7 +2400,7 @@ impl Phases for Gpu<'_> {
                 // At the resolution its present draws it at, stepped: a window
                 // flying into its icon is not captured at its full size every
                 // time its fade or its commits make the capture stale (#307).
-                let fraction = capture_fraction(&frame, grid.as_ref(), outer.size);
+                let fraction = state.captured_at(pane, &frame, grid.as_ref(), outer.size, now);
                 let captured_at = scale * fraction;
                 // The pane grown by its layers' bleed, which its capture
                 // holds, its grid is over and its warp is drawn over (#312).
@@ -2240,6 +2448,7 @@ impl Phases for Gpu<'_> {
                         part,
                         grid,
                         under,
+                        back: backs_of(state, pane, part),
                         pixels,
                         // A last picture stands still: nothing in it moves.
                         seen: crate::effect::element::Watch::default(),
@@ -2373,6 +2582,7 @@ impl Phases for Gpu<'_> {
                             part,
                             grid,
                             under,
+                            back: backs_of(state, pane, part),
                             pixels,
                             seen: crate::effect::element::Watch::default(),
                         });
@@ -2397,6 +2607,7 @@ impl Phases for Gpu<'_> {
                             part,
                             grid,
                             under: Vec::new(),
+                            back: backs_of(state, pane, part),
                             pixels,
                             seen: crate::effect::element::Watch::default(),
                         });
@@ -2419,6 +2630,12 @@ impl Phases for Gpu<'_> {
             slots,
             |job, bent| jobs.push((job, Then::Drag(Box::new(bent)))),
         ));
+
+        // And the menus and layer surfaces that stand bent.
+        self.parts
+            .extend(crate::bend::draw::jobs(state, renderer, |job, drawn| {
+                jobs.push((job, Then::Part(Box::new(drawn))));
+            }));
 
         // Every list is built, from the slots as the chains left them: draw
         // them all, on one carrier, and place what they made
@@ -2451,6 +2668,11 @@ impl Phases for Gpu<'_> {
                     bent.drawn = Some((texture, id, commit));
                     self.drag.push(*bent);
                 }
+                Then::Part(mut drawn) => {
+                    let commit = state.parts.warp_commit(&drawn.key, drawn.shape, true);
+                    drawn.drawn = Some((texture, id, commit));
+                    self.parts.push(*drawn);
+                }
                 Then::Warp(program, pane, shape, part, grid, (holes, scale), pixels) => {
                     let commit = warp_commit(state, pane, crate::keyed::Kind::Pane, shape, true);
                     let under = unders(state, slots, &holes, scale, commit);
@@ -2463,6 +2685,7 @@ impl Phases for Gpu<'_> {
                         part,
                         grid,
                         under,
+                        back: backs_of(state, pane, part),
                         pixels,
                         seen: crate::effect::element::Watch::default(),
                     });
@@ -2478,6 +2701,7 @@ impl Phases for Gpu<'_> {
                         part,
                         grid,
                         under: Vec::new(),
+                        back: backs_of(state, pane, part),
                         pixels,
                         seen: crate::effect::element::Watch::default(),
                     });
@@ -2530,7 +2754,7 @@ fn scene_jobs(
 ) -> Vec<Posed> {
     let now = pass_now(state);
     let mut wanted = Vec::new();
-    if !state.groups.is_empty() {
+    if !state.groups.is_empty() || !state.parts.is_empty() {
         let outputs: Vec<smithay::output::Output> = state.space.outputs().cloned().collect();
         for surface in state.surfaces.iter() {
             for output in &outputs {
@@ -2542,7 +2766,12 @@ fn scene_jobs(
                     continue;
                 };
                 let shift = state.groups.on_surface(id, &output.name(), now);
-                if shift.bends() {
+                let stands = !state.parts.is_empty()
+                    && state
+                        .parts
+                        .get(&crate::bend::Key::Surface(id, output.name()))
+                        .is_some_and(|held| held.bending.geometry().is_some());
+                if shift.bends() || stands {
                     let frame = shift.apply(present::Frame::real(area));
                     let scale = scene_capture_scale(
                         output.current_scale().fractional_scale(),
@@ -2573,6 +2802,7 @@ fn scene_jobs(
             monitor: output.name(),
             frame,
             drawn: None,
+            through: None,
         };
         // Facing away, or nothing of it drawn yet: listed with no capture,
         // so the walk draws nothing of it rather than its flat rectangle.
@@ -2586,7 +2816,12 @@ fn scene_jobs(
             ready.push(each);
             continue;
         };
-        let shape = Shape::of(&frame, None, scale);
+        let through = bend_surface(state, renderer, id, &output, frame, (job.size, scale));
+        let shape = through_shape(&frame, through.as_ref(), scale);
+        if let Some(through) = through {
+            each.frame = through.frame;
+            each.through = Some(through);
+        }
         match crate::offscreen::kept(state, &job) {
             Some((texture, gl, _commit)) => {
                 let commit = state
@@ -2599,6 +2834,49 @@ fn scene_jobs(
         }
     }
     ready
+}
+
+/// What a scripted surface's instance on `output` stands bent through, drawn
+/// as `frame` has it ([`bend_part`]).
+fn bend_surface(
+    state: &mut Solium,
+    renderer: &mut GlesRenderer,
+    id: crate::scripted::SurfaceId,
+    output: &smithay::output::Output,
+    frame: present::Frame,
+    (size, scale): (Size<i32, Physical>, f64),
+) -> Option<Through> {
+    if state.parts.is_empty() {
+        return None;
+    }
+    let monitor = state.space.output_geometry(output)?.to_f64();
+    bend_part(
+        state,
+        &mut crate::effect::GlCompiler(renderer),
+        &crate::bend::Key::Surface(id, output.name()),
+        frame,
+        (crate::warp::UnitRect::WHOLE, size),
+        (monitor, scale),
+    )
+}
+
+/// The [`Shape`] of a part drawn as `frame` has it, bent through `through`.
+pub(crate) fn through_shape(
+    frame: &present::Frame,
+    through: Option<&Through>,
+    scale: f64,
+) -> Shape {
+    let aimed = through.and_then(|through| {
+        Some(present::Aimed {
+            effect: through.frame.deform?.effect,
+            to: frame.rect,
+        })
+    });
+    let shape = Shape::of(frame, aimed, scale);
+    match through.and_then(|through| through.pixels.as_ref()) {
+        Some((_, uniforms, _)) => shape.with_pixels(*uniforms),
+        None => shape,
+    }
 }
 
 /// The scale a posed scene is captured at: its monitor's, times how many
@@ -2670,6 +2948,8 @@ enum Then {
     Scene(crate::warp::Program, Box<Posed>, Shape),
     /// A leaning drag's, as a posed scene's is.
     Drag(Box<crate::drag::draw::Bent>),
+    /// A bent menu's or layer surface's.
+    Part(Box<crate::bend::draw::Drawn>),
 }
 
 /// The commit `pane`'s `kind` of warp carries this pass, its own or its
@@ -7006,11 +7286,7 @@ pub(crate) fn elements(
     }
 
     let elements = match (state.effect_settings.depth, output.as_ref()) {
-        (Some(samples), Some(output)) => {
-            state
-                .scene3d
-                .gather(elements, &output.name(), samples)
-        }
+        (Some(samples), Some(output)) => state.scene3d.gather(elements, &output.name(), samples),
         _ => elements,
     };
     state.colour.described(elements)
@@ -7073,6 +7349,14 @@ pub(crate) fn stacked_elements(
     let scale = raster.place;
     match each {
         Stacked::Layer(surface, geometry) => {
+            if !prepared.parts.is_empty()
+                && let Some(drawn) = prepared.part(&crate::bend::Key::LayerShell(
+                    smithay::reexports::wayland_server::Resource::id(surface.wl_surface()),
+                ))
+            {
+                elements.extend(drawn.element(screen, scale, 1.0));
+                return;
+            }
             // A layer map's geometry is already in its own output's
             // coordinates, so these are the one thing on this list that
             // must *not* be shifted.
@@ -7369,9 +7653,14 @@ pub(crate) fn warp_mesh_on(
 ) -> Option<crate::warp::Mesh> {
     let shift = Point::<f64, Logical>::from((-f64::from(screen.loc.x), -f64::from(screen.loc.y)));
     let rect = Rectangle::new(frame.rect.loc + shift, frame.rect.size);
-    match grid {
+    let mesh = match grid {
         Some(grid) => crate::warp::mesh_grid(grid, shift, rect, frame.matrix, frame.pivot, scale),
         None => crate::warp::mesh_part(rect, part, frame.matrix, frame.pivot, scale),
+    };
+    if frame.back() == present::Back::Nothing {
+        mesh.map(crate::warp::Mesh::without_backs)
+    } else {
+        mesh
     }
 }
 
@@ -7477,6 +7766,7 @@ fn push_warp(
                                 over.program,
                             )
                             .with_pixels(over.pixels.clone())
+                            .with_back(drawn_global.back(), over.back.clone())
                             .sharing(share),
                         ));
                     }
@@ -7497,6 +7787,7 @@ fn push_warp(
                                 program,
                             )
                             .with_pixels(warped.pixels.clone())
+                            .with_back(drawn_global.back(), warped.back.clone())
                             .with_old(
                                 state
                                     .panes
@@ -7989,6 +8280,16 @@ fn panes(
             radii: Corners::all(0.0),
         });
         let popups_owner = crate::effect::plan::Owner::Pane(pane, PaneSlot::Popups);
+        // Those that stand bent are drawn through their own meshes, each by
+        // itself and where it was drawn flat, and the rest as they are.
+        let popups = bent_popups(
+            prepared,
+            &window,
+            (screen, scale, frame.client_alpha()),
+            elements,
+        )
+        .then(Vec::new)
+        .unwrap_or(popups);
         let mut popups = Some(popups);
         // With their slots around them, as any part's (`bracket`).
         bracket(
@@ -9800,6 +10101,34 @@ where
     }
 }
 
+/// Push the menus of `window` that stand bent this pass, the topmost first;
+/// whether any does, and then all of them do, since one entry of
+/// `effects.bend` has them all.
+fn bent_popups(
+    prepared: &Prepared,
+    window: &Window,
+    (screen, scale, alpha): (Rectangle<i32, Logical>, f64, f32),
+    elements: &mut Vec<Element>,
+) -> bool {
+    if prepared.parts.is_empty() {
+        return false;
+    }
+    let Some(toplevel) = window.toplevel() else {
+        return false;
+    };
+    let mut any = false;
+    for (popup, _) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
+        let key = crate::bend::Key::Popup(smithay::reexports::wayland_server::Resource::id(
+            popup.wl_surface(),
+        ));
+        if let Some(drawn) = prepared.part(&key) {
+            any = true;
+            elements.extend(drawn.element(screen, scale, alpha));
+        }
+    }
+    any
+}
+
 /// A toplevel's popups, drawn from the client's corner at `origin`, and the
 /// rectangle they cover relative to that corner, which may reach past the
 /// window. The one walk of `popups_for_surface`: the flat path draws these in
@@ -10075,6 +10404,29 @@ pub(crate) mod tests {
         assert!((at(inside.u0, inside.u1, 20.0 / 340.0) - 20.0 / 640.0).abs() < 1e-9);
         assert!((at(inside.v0, inside.v1, 20.0 / 240.0) - 20.0 / 140.0).abs() < 1e-9);
         assert!((at(inside.u0, inside.u1, 320.0 / 340.0) - 620.0 / 640.0).abs() < 1e-9);
+    }
+
+    /// **What is far and what is near is measured through its matrix**: half
+    /// as large twice as far, and a wall seen at a slant by its near edge.
+    #[test]
+    fn what_is_far_and_what_is_near_is_measured_through_its_matrix() {
+        use crate::present;
+        use smithay::utils::Rectangle;
+        let outer = smithay::utils::Size::from((800, 600));
+        let seen = |matrix: crate::mat4::Mat4| {
+            let frame = present::Frame {
+                rect: Rectangle::new((100.0, 100.0).into(), (800.0, 600.0).into()),
+                matrix: matrix.then(crate::mat4::Mat4::perspective(1000.0)),
+                ..present::Frame::real(Rectangle::default())
+            };
+            super::magnified(&frame, None, outer)
+        };
+        let away = |z: f32| seen(crate::mat4::Mat4::translate(0.0, 0.0, z));
+        assert!((away(0.0) - 1.0).abs() < 1e-3, "{}", away(0.0));
+        assert!((away(-1000.0) - 0.5).abs() < 1e-3, "{}", away(-1000.0));
+        assert!((away(500.0) - 2.0).abs() < 1e-2, "{}", away(500.0));
+        let slanted = seen(crate::mat4::Mat4::rotate_y(std::f32::consts::FRAC_PI_6));
+        assert!(slanted > 1.2 && slanted < 1.6, "{slanted}");
     }
 
     /// **A tilted pane is captured whole**: a perspective may show any part
@@ -10990,7 +11342,7 @@ pub(crate) mod tests {
         };
         let frame = floor(-400.0);
         assert!(frame.shows(), "a floor below faces the eye above it");
-        let mesh = super::posed_mesh(screen, &frame, 1.0).expect("a floor in front");
+        let mesh = super::posed_mesh(screen, &frame, None, 1.0).expect("a floor in front");
         let width = |v: f32| {
             let xs: Vec<f32> = mesh
                 .vertices()
@@ -11009,7 +11361,7 @@ pub(crate) mod tests {
             mesh.vertices().iter().all(|corner| corner.y > 450.0),
             "every point of a floor is drawn below the eye"
         );
-        assert!(super::posed_mesh(screen, &floor(3000.0), 1.0).is_none());
+        assert!(super::posed_mesh(screen, &floor(3000.0), None, 1.0).is_none());
     }
 
     #[test]
@@ -13691,7 +14043,11 @@ pub(crate) mod tests {
             })
             .apply(crate::present::Frame::real(rect));
         assert!(posed.z < -100.0, "{}", posed.z);
-        assert!(super::lift_of(&posed).abs() < 0.5, "{}", super::lift_of(&posed));
+        assert!(
+            super::lift_of(&posed).abs() < 0.5,
+            "{}",
+            super::lift_of(&posed)
+        );
     }
 
     /// **`prepare` compiles first, and builds the warp and `over` jobs only

@@ -135,6 +135,8 @@ pub(crate) enum HeldIn {
     Scene(crate::scripted::SurfaceId, String),
     /// A leaning drag, by its monitor's name (`crate::drag::draw`).
     Drag(String),
+    /// A menu or a layer surface that stands bent (`crate::bend::draw`).
+    Part(crate::bend::Key),
 }
 
 /// One part, padded by `pad` physical pixels on every side, for a slot's
@@ -807,12 +809,13 @@ pub(crate) fn draw<T>(
                     for (mut job, then) in jobs {
                         job.elements = state.colour.described(job.elements);
                         let target = {
-                            let (panes, store, xrays, scenes, drag, pool) = (
+                            let (panes, store, xrays, scenes, drag, parts, pool) = (
                                 &mut state.panes,
                                 &mut state.store,
                                 &mut state.xrays,
                                 &mut state.scene_captures,
                                 &mut state.drag.captures,
+                                &mut state.parts,
                                 &mut state.pool,
                             );
                             // A slot's self input changes size with its part on
@@ -821,16 +824,15 @@ pub(crate) fn draw<T>(
                             // read through that corner (#428). A warp's capture
                             // and a monitor's xray cut are read whole.
                             let room = matches!(job.into, HeldIn::Slot(..));
-                            capture_in((panes, store, xrays, scenes, drag), &job.into).and_then(
-                                |capture| {
+                            capture_in((panes, store, xrays, scenes, drag, parts), &job.into)
+                                .and_then(|capture| {
                                     let alloc = &mut crate::pool::Gl(renderer);
                                     if room {
                                         capture.target_with_room(pool, alloc, job.size)
                                     } else {
                                         capture.target_for(pool, alloc, job.size)
                                     }
-                                },
-                            )
+                                })
                         };
                         let Some(target) = target else {
                             tracing::warn!(size = ?job.size, "no target for a capture");
@@ -927,7 +929,7 @@ pub(crate) fn release(state: &mut Solium, pane: PaneId) {
 /// `tests::a_slots_capture_is_held_in_the_store`,
 /// `tests::an_xrays_capture_is_held_in_xrays`.
 fn capture_in<'s>(
-    (panes, store, xrays, scenes, drag): Held<'s>,
+    (panes, store, xrays, scenes, drag, parts): Held<'s>,
     into: &HeldIn,
 ) -> Option<&'s mut crate::keyed::Capture> {
     match into {
@@ -938,6 +940,7 @@ fn capture_in<'s>(
         HeldIn::Xray(output, cut) => Some(xrays.capture_mut(output, *cut)),
         HeldIn::Scene(id, monitor) => scenes.capture_mut(*id, monitor),
         HeldIn::Drag(monitor) => drag.capture_mut(monitor),
+        HeldIn::Part(key) => parts.capture_mut(key),
     }
 }
 
@@ -948,6 +951,7 @@ type Held<'s> = (
     &'s mut crate::effect::xray::Xrays,
     &'s mut crate::keyed::Scenes,
     &'s mut crate::drag::draw::Captures,
+    &'s mut crate::bend::Parts,
 );
 
 /// [`Held`], from the state.
@@ -958,6 +962,7 @@ fn held(state: &mut Solium) -> Held<'_> {
         &mut state.xrays,
         &mut state.scene_captures,
         &mut state.drag.captures,
+        &mut state.parts,
     )
 }
 
@@ -1359,6 +1364,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &into
             )
@@ -1377,6 +1383,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &into
             )
@@ -1392,6 +1399,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &pane
             )
@@ -1420,6 +1428,7 @@ mod tests {
                 &mut xrays,
                 &mut scenes,
                 &mut crate::drag::draw::Captures::default(),
+                &mut crate::bend::Parts::default(),
             ),
             &into,
         )
@@ -1433,6 +1442,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &into
             )
@@ -1451,6 +1461,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &super::HeldIn::Xray("DP-1".to_owned(), Cut::Bottom)
             )
@@ -1480,6 +1491,7 @@ mod tests {
                     &mut xrays,
                     &mut scenes,
                     &mut crate::drag::draw::Captures::default(),
+                    &mut crate::bend::Parts::default(),
                 ),
                 &super::HeldIn::Scene(wall, monitor.to_owned()),
             )

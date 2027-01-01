@@ -109,6 +109,8 @@ pub(crate) struct Bent {
     pub(crate) part: UnitRect,
     pub(crate) program: crate::warp::Program,
     pub(crate) shape: Shape,
+    /// What it stands bent through, if it does (`crate::bend`).
+    pub(crate) through: Option<crate::render::Through>,
     /// The effects that move on their own in its capture, seen when it is
     /// (#210).
     pub(crate) seen: crate::effect::element::Watch,
@@ -122,7 +124,14 @@ pub(crate) struct Bent {
 impl Bent {
     fn element(&self, screen: Rectangle<i32, Logical>, scale: f64) -> Option<Element> {
         let (texture, id, commit) = self.drawn.as_ref()?;
-        let mesh = crate::render::warp_mesh_on(screen, &self.frame, None, self.part, scale)
+        let (grid, pixels, back) = self.through.as_ref().map_or((None, None, None), |through| {
+            (
+                Some(&through.grid),
+                through.pixels.clone(),
+                through.back.clone(),
+            )
+        });
+        let mesh = crate::render::warp_mesh_on(screen, &self.frame, grid, self.part, scale)
             .filter(|mesh| !mesh.is_empty())?;
         Some(Element::Warped(
             crate::warp::Warp::new(
@@ -133,6 +142,8 @@ impl Bent {
                 self.frame.opacity,
                 self.program,
             )
+            .with_pixels(pixels)
+            .with_back(self.frame.back(), back)
             .holding(self.seen.clone()),
         ))
     }
@@ -372,6 +383,14 @@ fn captured(placed: &Placed, pictures: usize) -> bool {
     placed.matrix != crate::mat4::Mat4::IDENTITY || (placed.opacity < 1.0 && pictures > 1)
 }
 
+/// Whether what the drag carries stands bent at all now.
+fn stands_bent(state: &Solium) -> bool {
+    state
+        .parts
+        .get(&crate::bend::Key::Drag)
+        .is_some_and(|part| part.bending.geometry().is_some())
+}
+
 /// How many pictures a drag is made of on `monitor`, at most.
 fn pictures(state: &Solium, slots: &Slots, monitor: &str) -> usize {
     let owner = Owner::Drag(monitor.to_owned());
@@ -429,7 +448,9 @@ pub(crate) fn jobs(
     let on: Vec<Output> = match &placed {
         Some(placed) => monitors(state)
             .into_iter()
-            .filter(|output| captured(placed, pictures(state, slots, &output.name())))
+            .filter(|output| {
+                captured(placed, pictures(state, slots, &output.name())) || stands_bent(state)
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -459,10 +480,23 @@ pub(crate) fn jobs(
         let corner = f64::from(pad) / scale;
         let rect = Rectangle::new((corner, corner).into(), own_size(&placed));
         let mut elements = pieces(state, renderer, slots, &monitor, rect, scale, 1.0);
-        let shape = Shape::of(&frame, None, scale);
+        let screen = state
+            .space
+            .output_geometry(&output)
+            .map_or(placed.rect, |screen| screen.to_f64());
+        let through = crate::render::bend_part(
+            state,
+            &mut crate::effect::GlCompiler(renderer),
+            &crate::bend::Key::Drag,
+            frame,
+            (part, size),
+            (screen, scale),
+        );
+        let shape = crate::render::through_shape(&frame, through.as_ref(), scale);
         let mut bent = Bent {
             monitor: monitor.clone(),
-            frame,
+            frame: through.as_ref().map_or(frame, |through| through.frame),
+            through,
             part,
             program,
             shape,

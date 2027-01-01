@@ -225,6 +225,16 @@ impl Solium {
             at: location,
             near: 0.0,
         };
+        // Standing bent, its mesh has its pose in it.
+        // `tests::real_client::reflow_on_close::bends::a_panel_that_stands_bent_is_pressed_where_it_is_seen`.
+        if !self.parts.is_empty()
+            && let Some(part) = self
+                .parts
+                .get(&crate::bend::Key::Surface(id, output.name()))
+            && let Some(bent) = part.bent.as_ref()
+        {
+            return bent.touch(location);
+        }
         if self.groups.is_empty() {
             return Some(flat);
         }

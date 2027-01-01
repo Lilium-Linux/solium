@@ -615,6 +615,7 @@ mod tests {
             ));
             crate::render::Shape::of(&frame, None, 1.0).with_pixels(
                 crate::effect::gl::PixelUniforms {
+                    scale: 1.0,
                     progress,
                     ..Default::default()
                 },

@@ -21,6 +21,8 @@ pub(crate) const KEYS: &[&str] = &[
     "on",
     "perspective",
     "depth",
+    "detail",
+    "bend",
 ];
 
 /// Everything under `effects` that is not a rule or a transition.
@@ -69,11 +71,33 @@ pub(crate) struct Settings {
     /// `None` is `false`.
     /// `tests::depth_is_true_false_or_its_samples`.
     pub(crate) depth: Option<u8>,
+    /// `effects.detail`: whether a window in three dimensions is captured at
+    /// the size it is seen at, and up to how many times its own, which its
+    /// application is asked for.
+    /// `tests::detail_is_true_false_or_the_most_it_asks_for`.
+    pub(crate) detail: Option<f64>,
+    /// `effects.bend`: what stands bent. Empty is `false`.
+    /// `effect::bend::tests::an_entry_gives_its_part_its_spring_and_what_moves_its_params`.
+    pub(crate) bend: crate::effect::bend::Bends,
 }
 
 /// How many samples of a pixel a scene with depth is drawn with unless it
 /// says: what smooths the line where two windows cross.
 const SAMPLES: u8 = 4;
+
+/// `effects.detail`: `false`, `true`, or `{ most = 1 to 4 }`.
+fn detail(options: &Doc) -> Result<Option<f64>, String> {
+    const SHAPE: &str = "`effects.detail` is true, false or { most = 1 to 4 }";
+    match options.field("detail") {
+        None | Some(Doc::Bool(false)) => Ok(None),
+        Some(Doc::Bool(true)) => Ok(Some(1.0)),
+        Some(tree @ Doc::Table(_)) => {
+            known(tree, ".detail", &["most"])?;
+            bounded(tree, "most", 1.0, 1.0, 4.0).map(Some)
+        }
+        Some(_) => Err(SHAPE.to_owned()),
+    }
+}
 
 /// `effects.depth`: `false`, `true`, or `{ samples = 1, 2, 4 or 8 }`.
 fn depth(options: &Doc) -> Result<Option<u8>, String> {
@@ -161,6 +185,8 @@ impl Default for Settings {
             on: crate::effect::transitions::Transitions::default(),
             perspective: crate::present::LENS,
             depth: None,
+            detail: None,
+            bend: crate::effect::bend::Bends::default(),
         }
     }
 }
@@ -466,6 +492,9 @@ pub(crate) fn parse(options: &Doc) -> Result<Settings, String> {
         || Ok(Default::default()),
         crate::effect::transitions::Transitions::parse,
     )?;
+    let bend = options
+        .field("bend")
+        .map_or_else(|| Ok(Default::default()), crate::effect::bend::Bends::parse)?;
     let lenses = crate::effect::transitions::LENSES;
     let perspective = bounded(
         options,
@@ -478,6 +507,8 @@ pub(crate) fn parse(options: &Doc) -> Result<Settings, String> {
         on,
         perspective,
         depth: depth(options)?,
+        detail: detail(options)?,
+        bend,
         limits: Limits { params },
         present: Present { failed, on_reload },
         load: wanted,
@@ -734,6 +765,27 @@ mod tests {
         ] {
             let refused = super::parse(&tree(lua)).expect_err(lua);
             assert!(refused.contains(says), "{lua}: {refused}");
+        }
+    }
+
+    /// **`effects.detail` is off unless it says**, `true` asks applications
+    /// for nothing, and `most` up to four times.
+    #[test]
+    fn detail_is_true_false_or_the_most_it_asks_for() {
+        for (lua, want) in [
+            ("{}", None),
+            ("{ detail = false }", None),
+            ("{ detail = true }", Some(1.0)),
+            ("{ detail = { most = 2 } }", Some(2.0)),
+        ] {
+            assert_eq!(super::parse(&tree(lua)).expect(lua).detail, want, "{lua}");
+        }
+        for lua in [
+            "{ detail = 2 }",
+            "{ detail = { most = 9 } }",
+            "{ detail = { mst = 2 } }",
+        ] {
+            assert!(super::parse(&tree(lua)).is_err(), "{lua}");
         }
     }
 

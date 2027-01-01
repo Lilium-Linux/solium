@@ -1034,7 +1034,10 @@ impl Solium {
         local: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         layer::surface_taking(output, layer, local, |surface| {
-            self.layer_shell.input_below.takes(surface.namespace())
+            self.layer_shell
+                .input_below
+                .takes(surface.namespace())
+                .then(|| self.on_layer(output, surface, local))?
         })
     }
 
@@ -1097,8 +1100,16 @@ impl Solium {
         // `tests::real_client::reflow_on_close::scene3d::a_press_on_a_tilted_window_lands_on_what_is_drawn_there`,
         // `tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
         let pointer = location;
-        let bent = self.presented.bent(pane.id()).is_some();
-        let menus = self.menu_touched(pane, &frame, pointer);
+        // So are menus that stand bent each by themselves.
+        // `tests::real_client::reflow_on_close::bends::a_menu_stands_bent_and_a_press_lands_on_the_item_drawn_there`.
+        let apart = pane
+            .client()
+            .and_then(|window| self.bent_menu_at(window, pointer));
+        let bent = self.presented.bent(pane.id()).is_some() || apart.is_some();
+        let menus = match apart {
+            Some(at) => at.map(|at| Touch { at, near: 0.0 }),
+            None => self.menu_touched(pane, &frame, pointer),
+        };
         if bent
             && frame.shows()
             && let Some(on) = menus
@@ -1283,8 +1294,11 @@ impl Solium {
         crate::stack::above(lifted.is_some()).find_map(|band| match band {
             Band::Layer(layer, Owner::Client) => {
                 // A layer map's geometry is in its own output's coordinates.
-                layer::surface_under(&output, layer, location - geometry.loc.to_f64())
-                    .map(|(surface, origin)| Above::Client(surface, origin + geometry.loc.to_f64()))
+                let local = location - geometry.loc.to_f64();
+                layer::surface_under(&output, layer, local, |surface| {
+                    self.on_layer(&output, surface, local)
+                })
+                .map(|(surface, origin)| Above::Client(surface, origin + geometry.loc.to_f64()))
             }
             Band::Layer(layer, Owner::Script) => scripts
                 .and_then(|asking| self.script_at(&output, geometry, layer, location, asking))

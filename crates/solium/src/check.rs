@@ -612,8 +612,9 @@ pub(crate) fn wanted_by(rules: &[crate::effect::rules::Rule]) -> Vec<String> {
     crate::effect::rules::Rules::new(Vec::new(), Vec::new(), rules.to_vec(), 0).effects()
 }
 
-/// Every effect `effects.on` names, each once.
-/// `tests::what_effects_on_names_is_checked`.
+/// Every effect `effects.on` and `effects.bend` name, each once.
+/// `tests::what_effects_on_names_is_checked`,
+/// `tests::what_effects_bend_names_is_checked`.
 pub(crate) fn played_by(settings: Option<&crate::effect::settings::Settings>) -> Vec<String> {
     settings
         .map(|settings| {
@@ -621,6 +622,7 @@ pub(crate) fn played_by(settings: Option<&crate::effect::settings::Settings>) ->
                 .on
                 .plays()
                 .map(|(_, play)| play.effect.clone())
+                .chain(settings.bend.effects())
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect()
@@ -628,7 +630,7 @@ pub(crate) fn played_by(settings: Option<&crate::effect::settings::Settings>) ->
         .unwrap_or_default()
 }
 
-/// What `effects.on` plays, bound as at load: one whose params do not bind,
+/// What `effects.on` plays and `effects.bend` bends by, bound as at load: one whose params do not bind,
 /// or that has nothing to draw a window with, fails, as the session would
 /// name it and play the plain motion instead. Nothing is said of a
 /// configuration that plays none.
@@ -642,9 +644,23 @@ pub(crate) fn transitions(
     let Some(settings) = settings.filter(|_| !names.is_empty()) else {
         return;
     };
-    report.line("  effects.on:");
     let mut host = crate::effect::host::Host::new(library.clone());
     host.want("on", names);
+    let bends = settings.bend.bends().count();
+    if bends > 0 {
+        report.line("  effects.bend:");
+        let wrong = crate::state::unbendable(&host, settings.limits.params, &settings.bend);
+        for message in &wrong {
+            report.fail(&format!("    {message}"));
+        }
+        if wrong.is_empty() {
+            report.line(&format!("    {bends} entry(s): ok"));
+        }
+    }
+    if settings.on.plays().next().is_none() {
+        return;
+    }
+    report.line("  effects.on:");
     let wrong = crate::state::unplayable(&host, settings.limits.params, &settings.on);
     for message in &wrong {
         report.fail(&format!("    {message}"));
@@ -2191,6 +2207,43 @@ mod tests {
         assert!(!passed && out.contains("effects.on.close, `burn`"), "{out}");
         let (passed, out) = reported(|report| super::transitions(report, &library, None));
         assert!(passed && out.is_empty(), "{out}");
+    }
+
+    /// **What `effects.bend` names is checked**: that it has a mesh, that its
+    /// params bind, and that what moves is a param of it.
+    #[test]
+    fn what_effects_bend_names_is_checked() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("effects");
+        let library = crate::effect::host::Library::with(None, shipped);
+        let checked = |bend: &str| {
+            let directory = crate::effect::host::tests::scratch("check-bend");
+            let config = directory.join("init.lua");
+            std::fs::write(&config, format!("sol.effects({{ bend = {{ {bend} }} }})"))
+                .expect("writing");
+            let scripts = crate::script::Scripts::load(&config).expect("loading");
+            let settings = scripts
+                .effect_settings_at_load()
+                .and_then(Result::ok)
+                .expect("parsed");
+            let _ = std::fs::remove_dir_all(directory);
+            reported(|report| super::transitions(report, &library, Some(&settings)))
+        };
+        let (passed, out) = checked(
+            "{ effect = 'sphere', back = 'shade', drive = { turn = { by = 'drag_x' } } }, { part = 'popup', effect = 'drum' }",
+        );
+        assert!(passed && out.contains("2 entry(s): ok"), "{out}");
+        for (bend, says) in [
+            ("{ effect = { 'sphere', trun = 20 } }", "`trun`"),
+            ("{ effect = 'burn' }", "no `mesh`"),
+            (
+                "{ effect = 'sphere', drive = { spin = { by = 'wheel' } } }",
+                "`spin`",
+            ),
+            ("{ effect = 'sphere', back = 'curve' }", "back `curve`"),
+        ] {
+            let (passed, out) = checked(bend);
+            assert!(!passed && out.contains(says), "{bend}: {out}");
+        }
     }
 
     /// **A rule reading the live backdrop passes the check** (#209), as one

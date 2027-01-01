@@ -28,6 +28,19 @@ impl Solium {
         if !self.effect_settings.on.any(event) {
             return None;
         }
+        self.with_facts(pane, |facts| {
+            self.effect_settings.on.play(event, facts).cloned()
+        })?
+    }
+
+    /// `ask`, of what a rule's `match` would read of `pane` now. A window
+    /// whose application has not arrived is known by the program it was
+    /// launched as.
+    pub(super) fn with_facts<T>(
+        &self,
+        pane: PaneId,
+        ask: impl FnOnce(&crate::effect::rules::Facts<'_>) -> T,
+    ) -> Option<T> {
         let facts = self.window_facts(
             pane,
             Keys {
@@ -42,24 +55,18 @@ impl Solium {
             app_id = held.program().unwrap_or_default().to_owned();
         }
         let values = held.frame_values();
-        self.effect_settings
-            .on
-            .play(
-                event,
-                &crate::effect::rules::Facts {
-                    app_id: &app_id,
-                    title: &facts.title,
-                    focused: facts.focused,
-                    fullscreen: facts.fullscreen,
-                    maximized: facts.maximized,
-                    monitor: &facts.monitor,
-                    style: &facts.style,
-                    client_side: facts.client_side,
-                    values: Some(values.fields()),
-                    ..crate::effect::rules::Facts::default()
-                },
-            )
-            .cloned()
+        Some(ask(&crate::effect::rules::Facts {
+            app_id: &app_id,
+            title: &facts.title,
+            focused: facts.focused,
+            fullscreen: facts.fullscreen,
+            maximized: facts.maximized,
+            monitor: &facts.monitor,
+            style: &facts.style,
+            client_side: facts.client_side,
+            values: Some(values.fields()),
+            ..crate::effect::rules::Facts::default()
+        }))
     }
 
     /// `play`, bound to be drawn: its effect as a window's deform at
@@ -113,6 +120,7 @@ impl Solium {
                     bleed: play.bleed.unwrap_or(bound.bleed),
                     grab: (0.5, 0.5),
                     lag: (0.0, 0.0),
+                    back: present::Back::Mirrored,
                 },
                 anchor: present::Anchor::Own,
             },
@@ -152,8 +160,16 @@ impl Solium {
         outer: Rectangle<i32, Logical>,
         now: Duration,
     ) -> Option<Duration> {
+        // One that stands bent goes as it stands: one effect is drawn at a
+        // time, and another would have it flat at once.
+        let bent = self
+            .panes
+            .get(pane)
+            .and_then(Pane::bending)
+            .is_some_and(|bending| bending.geometry().is_some());
         let through = self
             .configured_play(pane, Event::Close)
+            .filter(|_| !bent)
             .and_then(|play| self.through(&play, Event::Close));
         let held = self.panes.get_mut(pane)?;
         held.let_go_of_transitions();

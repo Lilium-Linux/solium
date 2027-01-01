@@ -94,6 +94,52 @@ pub(crate) fn scissor_box(
     ]
 }
 
+/// `sol_behind` of a mesh's vertices, given to whatever warp program draws it
+/// next and taken from it again: with none given every program reads that
+/// nothing is behind (`solium_effects::glsl::SCENE_ATTRIBUTES`).
+#[must_use = "what is given is taken back"]
+pub(crate) struct Behind(ffi::types::GLuint);
+
+const BEHIND: ffi::types::GLuint = 5;
+
+impl Behind {
+    /// Four numbers a vertex, in the order the mesh is drawn in.
+    ///
+    /// # Safety
+    /// A GL context is current.
+    pub(crate) unsafe fn give(gl: &ffi::Gles2, behind: &[f32]) -> Self {
+        let mut buffer = 0;
+        // SAFETY: the caller's contract; the buffer is made here, and the
+        // data is read while the slice is borrowed.
+        unsafe {
+            gl.GenBuffers(1, &raw mut buffer);
+            gl.BindBuffer(ffi::ARRAY_BUFFER, buffer);
+            gl.BufferData(
+                ffi::ARRAY_BUFFER,
+                isize::try_from(std::mem::size_of_val(behind)).unwrap_or(0),
+                behind.as_ptr().cast(),
+                ffi::STREAM_DRAW,
+            );
+            gl.EnableVertexAttribArray(BEHIND);
+            gl.VertexAttribPointer(BEHIND, 4, ffi::FLOAT, ffi::FALSE, 0, std::ptr::null());
+            gl.VertexAttribDivisor(BEHIND, 0);
+            gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
+        }
+        Self(buffer)
+    }
+
+    /// # Safety
+    /// The context it was given in is current.
+    pub(crate) unsafe fn take(self, gl: &ffi::Gles2) {
+        // SAFETY: the caller's contract; the name is `give`'s.
+        unsafe {
+            gl.DisableVertexAttribArray(BEHIND);
+            gl.VertexAttrib4f(BEHIND, 0.0, 0.0, 0.0, 1.0);
+            gl.DeleteBuffers(1, &raw const self.0);
+        }
+    }
+}
+
 /// The compiled warp program: GL names only, so `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Program {

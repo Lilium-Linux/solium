@@ -431,10 +431,15 @@ impl Solium {
     /// differs between the two callers, and that part is not shared -- see
     /// `resend_fractional_scale`'s own doc comment for why.
     pub(super) fn fractional_scale_for(&self, surface: &WlSurface) -> f64 {
-        self.window_for(surface)
+        let window = self.window_for(surface);
+        // And as much more as it is seen near in three dimensions
+        // (`effects.detail`).
+        let near = window.as_ref().map_or(1.0, |window| self.detail_of(window));
+        window
             .and_then(|window| self.space.outputs_for_element(&window).first().cloned())
             .or_else(|| self.active_output())
             .map_or(1.0, |output| output.current_scale().fractional_scale())
+            * near
     }
 
     /// Arrange anchored surfaces on every monitor.

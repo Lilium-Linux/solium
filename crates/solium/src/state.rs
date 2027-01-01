@@ -99,8 +99,10 @@ use crate::{
 
 mod above;
 mod activation;
+mod bends;
 mod close;
 mod commands;
+mod detail;
 mod frames;
 mod handlers;
 mod handover;
@@ -124,6 +126,8 @@ pub(crate) mod window_state;
 mod workspaces;
 mod x11;
 
+pub(crate) use bends::{Turned, unbendable};
+pub(crate) use detail::Detail;
 #[cfg(test)]
 use handlers::{may_grab, popup_target};
 pub(crate) use hit_test::{Chrome, owns};
@@ -1007,6 +1011,9 @@ pub(crate) struct Solium {
     /// through its group's matrix as a window is, held between passes and
     /// given back once nothing poses it (`render::Gpu::warps`).
     pub(crate) scene_captures: crate::keyed::Scenes,
+    /// Every menu, panel, layer surface and drag that stands bent
+    /// (`effects.bend`).
+    pub(crate) parts: crate::bend::Parts,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -1716,6 +1723,7 @@ impl Solium {
             store: crate::effect::store::Store::default(),
             xrays: crate::effect::xray::Xrays::default(),
             scene_captures: crate::keyed::Scenes::default(),
+            parts: crate::bend::Parts::default(),
             memos: crate::effect::memo::Memos::default(),
             warm: {
                 let mut warm = crate::warm::Warm::default();
@@ -2602,6 +2610,8 @@ impl Solium {
         self.settle_landed(now);
         // And what `effects.on` plays on a window moved or changing size.
         animating |= self.settle_transitions(now);
+        // And what stands bent and is being turned.
+        animating |= self.bends_move() || self.detail_pending();
         // A window whose application never turned up gives up its slot.
         self.settle_loading(now);
         // One whose client has gone and whose fade is over is dropped, and

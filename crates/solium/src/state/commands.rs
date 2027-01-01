@@ -121,7 +121,7 @@ impl Solium {
     /// `tests::real_client::a_present_through_a_pixels_effect_reads_the_params_it_blends`,
     /// `tests::real_client::a_geometry_effect_with_twelve_params_presents_under_a_raised_limit`,
     /// `tests::real_client::effects_present_is_the_default_a_deform_overrides`.
-    fn aimed(
+    pub(super) fn aimed(
         &mut self,
         pane: crate::pane::PaneId,
         deform: &crate::script::DeformSpec,
@@ -198,6 +198,7 @@ impl Solium {
             bleed: 0.0,
             grab: (0.5, 0.5),
             lag: (0.0, 0.0),
+            back: present::Back::Mirrored,
         };
         let Some(id) = found else {
             tracing::warn!(
@@ -216,9 +217,28 @@ impl Solium {
         // Its own problems, said again for this present or mended by it.
         let label = format!("present:{name}");
         self.effects.clear_problems_of(&label);
-        let (file, bound) = self.bound_to_play(name, &deform.params)?;
-        let played = match bound {
-            Ok(played) => played,
+        // `back` is the present's own, unless the effect has a param of that
+        // name.
+        let own = self.effects.latest(name).is_some_and(|loaded| {
+            loaded
+                .spec()
+                .params
+                .iter()
+                .any(|(param, _)| param == "back")
+        });
+        let (backs, params): (Vec<_>, Vec<_>) = deform
+            .params
+            .iter()
+            .cloned()
+            .partition(|(param, _)| !own && param == "back");
+        let back = backs
+            .first()
+            .map_or(Ok(present::Back::Mirrored), |(_, said)| {
+                crate::effect::bend::plain_back(said)
+            });
+        let (file, bound) = self.bound_to_play(name, &params)?;
+        let (played, back) = match bound.and_then(|played| Ok((played, back?))) {
+            Ok(both) => both,
             Err(message) => {
                 self.effects.push_problem(Problem::error(
                     &label,
@@ -247,6 +267,7 @@ impl Solium {
         }
         let mut effect = geometry(id, played.params, played.pixels);
         effect.bleed = played.bleed;
+        effect.back = back;
         Some(present::Deform { effect, anchor })
     }
 
@@ -2011,6 +2032,7 @@ impl Solium {
         self.effect_settings = settings;
         // And what `effects.on` plays, for the same reason.
         self.apply_transitions();
+        self.apply_bends();
         if split {
             self.apply_style_rules();
         }

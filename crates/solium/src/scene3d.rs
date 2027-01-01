@@ -63,6 +63,10 @@ const CUT: u32 = 6;
 
 /// One thing drawn in a scene.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a handful held for one frame, nearly all of them pictures"
+)]
 pub(crate) enum Member {
     Picture(Warp),
     Glass(Beneath),
@@ -229,11 +233,7 @@ impl Scenes {
                     _ => None,
                 })
                 .collect();
-            gathered.push(Element::Scene(self.scene(
-                members,
-                (monitor, at),
-                samples,
-            )));
+            gathered.push(Element::Scene(self.scene(members, (monitor, at), samples)));
             at += 1;
         };
         for each in elements {
@@ -252,12 +252,7 @@ impl Scenes {
         gathered
     }
 
-    fn scene(
-        &mut self,
-        members: Vec<Member>,
-        (monitor, at): (&str, usize),
-        samples: u8,
-    ) -> Scene {
+    fn scene(&mut self, members: Vec<Member>, (monitor, at): (&str, usize), samples: u8) -> Scene {
         let now: Vec<Seen> = members.iter().map(Member::seen).collect();
         let bounds = now
             .iter()
@@ -327,9 +322,10 @@ fn crosses(run: &[Element]) -> bool {
 fn meet(placed: &[(Share, Rectangle<i32, Physical>)]) -> bool {
     placed.iter().enumerate().any(|(at, (share, rect))| {
         share.deep
-            || placed.iter().skip(at + 1).any(|(other, beside)| {
-                other.owner != share.owner && rect.overlaps(*beside)
-            })
+            || placed
+                .iter()
+                .skip(at + 1)
+                .any(|(other, beside)| other.owner != share.owner && rect.overlaps(*beside))
     })
 }
 
@@ -337,7 +333,9 @@ fn meet(placed: &[(Share, Rectangle<i32, Physical>)]) -> bool {
 /// them all and 1 the farthest, each member `STEP` nearer than the one after
 /// it, which it is drawn over.
 /// `tests::on_one_plane_the_order_drawn_is_kept_and_nearer_is_less`.
-fn depths<'a>(meshes: impl DoubleEndedIterator<Item = (&'a Mesh, f32)> + ExactSizeIterator) -> Vec<f32> {
+fn depths<'a>(
+    meshes: impl DoubleEndedIterator<Item = (&'a Mesh, f32)> + ExactSizeIterator,
+) -> Vec<f32> {
     let count = meshes.len();
     let mut lowest = f32::MAX;
     let mut highest = f32::MIN;
@@ -426,16 +424,12 @@ impl RenderElement<GlesRenderer> for Scene {
             .map(|rect| Rectangle::new(dst.loc + rect.loc, rect.size))
             .collect();
         let projection = *frame.projection();
-        let depths = depths(
-            self.members
-                .iter()
-                .map(|member| {
-                    (
-                        member.mesh(),
-                        member.share().map_or(0.0, |share| share.lift),
-                    )
-                }),
-        );
+        let depths = depths(self.members.iter().map(|member| {
+            (
+                member.mesh(),
+                member.share().map_or(0.0, |share| share.lift),
+            )
+        }));
         let mut canvas = self.canvas.borrow_mut();
         let begun = frame.with_context(|gl| {
             // SAFETY: a context is current inside `with_context`, and every
@@ -479,7 +473,12 @@ impl Scene {
             count += member.mesh().vertices().len();
         }
         let solid = self.members.iter().zip(&first).map(|each| (each, true));
-        let clear = self.members.iter().zip(&first).rev().map(|each| (each, false));
+        let clear = self
+            .members
+            .iter()
+            .zip(&first)
+            .rev()
+            .map(|each| (each, false));
         for ((member, first), solid) in solid.chain(clear) {
             frame.with_context(|gl| {
                 // SAFETY: a context is current, and the canvas began in it.
@@ -771,7 +770,10 @@ impl Canvas {
             gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, held.framebuffer[1].unsigned_abs());
             gl.UseProgram(self.program);
             crate::warp::bind_texture(gl, 0, self.texture);
-            gl.Uniform1i(gl.GetUniformLocation(self.program, c"tex".as_ptr().cast()), 0);
+            gl.Uniform1i(
+                gl.GetUniformLocation(self.program, c"tex".as_ptr().cast()),
+                0,
+            );
             #[expect(clippy::cast_precision_loss, reason = "a monitor's pixels")]
             let texel = (1.0 / self.size.0 as f32, 1.0 / self.size.1 as f32);
             gl.Uniform2f(
@@ -782,8 +784,9 @@ impl Canvas {
             gl.Enable(ffi::BLEND);
             gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
             #[expect(clippy::cast_sign_loss, reason = "a located attribute")]
-            let position =
-                gl.GetAttribLocation(self.program, c"position".as_ptr().cast()).max(0) as u32;
+            let position = gl
+                .GetAttribLocation(self.program, c"position".as_ptr().cast())
+                .max(0) as u32;
             gl.BindBuffer(ffi::ARRAY_BUFFER, self.corners);
             gl.EnableVertexAttribArray(position);
             gl.VertexAttribPointer(position, 2, ffi::FLOAT, ffi::FALSE, 0, std::ptr::null());
@@ -860,7 +863,7 @@ mod tests {
         assert!(got[0] < got[count], "the first is drawn over the second");
         assert!(got[2 * count] < got[0], "and the lifted one over both");
         assert!(got.iter().all(|depth| (-1.0..=1.0).contains(depth)));
-        assert!(STEP * 100.0 < 5.0, "a hundred of them are nowhere far");
+        const { assert!(STEP * 100.0 < 5.0, "a hundred of them are nowhere far") };
     }
 
     #[test]

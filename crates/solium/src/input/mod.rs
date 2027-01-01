@@ -10,6 +10,7 @@
 //! here. Compositor key bindings are intercepted before the focused client sees
 //! them; everything else is forwarded.
 
+mod bend;
 pub(crate) mod devices;
 pub(crate) mod grab;
 pub(crate) mod held;
@@ -383,6 +384,11 @@ fn press(
             return FilterResult::Intercept(edit.map(Action::Secret));
         }
         return FilterResult::Forward;
+    }
+
+    // A key that turns a menu or a window that stands bent is its own.
+    if bend::key(state, modifiers, handle.modified_sym()) {
+        return FilterResult::Intercept(None);
     }
 
     // A scene holding the keyboard (primitive 6). The escape hatches and the
@@ -1415,6 +1421,12 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
         return;
     }
 
+    // A press on what stands bent and is turned by a drag with these
+    // modifiers begins the turn, and no application hears of it.
+    if pressed && button == BTN_LEFT && bend::press(state, &pointer, &forward) {
+        return;
+    }
+
     // A grab a scene holds has the press first, and a press the compositor
     // swallowed has its release swallowed, wherever it lands (Ruling 12).
     // `state::tests::real_client::reflow_on_close::hosted::a_press_outside_a_grab_dismisses_it_and_is_swallowed_by_default`,
@@ -1771,6 +1783,12 @@ fn pointer_axis<B: InputBackend>(state: &mut Solium, event: impl PointerAxisEven
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
+
+    // What stands bent under it and is turned by the wheel with these
+    // modifiers has it before anything else.
+    if bend::wheel(state, &pointer, &event) {
+        return;
+    }
 
     // A wheel turn with the compositor's modifier held is the compositor's:
     // it is how a scrolling layout moves its viewport. Unmodified, the wheel

@@ -104,6 +104,9 @@ pub(crate) struct PixelUniforms {
     /// `sol_old`'s box: where this capture's `uv` lands in the picture from
     /// before, its corner and its size there.
     pub(crate) old: [f32; 4],
+    /// `sol_scale`, as a mesh is told it: what `size` is of in a logical
+    /// pixel.
+    pub(crate) scale: f32,
     /// `sol_axis`, as a mesh is told it (`solium_effects::mesh::axis_index`).
     pub(crate) axis: i32,
 }
@@ -618,6 +621,7 @@ impl Program {
             float("sol_seed", uniforms.seed);
             float("sol_time", uniforms.time);
             vec2("sol_grab", uniforms.grab);
+            float("sol_scale", uniforms.scale);
             vec2("sol_lag", uniforms.lag);
             if let Some(location) = at("sol_axis") {
                 gl.Uniform1i(location, uniforms.axis);

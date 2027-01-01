@@ -101,7 +101,11 @@ impl Solium {
         let pane = self.panes.get(id)?;
         let outer = self.pane_outer(pane);
         let drawn = self.drawn_at(pane, outer, self.clock.now());
-        if !self.in_space(pane, &drawn) {
+        let apart = menu
+            && pane
+                .client()
+                .is_some_and(|window| self.bent_menu_at(window, at).is_some());
+        if !apart && !self.in_space(pane, &drawn) {
             return None;
         }
         let in_buffer = self.held_in_buffer(pane, (&drawn, outer), menu, at)?;
@@ -140,6 +144,12 @@ impl Solium {
         menu: bool,
         at: Point<f64, Logical>,
     ) -> Option<Point<f64, Logical>> {
+        if menu && let Some(on) = self.bent_menu_at(pane.client()?, at) {
+            return Some(
+                self.in_buffer((pane, pane.client()?), (drawn, outer), on?)
+                    .0,
+            );
+        }
         let bent = self
             .presented
             .over(pane.id())
@@ -196,7 +206,8 @@ impl Solium {
     /// three dimensions, and nothing while the point stays the same.
     /// `state::tests::real_client::reflow_on_close::scene3d::a_window_turning_under_a_still_pointer_says_where_it_is_on_it`.
     pub(crate) fn follow_picture(&mut self) {
-        if !self.presented.in_space() && self.followed.is_none() {
+        let in_space = self.presented.in_space() || !self.parts.is_empty();
+        if !in_space && self.followed.is_none() {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
@@ -204,7 +215,7 @@ impl Solium {
         };
         if self.lock.is_some()
             || super::warp::held_by_a_client(&pointer)
-            || (pointer.is_grabbed() && !holds(&pointer))
+            || (pointer.is_grabbed() && !holds(&pointer) && !by_a_menu(&pointer))
         {
             return;
         }
@@ -223,7 +234,7 @@ impl Solium {
             _ => true,
         };
         // No longer anything in space: one last word, and it is forgotten.
-        let over = !self.presented.in_space();
+        let over = !in_space;
         if moved {
             self.followed = now.clone();
             self.motion_in_place(now.map(|(surface, local)| (surface, at - local)));
@@ -238,6 +249,14 @@ impl Solium {
 pub(super) fn holds(pointer: &PointerHandle<Solium>) -> bool {
     pointer
         .with_grab(|_, grab| grab.is::<HeldGrab>())
+        .unwrap_or(false)
+}
+
+/// Whether the pointer is an open menu's, which hears it move as any client
+/// does and may be turning under it (`crate::bend`).
+fn by_a_menu(pointer: &PointerHandle<Solium>) -> bool {
+    pointer
+        .with_grab(|_, grab| grab.is::<smithay::desktop::PopupPointerGrab<Solium>>())
         .unwrap_or(false)
 }
 

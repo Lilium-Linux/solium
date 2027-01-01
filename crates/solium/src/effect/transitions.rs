@@ -75,7 +75,7 @@ pub(crate) struct Spring {
 impl Spring {
     /// `stiffness` with the damping that settles soonest without swinging
     /// past. `tests::a_moves_spring_is_critically_damped_unless_it_says`.
-    fn critical(stiffness: f64) -> Self {
+    pub(super) fn critical(stiffness: f64) -> Self {
         Self {
             stiffness,
             damping: 2.0 * stiffness.sqrt(),
@@ -229,7 +229,7 @@ fn entry(each: &Doc, event: Event) -> Result<Entry, String> {
 }
 
 /// `false`, or a link: a name, or a table whose `[1]` is the name.
-fn play(value: &Doc, event: Event) -> Result<Option<Play>, String> {
+pub(super) fn play(value: &Doc, event: Event) -> Result<Option<Play>, String> {
     if matches!(value, Doc::Bool(false)) {
         return Ok(None);
     }

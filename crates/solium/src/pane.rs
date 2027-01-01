@@ -612,6 +612,10 @@ pub(crate) struct Pane {
     /// The lag of this window being moved, and the picture of it from before
     /// its size changed, while `effects.on` plays one.
     sway: Option<Box<crate::transition::Sway>>,
+    /// What it stands bent through (`effects.bend`), if it does.
+    bending: Option<Box<crate::bend::Bending>>,
+    /// What it is captured and its application asked at (`effects.detail`).
+    detail: Option<crate::state::Detail>,
     swap: Option<Box<crate::transition::Swap>>,
     /// The size limits of this pane's client that the layouts were last told
     /// about (#115). Not what the snapshot reads -- that asks the client, so it
@@ -763,6 +767,8 @@ impl Pane {
             meshes: crate::effect::geometry::Meshes::default(),
             lands_at: None,
             sway: None,
+            bending: None,
+            detail: None,
             swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
@@ -812,6 +818,8 @@ impl Pane {
             meshes: crate::effect::geometry::Meshes::default(),
             lands_at: None,
             sway: None,
+            bending: None,
+            detail: None,
             swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
@@ -1271,6 +1279,26 @@ impl Pane {
     }
 
     /// The lag of this window being moved, while it has one.
+    pub(crate) const fn detail(&self) -> Option<crate::state::Detail> {
+        self.detail
+    }
+
+    pub(crate) const fn set_detail(&mut self, detail: Option<crate::state::Detail>) {
+        self.detail = detail;
+    }
+
+    pub(crate) fn bending(&self) -> Option<&crate::bend::Bending> {
+        self.bending.as_deref()
+    }
+
+    pub(crate) fn bending_mut(&mut self) -> Option<&mut crate::bend::Bending> {
+        self.bending.as_deref_mut()
+    }
+
+    pub(crate) fn set_bending(&mut self, bending: Option<crate::bend::Bending>) {
+        self.bending = bending.map(Box::new);
+    }
+
     pub(crate) fn sway(&self) -> Option<&crate::transition::Sway> {
         self.sway.as_deref()
     }
@@ -1302,6 +1330,7 @@ impl Pane {
         crate::present::bleed(self)
             .max(self.swap().map_or(0.0, crate::transition::Swap::bleed))
             .max(self.sway().map_or(0.0, crate::transition::Sway::bleed))
+            .max(self.bending().map_or(0.0, crate::bend::Bending::bleed))
     }
 
     /// A window that leaves is played its closing alone.
@@ -1318,8 +1347,11 @@ impl Pane {
         size: (f64, f64),
         now: Duration,
     ) -> Option<crate::present::Geometry> {
-        self.swap()
-            .and_then(|swap| swap.geometry(now))
+        // What stands bent stays so whatever else would play on it: one
+        // effect is drawn at a time, and it does not come flat for a moment.
+        self.bending()
+            .and_then(crate::bend::Bending::geometry)
+            .or_else(|| self.swap().and_then(|swap| swap.geometry(now)))
             .or_else(|| self.sway().and_then(|sway| sway.geometry(size)))
     }
 

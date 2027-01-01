@@ -4604,6 +4604,7 @@ mod background_effect {
     }
 }
 
+mod bends;
 mod scene3d;
 
 mod stacking;

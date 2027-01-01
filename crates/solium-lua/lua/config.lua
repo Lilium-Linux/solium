@@ -2576,6 +2576,24 @@ local defaults = {
         -- they meet in more than the 4 of `true` (1, 2, 4 or 8). Nothing is
         -- held while nothing is in three dimensions.
         depth = false,
+        -- Windows in three dimensions captured at the size they are seen at:
+        -- one far down a room at a part of its own, one in front of you whole.
+        -- { most = 2 } also asks the application of one that stays nearer than
+        -- its own size for a picture with up to twice as much in it.
+        detail = false,
+        -- What stands bent, and not only while something plays: a list of
+        -- entries, the later one that matches winning. `part` is "pane" (the
+        -- window), "popup" (each menu by itself), "surface:<name>",
+        -- "layer_shell:<namespace>" or "drag"; `effect` is a folder with a
+        -- mesh. A window as a ball, turned with super and the wheel:
+        --
+        --     bend = {
+        --         { match = { app_id = "mpv" }, effect = "sphere",
+        --           drive = { turn = { by = "wheel", with = "super", per = 20 } } },
+        --     },
+        --
+        -- docs/ricing.md has the rest: `back`, `spring`, `drive`, `press`.
+        bend = false,
         -- What T2 effects read as the backdrop: a sharp picture of these
         -- layers, per monitor, rebuilt only when it changes. It always holds
         -- "background"; "bottom" beside it adds desktop widgets, at the cost

@@ -58,7 +58,14 @@ impl CompositorHandler for Solium {
         // client that only knows `wl_surface.preferred_buffer_scale` would
         // otherwise draw at 1x on a 2x screen and be scaled up.
         if let Some(output) = self.output_for_surface(surface) {
-            let scale = output.current_scale().integer_scale();
+            let mut scale = output.current_scale().integer_scale();
+            // Seen near in three dimensions, more than its monitor's
+            // (`effects.detail`).
+            if self.effect_settings.detail.is_some() {
+                #[expect(clippy::cast_possible_truncation, reason = "a monitor's scale")]
+                let near = self.fractional_scale_for(surface).ceil() as i32;
+                scale = scale.max(near);
+            }
             let transform = output.current_transform();
             with_states(surface, |states| {
                 smithay::wayland::compositor::send_surface_state(surface, states, scale, transform);

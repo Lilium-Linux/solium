@@ -203,6 +203,8 @@ pub(crate) enum Plays {
     Close,
     Resize,
     Move,
+    /// Nothing plays: it stands bent (`crate::bend`).
+    Stand,
 }
 
 impl Plays {
@@ -247,6 +249,23 @@ pub(crate) struct Geometry {
     /// `sol_grab` and `sol_lag`, a move's (`crate::transition::Sway`).
     pub(crate) grab: (f64, f64),
     pub(crate) lag: (f64, f64),
+    /// What the side of it turned from the viewer shows.
+    pub(crate) back: Back,
+}
+
+/// What the back of a mesh shows.
+/// `warp::tests::a_back_is_cut_out_coloured_or_left_as_it_is`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Back {
+    /// What is drawn on it, seen from behind.
+    #[default]
+    Mirrored,
+    /// Nothing, and it is not pressed.
+    Nothing,
+    /// A colour in its shape: red, green, blue and how much it covers.
+    Colour([f32; 4]),
+    /// Another effect's pixels (`crate::bend::Bending::back`).
+    Pixels,
 }
 
 /// The lens of a mesh with a depth when nothing says otherwise: a window a
@@ -311,6 +330,7 @@ impl Geometry {
             bleed: 0.0,
             grab: (0.5, 0.5),
             lag: (0.0, 0.0),
+            back: Back::Mirrored,
         }
     }
 }
@@ -464,6 +484,12 @@ pub(crate) struct Frame {
 const INVISIBLE: f32 = 1.0 / 255.0;
 
 impl Frame {
+    /// What its back shows, which only a mesh has.
+    pub(crate) fn back(&self) -> Back {
+        self.deform
+            .map_or(Back::Mirrored, |deform| deform.effect.back)
+    }
+
     /// The identity frame: drawn at real geometry, fully opaque.
     pub(crate) fn real(geometry: Rectangle<i32, Logical>) -> Self {
         Self {

@@ -2114,6 +2114,7 @@ fn a_warp_drawn_through_a_folders_frag(renderer: &mut GlesRenderer) -> Result<()
         "vec4 sol_effect(vec2 uv) { return vec4(sol_direction < 0.0 ? 1.0 : 0.0); }\n",
         Vec::new(),
         gl::PixelUniforms {
+            scale: 1.0,
             direction: -1.0,
             ..Default::default()
         },
@@ -2138,6 +2139,7 @@ fn a_warp_drawn_through_a_folders_frag(renderer: &mut GlesRenderer) -> Result<()
             ("v".to_owned(), ParamKind::Vec4),
         ],
         gl::PixelUniforms {
+            scale: 1.0,
             params: params::Params::pack(&[0.5, 2.0, 0.0, 0.0, 1.0, 0.0], 8)
                 .map_err(|count| anyhow!("{count} params"))?,
             ..Default::default()

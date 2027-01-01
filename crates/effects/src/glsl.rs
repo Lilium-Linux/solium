@@ -252,7 +252,7 @@ float sol_noise(vec2 p) {
 /// accepts besides the known texture names (`tests::lint_names_an_undeclared_param_at_its_line`
 /// reads `sol_tex` and `sol_effect` with no lint), and what a saved name may
 /// not be (`stage::tests::a_saved_name_is_a_new_glsl_name`).
-pub(crate) const VOCABULARY: [&str; 28] = [
+pub(crate) const VOCABULARY: [&str; 29] = [
     "effect",
     "tex",
     "tex_sampler",
@@ -280,6 +280,7 @@ pub(crate) const VOCABULARY: [&str; 28] = [
     "grab",
     "lag",
     "axis",
+    "scale",
     "phase",
 ];
 
@@ -288,7 +289,7 @@ pub(crate) const VOCABULARY: [&str; 28] = [
 /// transition), or move while nothing behind the part does (`sol_time`): a
 /// step whose `.frag` reads one is never memoised (Ruling F30).
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const PER_PART: [&str; 20] = [
+pub const PER_PART: [&str; 21] = [
     "sol_content",
     "sol_part",
     "sol_to_pane",
@@ -307,6 +308,7 @@ pub const PER_PART: [&str; 20] = [
     "sol_grab",
     "sol_lag",
     "sol_axis",
+    "sol_scale",
     "sol_phase",
     "sol_time",
 ];
@@ -402,10 +404,10 @@ pub fn prelude(signature: &Signature) -> String {
     // `tests::the_warp_prelude_declares_the_part`.
     text.push_str(match signature.host {
         Host::Warp => {
-            "uniform vec4 sol_part;\nuniform vec2 sol_grab;\nuniform vec2 sol_lag;\nuniform int sol_axis;\n"
+            "uniform vec4 sol_part;\nuniform vec2 sol_grab;\nuniform vec2 sol_lag;\nuniform int sol_axis;\nuniform float sol_scale;\n"
         }
         Host::Pass => {
-            "const vec4 sol_part = vec4(0.0, 0.0, 1.0, 1.0);\nconst vec2 sol_grab = vec2(0.5);\nconst vec2 sol_lag = vec2(0.0);\nconst int sol_axis = 0;\n"
+            "const vec4 sol_part = vec4(0.0, 0.0, 1.0, 1.0);\nconst vec2 sol_grab = vec2(0.5);\nconst vec2 sol_lag = vec2(0.0);\nconst int sol_axis = 0;\nconst float sol_scale = 1.0;\n"
         }
     });
     text.push_str(

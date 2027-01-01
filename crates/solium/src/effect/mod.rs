@@ -8,6 +8,7 @@
 //! effect runs code of its own on the CPU: an effect is data
 //! (`effect.toml`) and shaders.
 
+pub(crate) mod bend;
 pub(crate) mod beneath;
 pub(crate) mod crossfade;
 pub(crate) mod described;

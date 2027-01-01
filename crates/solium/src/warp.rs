@@ -97,6 +97,9 @@ pub(crate) struct Warp {
     /// The effects that move on their own in its texture, marked as it is
     /// drawn (#210).
     seen: crate::effect::element::Watch,
+    /// What its back shows, and the pixels it is drawn through when they are
+    /// another effect's.
+    back: (crate::present::Back, Option<Pixels>),
     /// What it brings to a scene with depth, if it may be in one.
     share: Option<crate::scene3d::Share>,
 }
@@ -142,6 +145,7 @@ impl Warp {
             pixels: None,
             old: None,
             seen: crate::effect::element::Watch::default(),
+            back: (crate::present::Back::Mirrored, None),
             share: None,
         }
     }
@@ -156,6 +160,16 @@ impl Warp {
     /// are some: `render::present_pixels`.
     pub(crate) fn with_pixels(self, pixels: Option<Pixels>) -> Self {
         Self { pixels, ..self }
+    }
+
+    /// The same warp whose back shows `back`, drawn through `pixels` when they
+    /// are another effect's. A back that shows nothing is no part of its mesh
+    /// (`crate::render::warp_mesh_on`).
+    pub(crate) fn with_back(self, back: crate::present::Back, pixels: Option<Pixels>) -> Self {
+        Self {
+            back: (back, pixels),
+            ..self
+        }
     }
 
     /// The same warp with `old` for its pixels' `sol_old`; without one they
@@ -186,6 +200,11 @@ fn shares(&[a, b, c]: &[Corner; 3], at: (f64, f64)) -> Option<([f64; 3], f64)> {
             whole,
         )
     })
+}
+
+/// Whether a triangle is seen from behind.
+fn from_behind(triangle: &[Corner; 3]) -> bool {
+    shares(triangle, (0.0, 0.0)).is_some_and(|(_, whole)| whole < 0.0)
 }
 
 /// A triangle's corners mixed by `shares`, the perspective undone.
@@ -249,6 +268,48 @@ impl Mesh {
             }
         }
         found
+    }
+
+    /// The point of the picture nearest the viewer, the middle of it where
+    /// several are as near as one another: along the front of a drum.
+    /// `tests::the_front_of_a_drum_is_the_middle_of_its_nearest_line`.
+    pub(crate) fn nearest(&self) -> Option<(f64, f64)> {
+        let near = self
+            .vertices
+            .iter()
+            .map(|corner| corner.z)
+            .fold(f32::MIN, f32::max);
+        let (mut u, mut v) = ((f64::MAX, f64::MIN), (f64::MAX, f64::MIN));
+        for corner in self.vertices.iter().filter(|each| each.z >= near - 1e-3) {
+            let (at_u, at_v) = (f64::from(corner.u), f64::from(corner.v));
+            u = (u.0.min(at_u), u.1.max(at_u));
+            v = (v.0.min(at_v), v.1.max(at_v));
+        }
+        (u.0 <= u.1).then(|| ((u.0 + u.1) / 2.0, (v.0 + v.1) / 2.0))
+    }
+
+    /// How many times its own size it is drawn at, where it is drawn largest:
+    /// each edge of a triangle against what it spans of a `size` picture,
+    /// where the perspective makes the nearer end of it the larger.
+    /// `render::tests::what_is_far_and_what_is_near_is_measured_through_its_matrix`.
+    pub(crate) fn magnification(&self, size: (f64, f64)) -> f64 {
+        let uv = |corner: &Corner| (f64::from(corner.u), f64::from(corner.v));
+        let mut most: f64 = 0.0;
+        for triangle in self.vertices.as_chunks::<3>().0 {
+            for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+                let (Some(from), Some(to)) = (triangle.get(from), triangle.get(to)) else {
+                    continue;
+                };
+                let ((fu, fv), (tu, tv)) = (uv(from), uv(to));
+                let spans = ((tu - fu) * size.0).hypot((tv - fv) * size.1);
+                let drawn = f64::from(to.x - from.x).hypot(f64::from(to.y - from.y));
+                let (near, far) = (f64::from(from.q.max(to.q)), f64::from(from.q.min(to.q)));
+                if spans > 0.0 && far > 0.0 {
+                    most = most.max(drawn / spans * near / far);
+                }
+            }
+        }
+        most
     }
 
     /// [`Self::touched`], and past the mesh's edge the nearest triangle
@@ -362,6 +423,33 @@ impl Mesh {
                 at(x0, y1, 0.0, 1.0),
             ],
         }
+    }
+
+    /// Only what is turned to the viewer.
+    /// `tests::a_back_is_cut_out_coloured_or_left_as_it_is`.
+    pub(crate) fn without_backs(mut self) -> Self {
+        let mut fronts = Vec::with_capacity(self.vertices.len());
+        for triangle in self.vertices.as_chunks::<3>().0 {
+            if !from_behind(triangle) {
+                fronts.extend_from_slice(triangle);
+            }
+        }
+        self.vertices = fronts;
+        self
+    }
+
+    /// `sol_behind` of every vertex: `front` for a triangle turned to the
+    /// viewer and `back` for one turned from them.
+    fn behind(&self, front: [f32; 4], back: [f32; 4]) -> Vec<f32> {
+        self.vertices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|triangle| {
+                let side = if from_behind(triangle) { back } else { front };
+                [side; 3].into_iter().flatten()
+            })
+            .collect()
     }
 
     /// Whether nothing of it is in front of the viewer, so nothing is drawn.
@@ -854,6 +942,28 @@ impl RenderElement<GlesRenderer> for Warp {
         let old = self.old.as_ref().map(GlesTexture::tex_id);
         let vertices = self.mesh.interleaved();
         let (program, alpha) = (self.program, self.alpha);
+        // Its back: a colour on those triangles, or a second draw of them
+        // alone through the other pixels, and the front alone after it.
+        const WHOLE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+        const LEFT_OUT: [f32; 4] = [0.0, 0.0, 0.0, 2.0];
+        type Pass<'a> = (Option<Vec<f32>>, Option<&'a Pixels>);
+        let passes: [Option<Pass<'_>>; 2] = match &self.back {
+            (crate::present::Back::Colour([r, g, b, covers]), _) => [
+                Some((
+                    Some(self.mesh.behind(WHOLE, [*r, *g, *b, 1.0 - covers])),
+                    self.pixels.as_ref(),
+                )),
+                None,
+            ],
+            (crate::present::Back::Pixels, Some(back)) => [
+                Some((Some(self.mesh.behind(LEFT_OUT, WHOLE)), Some(back))),
+                Some((
+                    Some(self.mesh.behind(WHOLE, LEFT_OUT)),
+                    self.pixels.as_ref(),
+                )),
+            ],
+            _ => [Some((None, self.pixels.as_ref())), None],
+        };
         // Only the damage, each rectangle under its own scissor: the damage is
         // relative to `dst`, the mesh is in the frame's pixels. A warp kept
         // across passes (its id is its capture's) is handed partial damage,
@@ -878,22 +988,30 @@ impl RenderElement<GlesRenderer> for Warp {
                     .collect();
                 // A folder's pixels, or the plain warp: one pass either way
                 // (wirecheck case 12j).
-                match &self.pixels {
-                    Some((pixels, uniforms, names)) => pixels.draw_warp(
-                        gl,
-                        &projection,
-                        crate::effect::gl::Pictures {
-                            capture: texture,
-                            old,
-                            beneath: None,
-                        },
-                        &vertices,
-                        alpha,
-                        uniforms,
-                        names,
-                        &scissors,
-                    ),
-                    None => program.draw(gl, &projection, texture, &vertices, alpha, &scissors),
+                for (behind, pixels) in passes.into_iter().flatten() {
+                    let side = behind.map(|behind| self::gl::Behind::give(gl, &behind));
+                    match pixels {
+                        Some((pixels, uniforms, names)) => pixels.draw_warp(
+                            gl,
+                            &projection,
+                            crate::effect::gl::Pictures {
+                                capture: texture,
+                                old,
+                                beneath: None,
+                            },
+                            &vertices,
+                            alpha,
+                            uniforms,
+                            names,
+                            &scissors,
+                        ),
+                        None => {
+                            program.draw(gl, &projection, texture, &vertices, alpha, &scissors);
+                        }
+                    }
+                    if let Some(side) = side {
+                        side.take(gl);
+                    }
                 }
             }
         })
@@ -1093,6 +1211,58 @@ mod tests {
             (average_x - 190.0).abs() < 0.001 && (average_y - 170.0).abs() < 0.001,
             "the mesh's mean is the pivot, which is the centre, got ({average_x}, {average_y})"
         );
+    }
+
+    /// Three columns folded back on themselves: the middle one is seen from
+    /// behind, and nearest.
+    fn folded() -> super::Mesh {
+        let xs = [0.0, 60.0, 30.0, 90.0];
+        let grid = super::Grid {
+            cols: 3,
+            rows: 1,
+            part: super::UnitRect::WHOLE,
+            points: [0.0, 50.0]
+                .iter()
+                .flat_map(|y| xs.iter().flat_map(move |x| [*x, *y]))
+                .collect(),
+            depths: [[0.0, 10.0, 10.0, 0.0]; 2].concat(),
+            lens: 1.0e6,
+        };
+        let rect = Rectangle::new((0.0, 0.0).into(), (90.0, 50.0).into());
+        super::mesh_grid(
+            &grid,
+            (0.0, 0.0).into(),
+            rect,
+            Mat4::IDENTITY,
+            (0.5, 0.5),
+            1.0,
+        )
+        .expect("a mesh")
+    }
+
+    /// **A back is cut out, coloured, or left as it is**: cut out, it is
+    /// neither drawn nor touched; coloured, its triangles alone are told.
+    #[test]
+    fn a_back_is_cut_out_coloured_or_left_as_it_is() {
+        let mesh = folded();
+        let (front, back) = ([0.0, 0.0, 0.0, 1.0], [0.9, 0.1, 0.2, 0.0]);
+        let told = mesh.behind(front, back);
+        assert_eq!(told.len(), mesh.vertices().len() * 4);
+        let backs = told.chunks(4).filter(|each| *each == back).count();
+        assert_eq!(backs, 6, "the middle column's two triangles");
+        let touched = mesh.touched((45.0, 25.0)).expect("drawn there");
+        assert!(touched.back && (touched.uv.0 - 0.5).abs() < 1e-3);
+        let cut = mesh.without_backs();
+        assert_eq!(cut.vertices().len(), 12);
+        let touched = cut.touched((45.0, 25.0)).expect("what was behind it");
+        assert!(!touched.back && (touched.uv.0 - 0.5).abs() > 0.1);
+    }
+
+    /// **The front of a drum is the middle of its nearest line.**
+    #[test]
+    fn the_front_of_a_drum_is_the_middle_of_its_nearest_line() {
+        let (u, v) = folded().nearest().expect("some of it");
+        assert!((u - 0.5).abs() < 1e-3 && (v - 0.5).abs() < 1e-3, "{u} {v}");
     }
 
     /// The whole pane, as a part, is exactly the old mesh, bit for bit.

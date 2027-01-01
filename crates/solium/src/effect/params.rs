@@ -48,6 +48,12 @@ impl Params {
         Ok(params)
     }
 
+    /// Its numbers, to be moved in place.
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [f32] {
+        let len = usize::from(self.len);
+        self.values.get_mut(..len).unwrap_or_default()
+    }
+
     pub(crate) fn as_slice(&self) -> &[f32] {
         self.values.get(..usize::from(self.len)).unwrap_or(&[])
     }

@@ -272,11 +272,15 @@ fn of_two_windows_that_cross_the_nearer_there_takes_the_press() {
             .and_then(|(window, _)| desk.state.panes.id_of(&window))
     };
     let (left, right) = (600.0, 1000.0);
-    assert_eq!((on(&desk, left), on(&desk, right)), (Some(above.pane), Some(above.pane)));
+    assert_eq!(
+        (on(&desk, left), on(&desk, right)),
+        (Some(above.pane), Some(above.pane))
+    );
     desk.state.effect_settings.depth = Some(4);
     let sides = (on(&desk, left), on(&desk, right));
     assert!(
-        sides == (Some(above.pane), Some(below.pane)) || sides == (Some(below.pane), Some(above.pane)),
+        sides == (Some(above.pane), Some(below.pane))
+            || sides == (Some(below.pane), Some(above.pane)),
         "{sides:?}"
     );
 }
@@ -544,4 +548,63 @@ fn a_press_on_a_bent_windows_menu_lands_on_the_item_drawn_there() {
     near(at, flat);
     let (under, _) = corner(&desk, (left + 10.0, top - 60.0)).expect("the window");
     assert_ne!(under, menu, "no menu is drawn where it lay");
+}
+
+/// **A far window is captured small, and a near one's application is asked
+/// for more** once it has stayed near, and for what it had once it is flat;
+/// with `effects.detail` off a tilted one is captured whole, as it was.
+#[test]
+fn a_far_window_is_captured_small_and_a_near_one_asked_for_more() {
+    let mut desk = desk();
+    let opened = floating(&mut desk, (400, 200), (800, 600));
+    let real = outer(&desk, &opened);
+    let client = desk
+        .state
+        .panes
+        .get(opened.pane)
+        .and_then(Pane::client)
+        .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()))
+        .expect("its surface");
+    let capture = |desk: &mut Desk, z: f32| {
+        let now = desk.state.clock.now();
+        let frame = present::Frame {
+            matrix: Mat4::translate(0.0, 0.0, z).then(Mat4::perspective(1000.0)),
+            ..present::Frame::real(real)
+        };
+        desk.state
+            .captured_at(opened.pane, &frame, None, real.size, now)
+    };
+    let later = |desk: &mut Desk, millis| {
+        desk.state.clock.advance(Duration::from_millis(millis));
+        let now = desk.state.clock.now();
+        desk.state.detail(now);
+    };
+    assert_eq!(capture(&mut desk, -3000.0), 1.0);
+    apply_effects_lua(&mut desk.state, "{ detail = { most = 2 } }");
+    assert_eq!(capture(&mut desk, -3000.0), 0.25);
+    assert!(
+        !desk.state.detail_pending(),
+        "a far one is asked for nothing"
+    );
+
+    assert_eq!(capture(&mut desk, 450.0), 2.0);
+    later(&mut desk, 8);
+    assert_eq!(desk.state.fractional_scale_for(&client), 1.0, "flown past");
+    capture(&mut desk, 450.0);
+    assert!(desk.state.detail_pending(), "another pass is wanted");
+    later(&mut desk, 250);
+    assert_eq!(desk.state.fractional_scale_for(&client), 2.0);
+    capture(&mut desk, 450.0);
+    assert!(!desk.state.detail_pending());
+
+    later(&mut desk, 8);
+    later(&mut desk, 8);
+    assert_eq!(desk.state.fractional_scale_for(&client), 1.0, "flat again");
+    later(&mut desk, 8);
+    assert!(
+        desk.state
+            .panes
+            .get(opened.pane)
+            .is_some_and(|pane| pane.detail().is_none())
+    );
 }

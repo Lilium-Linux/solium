@@ -118,6 +118,44 @@ impl Bent {
         self.asked(at, 0.0, |mesh| mesh.touched((at.x, at.y)))
     }
 
+    /// [`Self::touched`] in its frame's own space.
+    pub(crate) fn touch(&self, at: Point<f64, Logical>) -> Option<Touch> {
+        let (rect, on) = (self.frame.rect, self.touched(at)?);
+        Some(Touch {
+            at: (
+                rect.loc.x + on.uv.0 * rect.size.w,
+                rect.loc.y + on.uv.1 * rect.size.h,
+            )
+                .into(),
+            near: on.near,
+        })
+    }
+
+    /// The point of the flat thing a press at `at` is on, in its frame's
+    /// space: the one drawn there, or with `front` the one drawn in the
+    /// middle of it, wherever on it the pointer is.
+    /// `state::tests::real_client::reflow_on_close::bends::a_press_on_a_drum_takes_the_item_in_front`.
+    pub(crate) fn pressed(
+        &self,
+        at: Point<f64, Logical>,
+        front: bool,
+    ) -> Option<Point<f64, Logical>> {
+        let on = self.touch(at)?;
+        if !front {
+            return Some(on.at);
+        }
+        let (mesh, _) = self.mesh.get()?.as_ref()?;
+        let (u, v) = mesh.nearest()?;
+        let (rect, part) = (self.frame.rect, self.grid.part);
+        Some(
+            (
+                rect.loc.x + (part.u0 + u * (part.u1 - part.u0)) * rect.size.w,
+                rect.loc.y + (part.v0 + v * (part.v1 - part.v0)) * rect.size.h,
+            )
+                .into(),
+        )
+    }
+
     /// [`Self::touched`], and past the edge of its picture the point it would
     /// have there if it went on as it was going, up to `within` pixels off.
     pub(crate) fn beside(&self, at: Point<f64, Logical>, within: f64) -> Option<Touched> {
@@ -141,6 +179,11 @@ impl Bent {
                     self.frame.pivot,
                     1.0,
                 )?;
+                let mesh = if self.frame.back() == crate::present::Back::Nothing {
+                    mesh.without_backs()
+                } else {
+                    mesh
+                };
                 let bounds = mesh.bounds().to_f64();
                 Some((mesh, bounds))
             })

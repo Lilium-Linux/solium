@@ -616,6 +616,7 @@ error at its line.
 | `sol_progress`, `sol_clamped`, `sol_direction`, `sol_seed`, `sol_time` | in a transition: its progress, which a spring may carry past 1; the same clamped to 0..1; +1 arriving, −1 leaving, 0 resizing; a random number fixed for the transition; seconds, starting again from 0 every hour so that they stay as fine as a frame. An effect whose picture depends on `sol_time` says `animate`, or it shows the time it last happened to run at; for a loop with no seam, make its period divide an hour. A step that reads it is never shared per monitor |
 | `sol_old(uv)` | in the warp, for an effect whose `inputs` are `["self", "old"]`: the window as it was before its size changed, stretched over the window as it is |
 | `sol_grab`, `sol_lag` | in the warp, of a window being moved: where it is held, in its unit square, and how far behind that the rest hangs, in pixels |
+| `sol_scale` | the monitor's scale in the warp, 1 in a pass: a param in logical pixels times this is one in the window's own |
 | `sol_axis`, `sol_phase(uv)` | in the warp, as a `.vert` reads them; `sol_phase` takes the window's own square, `sol_phase(sol_to_pane(uv))` |
 | `sol_part`, `sol_to_pane(uv)` | in the warp, the part of the window's unit square the picture is, `(u0, v0, u1, v1)` (the window's own, grown by what its style's layers paint past it, or a menu's past it), and `uv` taken to the window's own square, so noise drawn in it runs on across a window and its menus; in a pass the whole square |
 | `sol_noise(p)`, `sol_hash(p)` | value noise, and the hash in [0, 1) it is made from |
@@ -713,6 +714,72 @@ its own shape. `depth = { samples = 8 }` takes eight samples of a pixel where
 the scene. A run in which nothing can cross anything is drawn as without it,
 and no buffer is held while there is none.
 
+### How much of a far window is drawn
+
+A window under a tilt or a pose is captured at its own size however small it
+is seen. `detail = true` in `sol.effects`, `effects.detail` of the default
+configuration, captures it at the size it is seen at where it is largest, in
+steps from an eighth up, and goes down a step only once clear of it, so a
+window that hovers about one is not captured at each crossing. `detail =
+{ most = 2 }` goes on past its own size: one that stays nearer than that for
+a fifth of a second has its application asked for a scale up to twice its
+monitor's, by the protocols a monitor of that scale would use, and its old one
+back when it has gone. An application that answers to neither draws what it
+drew.
+
+### What stands bent
+
+A `.vert` bends a window for as long as a transition or a `sol.present`
+plays. `bend` in `sol.effects`, `effects.bend` of the default configuration,
+holds one for as long as an entry matches, on any part that is drawn:
+
+```lua
+effects = { bend = {
+    -- a player as a ball, turned by dragging it with super and ctrl held
+    { match = { app_id = "mpv" }, effect = "sphere",
+      drive = { turn = { by = "drag_x", with = "super+ctrl", per = 0.4 } } },
+    -- every context menu as a drum the wheel turns
+    { part = "popup", effect = "drum", back = "#26262b", press = "front",
+      drive = { front = { by = "wheel", per = 28, min = 14, max = "height",
+                          keys = { "Up", "Down" } } } },
+} }
+```
+
+| Key | What it says |
+|---|---|
+| `part` | `"pane"`, the window with its frame and its menus, when it is left out; `"popup"`, each menu of a window by itself; `"surface:<name>"`, a scripted surface; `"layer_shell:<namespace>"`, another program's panel; `"drag"`, what a drag carries |
+| `match` | which ones, as a rule's for that part; every one when it is left out |
+| `effect` | an effect with a `mesh`, by name or as `{ "sphere", tilt = 20, perspective = 1200 }`; `false` leaves the part flat where an entry before this one bends it |
+| `back` | what the side turned away shows: `"mirrored"`, what is drawn on it seen from behind; `"none"`, nothing, and then it is not pressed either; a colour, `"#26262b"`, or `"#26262b80"` to cover half; or another effect's `frag`, by name or with params |
+| `spring` | `{ stiffness = 260, damping = …, mass = 1 }`: what bends it and what its params follow; the damping that stops soonest without swinging past when it is left out |
+| `drive` | which param is moved by what, below |
+| `at_once` | `true`: bent from the first frame, and not from flat |
+| `press` | a menu's alone. `"under"`, the default, takes the item drawn under the pointer; `"front"` the one nearest you, wherever on the menu the press is |
+
+Of the entries that match a part the last decides, whole. When an entry begins
+to match, the part goes from flat to bent on the spring, and when none does,
+back; the same entry with another number in `effect` takes the param there
+from where it is, with the speed it has. So a configuration that calls
+`sol.effects` from a timer, or changes the entry on an event, moves the mesh,
+and a hand on it does as well:
+
+| Key of a `drive` | What it says |
+|---|---|
+| `by` | `"wheel"`, over the part; `"drag_x"`, `"drag_y"`, a drag that began on it, which let go of goes on with its speed; `"pointer_x"`, `"pointer_y"`, where over the part the pointer is, from `min` to `max` |
+| `with` | the modifiers held for it, such as `"super"`. Without any, the wheel or the press over the part is this one's, and its application does not hear it |
+| `per` | how far a notch or a dragged pixel moves the param; 1 |
+| `min`, `max` | where it ends, in the param's own units, or `"width"` and `"height"`, the part's own |
+| `step` | it comes to rest at a whole number of these |
+| `keys` | two keys that take it one `per` back and on: a menu's while it is open, a window's while it has the keyboard. Only the two are taken |
+
+The mesh is placed again for each frame the params moved in and for no other,
+and the picture on it is captured again only when the part draws something
+new; still, a bent part costs its warp and the desktop sleeps. Anything else that
+deforms a window, a transition of its own or a `sol.present`'s `deform`,
+draws instead of its bend while it plays, and a bent window closes by fading.
+A menu of a window that is itself bent or tilted stays on that window's mesh.
+A menu whose application holds the pointer cannot be turned by a drag.
+
 ### Clicks on a bent window
 
 The pointer and a finger land on what is drawn under them: Solium looks the
@@ -794,6 +861,8 @@ reaching past the window bends whatever lies beyond it with the window.
 | [`burn`](burn/README.md) | a fire eats the window away from the bottom up, with a glowing rim and embers past its edges; pixels alone, for `open` and `close` |
 | [`cloth`](cloth/README.md) | a window being moved hangs from where it is held and the rest follows softly, in three dimensions; for `move` |
 | [`crossfade`](crossfade/README.md) | the window from before its size changed fading into the window as it is; for `resize` |
+| [`drum`](drum/README.md) | a menu on a drum lying on its side, turned by the wheel or its keys, the item in front taken by a click; for `effects.bend` |
+| [`sphere`](sphere/README.md) | the window wrapped round a ball that can be turned and still used; for `effects.bend` |
 | [`curve`](curve/README.md) | the window bent round a cylinder by `amount` degrees and held so, in three dimensions; for `sol.present` |
 | [`fold`](fold/README.md) | the window folded up like a paper screen, in three dimensions; for `open` and `close` |
 | [`blur`](blur/README.md) | a dual Kawase blur, `passes` halvings and as many doublings back at `offset` texels; its input is the backdrop, what is behind the part from xray, or the part's own pixels with `source = "self"` |

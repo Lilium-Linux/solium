@@ -511,6 +511,30 @@ draws at its full rate for as long as it is seen.
 each kind of effect costs, and [its rules](../crates/solium/effects/README.md#rules)
 every key a rule takes and how to write an effect of your own.
 
+### Windows, menus and panels that stand bent
+
+A window can be held on a mesh and used there: a ball it is wrapped round, a
+curved wall, a drum a menu turns on. `effects.bend` lists what is bent and by
+which effect folder, the later entry that matches a part winning, and `drive`
+what moves its params, each on a spring:
+
+```lua
+return { effects = { bend = {
+    { match = { app_id = "mpv" }, effect = { "sphere", tilt = 12 },
+      drive = { turn = { by = "wheel", with = "super", per = 20 } } },
+    { part = "popup", effect = "drum", press = "front",
+      drive = { front = { by = "wheel", per = 28, min = 14, max = "height" } } },
+} } }
+```
+
+The pointer, a finger and a drag land on what is drawn under them. Each key is
+in [the effects reference](../crates/solium/effects/README.md#what-stands-bent),
+beside [`effects.depth`](../crates/solium/effects/README.md#windows-that-cross),
+which lets windows in three dimensions cover each other pixel by pixel, and
+[`effects.detail`](../crates/solium/effects/README.md#how-much-of-a-far-window-is-drawn),
+which captures each at the size it is seen at. All three are off until you
+say.
+
 ### What a window shows before its application exists
 
 A window's life starts when you ask for the application, not when the program

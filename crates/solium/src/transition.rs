@@ -17,7 +17,7 @@ use crate::present::Geometry;
 /// How long a window that was still is taken to have been moving for when it
 /// is found somewhere else: about a frame. How long it had stood there says
 /// nothing of how fast it left.
-const FIRST: Duration = Duration::from_millis(8);
+pub(crate) const FIRST: Duration = Duration::from_millis(8);
 
 /// A lag this small, in logical pixels, at a speed this small, in logical
 /// pixels a second, is none: a twentieth of a pixel is not drawn.
@@ -26,12 +26,17 @@ const STILL: (f64, f64) = (0.05, 2.0);
 /// One axis of the spring what hangs from a held window follows it on: how
 /// far behind it is, and how fast it itself moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Lag {
-    off: f64,
-    speed: f64,
+pub(crate) struct Lag {
+    pub(crate) off: f64,
+    pub(crate) speed: f64,
 }
 
 impl Lag {
+    pub(crate) const NONE: Self = Self {
+        off: 0.0,
+        speed: 0.0,
+    };
+
     /// This, `seconds` later, when what it follows moved at `speed` all the
     /// while: the exact solution and not a step of one, so two half steps are
     /// the whole one and a window lags the same at 60 Hz and at 260
@@ -40,7 +45,7 @@ impl Lag {
     /// What follows is pulled by the spring and slowed by the air it moves
     /// through, so a window moved steadily drags it a steady way behind
     /// (`tests::a_steady_drag_lags_steadily_and_settles_to_nothing`).
-    fn after(self, spring: Spring, speed: f64, seconds: f64) -> Self {
+    pub(crate) fn after(self, spring: Spring, speed: f64, seconds: f64) -> Self {
         let (k, c) = (spring.stiffness, spring.damping);
         // Where it would hang if this went on for ever, and how far it is
         // from there.
