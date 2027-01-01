@@ -986,11 +986,13 @@ impl<P: Clone> Host<P> {
             .is_some_and(|loaded| loaded.spec().mesh.is_some())
     }
 
-    /// Whether `name` is played on a window: named by a `present` or by
-    /// `effects.on`, and so drawn by the warp though it may have no mesh.
-    /// `tests::an_effect_of_pixels_alone_compiles_for_the_warp_once_it_is_played`.
+    /// Whether `name` is played on a window: named by a `present`, by
+    /// `effects.on` or by `effects.bend`, and so drawn by the warp though it
+    /// may have no mesh.
+    /// `tests::an_effect_of_pixels_alone_compiles_for_the_warp_once_it_is_played`,
+    /// `tests::an_effect_only_a_bend_names_compiles_for_the_warp`.
     fn played(&self, name: &str) -> bool {
-        ["present", "on"].iter().any(|origin| {
+        ["present", "on", "bend"].iter().any(|origin| {
             self.wanted
                 .get(origin)
                 .is_some_and(|names| names.contains(name))
@@ -2449,6 +2451,19 @@ pub(crate) mod tests {
             let pixels = loaded.pixels.as_ref().expect("its warp program");
             assert!(host.program(pixels.key).is_some(), "{name}");
         }
+        let _ = std::fs::remove_dir_all(place);
+    }
+
+    /// **What the back of a bent window shows compiles too**: an effect of
+    /// pixels alone that only `effects.bend` names.
+    #[test]
+    fn an_effect_only_a_bend_names_compiles_for_the_warp() {
+        let place = scratch("bent-pixels");
+        folder(&place, "a", ONE_PASS, &[("effect.frag", FRAG)]);
+        let mut host = host_with(&place);
+        host.want("bend", ["a".to_owned()]);
+        host.compile_pending(&mut Counting::default());
+        assert!(host.plays("a"), "{:?}", host.problems());
         let _ = std::fs::remove_dir_all(place);
     }
 
