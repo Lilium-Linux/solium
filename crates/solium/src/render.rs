@@ -2691,6 +2691,7 @@ fn want_resolved(
         crate::effect::rules::Resolved,
     ),
 ) {
+    use crate::effect::plan::Owner;
     use crate::effect::rules::Slot;
     for slot in [Slot::Behind, Slot::Front, Slot::Replace] {
         let bound = resolved
@@ -2718,6 +2719,18 @@ fn want_resolved(
         if chain.tier.reads_a_cut() && t2_cut(state, owner, chain).is_none() {
             continue;
         }
+        if slot == Slot::Replace
+            && let Owner::Pane(pane, PaneSlot::Client) = owner
+            && let Some(opacity) = plain_opacity(state, chain, &shown)
+            && state
+                .panes
+                .get(*pane)
+                .and_then(crate::pane::Pane::client)
+                .is_some_and(one_surface)
+        {
+            slots.set_faded(*pane, opacity);
+            continue;
+        }
         slots.want(owner.clone(), slot, shown.key);
         // A `replace` hands its part over to its result and back as its rule
         // comes and goes, mixing the two, so nothing behind the window shows
@@ -2742,6 +2755,55 @@ fn want_resolved(
             slots.set_mix(owner.clone(), slot, share);
         }
     }
+}
+
+/// What a client's own pixels are drawn at when its `replace` does nothing
+/// but fade them, its rule's fade and a crossfade from another such rule
+/// included; `None` when either does more than that. The pictures such a
+/// slot mixes are all the client's own, so mixing them is mixing the
+/// opacities. `state::tests::real_client::a_plain_opacity_captures_no_window`.
+fn plain_opacity(
+    state: &Solium,
+    chain: &crate::effect::plan::BoundChain,
+    shown: &crate::effect::fade::Shown,
+) -> Option<f32> {
+    let own = chain.opacity?;
+    let result = match shown.from {
+        Some((from, share)) => match state.chains.get(from) {
+            Some(leaving) => leaving.opacity? * (1.0 - share) + own * share,
+            None => own,
+        },
+        None => own,
+    };
+    Some(1.0 - shown.opacity + result * shown.opacity)
+}
+
+/// Whether a window is one surface with a picture, its popups aside. Of two,
+/// one over the other, each faded shows the other through it, where a window
+/// faded whole does not: that one goes through a capture.
+/// `state::tests::real_client::a_plain_opacity_captures_no_window`.
+fn one_surface(window: &Window) -> bool {
+    use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
+    use smithay::wayland::seat::WaylandFocus as _;
+    let Some(surface) = window.wl_surface() else {
+        return false;
+    };
+    let mut drawn = 0_usize;
+    with_surface_tree_downward(
+        &surface,
+        (),
+        |_, _, ()| TraversalAction::DoChildren(()),
+        |_, states, ()| {
+            let shows = states
+                .data_map
+                .get::<smithay::backend::renderer::utils::RendererSurfaceStateUserData>()
+                .and_then(|data| data.lock().ok().map(|data| data.view().is_some()))
+                .unwrap_or(false);
+            drawn += usize::from(shows);
+        },
+        |_, _, ()| true,
+    );
+    drawn <= 1
 }
 
 /// What a slot's owner is captured from, owned so the state is free while
@@ -3020,8 +3082,8 @@ pub(crate) struct SelfInput {
     pad: i32,
 }
 
-/// The wanted slots whose chain reads its part's own pixels (T1,
-/// `Tier::Own`), each with what its part is captured from, at its monitor's
+/// The wanted slots whose chain reads its part's own pixels (T1, or beside
+/// the backdrop: `BoundChain::reads_own`), each with what its part is captured from, at its monitor's
 /// scale, padded by its chain's reach: what `prepare` captures. A chain
 /// reading nothing of the frame (T0) asks for no capture, and nor does the
 /// titlebar, whose self rules are refused until P15.
@@ -3034,7 +3096,7 @@ pub(crate) fn self_inputs(state: &Solium, slots: &Slots) -> Vec<SelfInput> {
             // And a `replace` mixed with its part as its rule fades, whatever
             // its chain reads: the part's own pixels are what it mixes with
             // (`slot_element`).
-            if chain.tier != crate::effect::rules::Tier::Own && slots.raw(owner, slot).is_none() {
+            if !chain.reads_own() && slots.raw(owner, slot).is_none() {
                 return None;
             }
             let (found, scale) = part_of(state, owner)?;
@@ -3268,6 +3330,20 @@ impl Nest {
             _ => Self::Inner,
         }
     }
+
+    /// The phase `chain` runs in for `owner`: one that reads its part beside
+    /// the backdrop waits for the capture a self chain waits for.
+    fn of_chain(
+        owner: &crate::effect::plan::Owner,
+        chain: &crate::effect::plan::BoundChain,
+    ) -> Self {
+        let tier = if chain.reads_own() {
+            crate::effect::rules::Tier::Own
+        } else {
+            chain.tier
+        };
+        Self::of(owner, tier)
+    }
 }
 
 /// Whether a slot's first input counts as redrawn this pass: only a self
@@ -3313,14 +3389,28 @@ pub(crate) fn run_slots(
         let (Some(chain), Some(part)) = (cx.chains.get(key), slots.boxed(&owner, slot)) else {
             continue;
         };
-        if Nest::of(&owner, chain.tier) != nest {
+        if Nest::of_chain(&owner, chain) != nest {
             continue;
         }
         // T2: each place on its own monitor, from that monitor's memo
         // (Ruling F30;
         // `state::tests::real_client::a_window_across_two_monitors_has_a_t2_place_on_each`).
         if chain.tier.reads_a_cut() {
-            if run_t2(cx, pool, runner, slots, &owner, slot, key, &mut began) {
+            // The part's own pixels, for a chain that reads them too: a slot
+            // whose part has no picture yet draws its part as it is.
+            let own = if chain.reads_own() {
+                let Some(((texture, size), _)) = drawn.get(&owner, slot) else {
+                    continue;
+                };
+                Some((
+                    texture.clone(),
+                    BoxMap::corner(*size, texture_size(texture)),
+                    drawn.commit(&owner, slot),
+                ))
+            } else {
+                None
+            };
+            if run_t2(cx, pool, runner, slots, &owner, slot, key, own, &mut began) {
                 let _ = cx.chains.refuse_once(
                     key,
                     "an effect's chain failed; its part is drawn without it",
@@ -3481,6 +3571,7 @@ fn run_t2(
     owner: &crate::effect::plan::Owner,
     slot: Slot,
     rule: crate::effect::rules::RuleKey,
+    own: Option<(GlesTexture, crate::effect::run::BoxMap, Option<u64>)>,
     began: &mut bool,
 ) -> bool {
     use crate::effect::memo::MemoKey;
@@ -3522,7 +3613,7 @@ fn run_t2(
             &work,
             part.content,
             part.radii,
-            None,
+            own.as_ref().and_then(|(_, _, commit)| *commit),
         );
         let memo_of = |upto: u64| MemoKey {
             monitor: place.monitor.clone(),
@@ -3597,6 +3688,11 @@ fn run_t2(
                 };
                 let mut textures: Vec<(&str, GlesTexture, BoxMap)> =
                     vec![("backdrop", xray, place.map)];
+                // The capture is the slot's box, which the place's is the
+                // drawn size of.
+                if let Some((texture, map, _)) = &own {
+                    textures.push(("self", texture.clone(), *map));
+                }
                 if work == T2Work::Suffix {
                     let mut missing = false;
                     for (export, upto) in memo.exports.iter().zip(chain.memo_keys()) {
@@ -4981,7 +5077,7 @@ pub(crate) fn runs_in(slots: &Slots, chains: &crate::effect::plan::Chains, nest:
     slots.wants().any(|(owner, _, key)| {
         chains
             .get(key)
-            .is_some_and(|chain| Nest::of(owner, chain.tier) == nest)
+            .is_some_and(|chain| Nest::of_chain(owner, chain) == nest)
     })
 }
 
@@ -7258,6 +7354,7 @@ fn panes(
                 let Some(alpha) = drawn_alpha(&frame, piece) else {
                     return;
                 };
+                let alpha = alpha * prepared.slots.faded(pane);
 
                 // A surface's top-left is not the window's -- see
                 // `window_surface_origin`. That is what made Firefox look
@@ -8019,7 +8116,8 @@ fn flat_pane(
                     window,
                     surface_origin,
                     output_scale,
-                    piece_alpha(1.0, client_opacity, piece),
+                    piece_alpha(1.0, client_opacity, piece)
+                        * pane.map_or(1.0, |pane| slots.faded(pane)),
                 );
                 match &rounded {
                     Some((effect, programs)) => {

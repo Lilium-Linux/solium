@@ -363,6 +363,7 @@ scale = 2
 | `reach` | how far beyond its part the effect reads, in pixels: a number, or an [expression](#expressions) of the params |
 | `bleed` | how far beyond its part the effect draws, likewise |
 | `opaque` | `true`, or an expression of the params that is not 0, when the effect leaves no pixel of its part's shape see-through. What lies under it is then not drawn there, which for a stack of windows over glass is most of the frame. Say it only when it holds at every pixel: a hole shows whatever was in the buffer |
+| `opacity` | an expression of the params, 0 to 1, for an effect that does nothing but draw its input at that opacity. A `replace` on a window then draws the window itself at it, without taking a picture of the window each time it changes; a window of several surfaces still goes through the shader, since those would show through each other |
 | `fallback` | cheaper versions to fall back to, in order: each a table of params, or another effect's name |
 | `duration` | how long it plays, in milliseconds |
 | `easing` | its curve, by name: `outBack`, `inOutQuad` and the rest of Solium's curves |

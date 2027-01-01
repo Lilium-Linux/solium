@@ -199,6 +199,10 @@ fn read_text(text: &str) -> Result<(EffectSpec, Described), Refused> {
                     ));
                 }
             },
+            "opacity" => match &item.value {
+                Toml::Text(_) => described.opacity = Some(expression(item, "`opacity`")?),
+                _ => return Err(at(item, "`opacity` is an expression of the params")),
+            },
             "stages" => {
                 let Toml::List(list) = &item.value else {
                     return Err(at(item, "`stages` is a list of stages: [[stages]] tables"));

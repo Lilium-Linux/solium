@@ -27,6 +27,10 @@ pub(crate) struct BoundChain {
     /// Whether its result hides what is under it inside its part's shape,
     /// as its last link's effect says (`opaque` in its `effect.toml`).
     pub(crate) opaque: bool,
+    /// The opacity its input is drawn at, when that is all every one of its
+    /// links does (`opacity` in their `effect.toml`).
+    /// `state::tests::real_client::a_plain_opacity_captures_no_window`.
+    pub(crate) opacity: Option<f32>,
     pub(crate) tier: Tier,
     /// A hash of every link's name and bound params: a chain whose params
     /// changed runs again (`store::SlotState::needs_run`).
@@ -63,12 +67,23 @@ impl BoundChain {
         self.reach.max(self.bleed)
     }
 
+    /// Whether a run reads the part's own pixels, and so wants a capture of
+    /// them: a T1 chain, and one that reads them beside the backdrop, such as
+    /// a shell drawn as glass, its scene's text over what the scene's shapes
+    /// bend.
+    /// `state::tests::real_client::a_chain_may_read_its_part_and_the_backdrop`.
+    pub(crate) fn reads_own(&self) -> bool {
+        self.tier == crate::effect::rules::Tier::Own
+            || (self.tier.reads_a_cut() && self.plan.reads.own)
+    }
+
     /// How far a slot's box reaches while its memos are held: how far the
     /// chain draws, and a pixel for the edge, where the steps run per part
-    /// read nothing but the cut and the memos. Those are the size of the
-    /// monitor and are read past the box as well as inside it, so a blur's
-    /// reach was paid for when the memo ran, and padding every window by it
-    /// again would shade the wallpaper round each one for nothing. Anything
+    /// read nothing but the cut, the memos and the part. The first two are
+    /// the size of the monitor and are read past the box as well as inside
+    /// it, so a blur's reach was paid for when the memo ran, and padding every
+    /// window by it again would shade the wallpaper round each one for
+    /// nothing; and there is nothing of a part beyond its own edge. Anything
     /// else a per-part step reads is the size of the box, and needs the
     /// whole of [`BoundChain::extent`]; so does a place whose memo was
     /// refused, which runs the whole plan in its box (`render::want_t2`).
@@ -82,6 +97,7 @@ impl BoundChain {
                         .all(|feed| match feed {
                             solium_effects::stage::Feed::Input(name) => {
                                 name == "backdrop"
+                                    || name == "self"
                                     || memo.exports.iter().any(|export| export.name == *name)
                             }
                             solium_effects::stage::Feed::Step(_)
@@ -151,6 +167,7 @@ impl BoundChain {
             reach: 0.0,
             bleed: 0.0,
             opaque: false,
+            opacity: None,
             tier: Tier::Xray,
             params_hash,
             split_by: Split::Resize,
@@ -216,6 +233,7 @@ impl Chains {
         };
         let mut plans = Vec::with_capacity(links.len());
         let (mut reach, mut bleed, mut opaque) = (0.0_f64, 0.0_f64, false);
+        let mut opacity = Some(1.0_f64);
         let mut hashed: Vec<u8> = Vec::new();
         for (index, link) in links.iter().enumerate() {
             let bound = host.bind(&link.effect, &link.params)?;
@@ -228,6 +246,7 @@ impl Chains {
             bleed += link.extents.bleed.unwrap_or(bound.bleed);
             // The last link's result is the chain's.
             opaque = bound.opaque;
+            opacity = opacity.zip(bound.opacity).map(|(all, link)| all * link);
             hashed.extend(format!("{}{:?}", link.effect, bound.params).bytes());
             // The configured plan: the ladder that steps along the fallback
             // rungs is X2.7's, so FX2 runs a chain's configured plans only.
@@ -242,16 +261,22 @@ impl Chains {
         // A region's own pixels are a crop of the layer that draws it, which
         // waits for P15's published regions.
         // `tests::a_region_self_rule_is_refused_until_p15`.
-        if matches!(rule.part, Part::Region(_)) && tier == Tier::Own {
+        if matches!(rule.part, Part::Region(_)) && (tier == Tier::Own || plan.reads.own) {
             return Err(plain(
                 "a region's own pixels arrive with P15's Solium.region".to_owned(),
             ));
         }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an opacity, from 0 to 1, drawn as a float"
+        )]
+        let opacity = opacity.map(|opacity| opacity as f32);
         let mut chain = BoundChain {
             plan,
             reach,
             bleed,
             opaque,
+            opacity,
             tier,
             params_hash: solium_effects::glsl::content_hash(&[&hashed]),
             split_by: if rule.memo {
@@ -581,6 +606,10 @@ pub(crate) struct Slots {
     /// comes or goes: the part's own pixels' share of the slot this pass,
     /// above 0 and below 1 (`effect::fade`).
     raw: HashMap<(Owner, Slot), f32>,
+    /// The panes whose client is drawn see-through by a rule that does no
+    /// more than that, at what opacity: its own surfaces are drawn at it, and
+    /// its `replace` slot is not wanted, so nothing of it is captured.
+    faded: HashMap<PaneId, f32>,
 }
 
 impl Slots {
@@ -637,6 +666,19 @@ impl Slots {
             return None;
         }
         self.raw.get(&(owner.clone(), slot)).copied()
+    }
+
+    /// A pane's client drawn at `opacity` by its rule, and no slot of its.
+    /// `state::tests::real_client::a_plain_opacity_captures_no_window`.
+    pub(crate) fn set_faded(&mut self, pane: PaneId, opacity: f32) {
+        self.faded.insert(pane, opacity);
+    }
+
+    /// What a pane's client's own pixels are drawn at by its rule: 1 with
+    /// none that only fades it.
+    /// `state::tests::real_client::a_plain_opacity_captures_no_window`.
+    pub(crate) fn faded(&self, pane: PaneId) -> f32 {
+        self.faded.get(&pane).copied().unwrap_or(1.0)
     }
 
     /// Every slot crossfading this pass: its owner and slot, the rule it

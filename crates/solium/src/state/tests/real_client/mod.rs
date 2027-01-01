@@ -11702,6 +11702,145 @@ fn the_shipped_glass_is_opaque_at_its_parts_own_radius() {
     }
 }
 
+/// **A window its rule only makes see-through is drawn so, and not captured**:
+/// its slot is not wanted, so no picture of it is taken each time it commits,
+/// and its own surface is drawn at the opacity, moving between two rules'
+/// with their fade. A window of two surfaces keeps the capture, since each
+/// would show the other through it, and so does a chain that does more.
+#[test]
+fn a_plain_opacity_captures_no_window() {
+    use crate::effect::plan::{Owner, PaneSlot};
+    use crate::effect::rules::Slot;
+    use std::time::Duration;
+    fx2_fixture!(fixture, "plain-opacity");
+    let (first, second) = side_by_side_windows(&mut fixture);
+    with_tint_folder(&mut fixture);
+    let place = fixture.scratch.clone().expect("the tint's folder");
+    let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/default-config/effects/alpha/");
+    let read = |file: &str| std::fs::read_to_string(format!("{shipped}{file}")).expect("shipped");
+    crate::effect::host::tests::folder(
+        &place,
+        "alpha",
+        &read("effect.toml"),
+        &[("alpha.frag", &read("alpha.frag"))],
+    );
+    let rules = |link: &str| {
+        format!(
+            r#"{{ {{ match = {{ focused = true }}, part = "client", slot = "replace",
+                   source = "self", effect = {{ {link}, amount = 0.9 }},
+                   fade = {{ duration = 200, easing = "linear" }} }},
+                 {{ match = {{ focused = false }}, part = "client", slot = "replace",
+                   source = "self", effect = {{ {link}, amount = 0.5 }},
+                   fade = {{ duration = 200, easing = "linear" }} }} }}"#
+        )
+    };
+    // Whether a window's slot is wanted, whether it is captured, and what
+    // its own pixels are drawn at, a pass at a time.
+    let pass = |fixture: &mut Fixture, after: u64| {
+        fixture.state.clock.advance(Duration::from_millis(after));
+        let slots = crate::render::build_slots(&mut fixture.state);
+        let inputs = crate::render::self_inputs(&fixture.state, &slots);
+        [first, second].map(|pane| {
+            let owner = Owner::Pane(pane, PaneSlot::Client);
+            (
+                slots.wanted(&owner, Slot::Replace),
+                inputs.iter().any(|input| input.owner == owner),
+                (slots.faded(pane) * 100.0).round() / 100.0,
+            )
+        })
+    };
+    focus(&mut fixture, first);
+    apply_rules(&mut fixture, &rules(r#""alpha""#));
+    pass(&mut fixture, 0);
+    assert_eq!(
+        pass(&mut fixture, 1000),
+        [(false, false, 0.9), (false, false, 0.5)],
+        "settled"
+    );
+    focus(&mut fixture, second);
+    pass(&mut fixture, 0);
+    assert_eq!(
+        pass(&mut fixture, 100),
+        [(false, false, 0.7), (false, false, 0.7)],
+        "half way from one rule to the other"
+    );
+    pass(&mut fixture, 1000);
+    let window = fixture
+        .state
+        .panes
+        .get(first)
+        .and_then(crate::pane::Pane::client)
+        .cloned()
+        .expect("its window");
+    subsurface_of(&mut fixture, &window, 40, 30);
+    pump_all(&mut fixture);
+    assert_eq!(
+        pass(&mut fixture, 1000),
+        [(true, true, 1.0), (false, false, 0.9)],
+        "one of two surfaces is drawn from its capture"
+    );
+    apply_rules(&mut fixture, &rules(r#""tint""#));
+    pass(&mut fixture, 0);
+    assert_eq!(
+        pass(&mut fixture, 1000).map(|(wanted, captured, _)| (wanted, captured)),
+        [(true, true); 2],
+        "an effect that says nothing of an opacity runs"
+    );
+}
+
+/// **A chain may read its part and the backdrop at once**: it runs as a
+/// backdrop chain does, in a place on each monitor, and its part is captured
+/// for it too; the chain's shared blur is still the monitor's one.
+#[test]
+fn a_chain_may_read_its_part_and_the_backdrop() {
+    use crate::effect::plan::{Owner, PaneSlot};
+    use crate::effect::rules::Slot;
+    fx2_fixture!(fixture, "self-and-backdrop");
+    let (pane, _) = translucent_window(&mut fixture);
+    let place = crate::effect::host::tests::scratch("self-and-backdrop");
+    crate::effect::host::tests::folder(
+        &place,
+        "both",
+        r#"api = 2
+inputs = ["backdrop", "self"]
+[[stages]]
+use = "blur"
+[[stages]]
+save = "soft"
+[[stages]]
+pass = "both.frag"
+per_part = true
+uses = ["self", "soft"]
+"#,
+        &[(
+            "both.frag",
+            "vec4 sol_effect(vec2 uv) { return sol_self(uv) + sol_soft(uv) * 0.5; }",
+        )],
+    );
+    fixture.state.effects = crate::effect::host::Host::new(crate::effect::host::Library::with(
+        Some(place.clone()),
+        crate::assets::effects(),
+    ));
+    fixture.scratch = Some(place);
+    apply_rules(
+        &mut fixture,
+        r#"{ { match = "*", part = "client", slot = "replace", effect = "both" } }"#,
+    );
+    let slots = resolved(&mut fixture);
+    let owner = Owner::Pane(pane, PaneSlot::Client);
+    let chain = only_user_chain(&fixture.state);
+    assert!(chain.tier.reads_a_cut(), "it reads the backdrop");
+    assert!(chain.reads_own(), "and its part");
+    assert_eq!(slots.places(&owner, Slot::Replace).len(), 1);
+    assert!(
+        slots.shared_on(&owner, Slot::Replace, &first_monitor(&fixture)),
+        "its blur is the monitor's"
+    );
+    let inputs = crate::render::self_inputs(&fixture.state, &slots);
+    let captured: Vec<_> = inputs.iter().map(|input| &input.owner).collect();
+    assert_eq!(captured, [&owner], "its part is captured once");
+}
+
 /// **Over `effects.memo.budget_mib` no memo is held and each place runs
 /// the whole plan** (amended 2026-10-08, configurable): two translucent
 /// windows behind a blur on a 1 MiB budget want no memo, and both

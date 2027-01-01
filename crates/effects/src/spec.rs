@@ -4,9 +4,9 @@
 
 /// The keys an effect's description may have. Anything else is refused by
 /// name.
-pub const KEYS: [&str; 14] = [
-    "api", "inputs", "params", "reach", "bleed", "opaque", "stages", "frag", "pixels", "fallback",
-    "duration", "easing", "grid", "mesh",
+pub const KEYS: [&str; 15] = [
+    "api", "inputs", "params", "reach", "bleed", "opaque", "opacity", "stages", "frag", "pixels",
+    "fallback", "duration", "easing", "grid", "mesh",
 ];
 
 /// Names a param may not have: what a rule or `effects.on` says beside params

@@ -82,13 +82,14 @@ impl Template {
 }
 
 /// What an `effect.toml` works out from its params: its stages, and its
-/// `reach`, `bleed` and `opaque` when it gave them as expressions.
+/// `reach`, `bleed`, `opaque` and `opacity` when it gave them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Described {
     pub stages: Vec<Template>,
     pub reach: Option<Expr>,
     pub bleed: Option<Expr>,
     pub opaque: Option<Expr>,
+    pub opacity: Option<Expr>,
 }
 
 impl Described {
@@ -105,6 +106,15 @@ impl Described {
             let value = expr.eval(params);
             value.is_finite() && value != 0.0
         })
+    }
+
+    /// The opacity its input is drawn at and nothing else done to it, for
+    /// the bound `params`, when it says it is that plain: a number from 0 to
+    /// 1, and no claim for anything else, so its shader is run.
+    /// `tests::a_plain_opacity_is_worked_out_or_not_claimed`.
+    pub fn fades(&self, params: &[(String, Value)]) -> Option<f64> {
+        let opacity = self.opacity.as_ref()?.eval(params);
+        (0.0..=1.0).contains(&opacity).then_some(opacity)
     }
 
     /// `reach` (`bleed` when `bleed`) for the bound `params`: `fixed` when
@@ -526,6 +536,23 @@ mod tests {
         assert!(!broken.hides(true, &bound(&[("radius", Value::Number(0.0))])));
         assert!(Described::default().hides(true, &[]));
         assert!(!Described::default().hides(false, &[]));
+    }
+
+    /// **An effect that only fades says by how much**, and one whose opacity
+    /// comes out as no opacity claims nothing and runs its shader.
+    #[test]
+    fn a_plain_opacity_is_worked_out_or_not_claimed() {
+        let described = Described {
+            opacity: Some(expr("amount / 2", &["amount"])),
+            ..Described::default()
+        };
+        let at = |amount| described.fades(&bound(&[("amount", Value::Number(amount))]));
+        assert_eq!(at(1.0), Some(0.5));
+        assert_eq!(at(0.0), Some(0.0));
+        assert_eq!(at(3.0), None);
+        assert_eq!(at(-1.0), None);
+        assert_eq!(at(f64::NAN), None);
+        assert_eq!(Described::default().fades(&[]), None);
     }
 
     #[test]
