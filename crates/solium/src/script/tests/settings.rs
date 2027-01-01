@@ -37,6 +37,79 @@ fn sol_pane_build_hands_the_budget_over() {
     assert_eq!(budget("super+d"), None, "nor is a word");
 }
 
+/// **`sol.pane(name)` frames every window, and `sol.pane(id, name)` one**
+/// (#234), which follows the rest again with no name; anything else first is
+/// an error naming what it takes, and no command.
+#[test]
+fn sol_pane_frames_every_window_or_one() {
+    let directory = std::env::temp_dir().join("solium-script-test-pane-one");
+    let _ = std::fs::create_dir_all(&directory);
+    let config = directory.join("init.lua");
+    std::fs::write(
+        &config,
+        r#"
+        sol.bind("Super+A", function() sol.pane("border") end)
+        sol.bind("Super+B", function() sol.pane(7, "border") end)
+        sol.bind("Super+C", function() sol.pane(7) end)
+        sol.bind("Super+D", function() sol.pane({ 7 }, "border") end)
+        "#,
+    )
+    .expect("writing the test script");
+    let mut scripts = Scripts::load(&config).expect("loading the test script");
+    let mut asked = |combo: &str| scripts.key(combo, empty_snapshot()).commands;
+    assert!(matches!(
+        asked("super+a").as_slice(),
+        [Command::Decoration { name: Some(name) }] if name == "border"
+    ));
+    assert!(matches!(
+        asked("super+b").as_slice(),
+        [Command::WindowDecoration { id: 7, name: Some(name) }] if name == "border"
+    ));
+    assert!(matches!(
+        asked("super+c").as_slice(),
+        [Command::WindowDecoration { id: 7, name: None }]
+    ));
+    assert!(asked("super+d").is_empty(), "a table is no window");
+}
+
+/// **`sol.pane_change` hands over how a window changes style** (#234): a
+/// fade, as an effect rule's; `false` or no time for at once; and what cannot
+/// be read, or is left out, changes nothing.
+#[test]
+fn sol_pane_change_hands_over_how_a_window_changes_style() {
+    let directory = std::env::temp_dir().join("solium-script-test-pane-change");
+    let _ = std::fs::create_dir_all(&directory);
+    let config = directory.join("init.lua");
+    std::fs::write(
+        &config,
+        r#"
+        sol.bind("Super+A", function() sol.pane_change({ duration = 90, easing = "linear" }) end)
+        sol.bind("Super+B", function() sol.pane_change(false) end)
+        sol.bind("Super+C", function() sol.pane_change({ duration = 0 }) end)
+        sol.bind("Super+D", function() sol.pane_change({ duration = "long" }) end)
+        sol.bind("Super+E", function() sol.pane_change(nil) end)
+        "#,
+    )
+    .expect("writing the test script");
+    let mut scripts = Scripts::load(&config).expect("loading the test script");
+    let mut change = |combo: &str| match scripts.key(combo, empty_snapshot()).commands.as_slice() {
+        [Command::PaneChange(change)] => Some(change.map(|fade| (fade.duration, fade.curve))),
+        [] => None,
+        other => panic!("expected at most a change from {combo}, got {other:?}"),
+    };
+    assert_eq!(
+        change("super+a"),
+        Some(Some((
+            Duration::from_millis(90),
+            solium_animation::Curve::Linear
+        )))
+    );
+    assert_eq!(change("super+b"), Some(None));
+    assert_eq!(change("super+c"), Some(None));
+    assert_eq!(change("super+d"), None, "a word is no time");
+    assert_eq!(change("super+e"), None, "left out, it stays what it was");
+}
+
 /// **`sol.decoration` is still `sol.pane`.**
 ///
 /// The setting was renamed when a style stopped being one QML file and

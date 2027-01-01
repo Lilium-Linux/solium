@@ -71,7 +71,7 @@ PaneStyle {
 
 **The client's corners are each window's own.** `client.radius` and its four
 corners may be bound to anything the style is told about its window --
-`maximized`, `fullscreen`, `floating`, `focused`, `values`, `windowValues`
+`maximized`, `fullscreen`, `floating`, `tiled`, `focused`, `values`, `windowValues`
 (what the configuration handed that window with `sol.frame`) -- and the
 compositor follows the binding for that window, telling every one of its
 layers the new `clientRadius`, and a `Behavior` on it frame by frame:
@@ -168,11 +168,12 @@ When they change, in place, and to a frame built later as well:
 |---|---|
 | `caret` | where the focused text field's caret is, when this window has it: `{ valid, x, y, width, height }` in the pane's own space -- the space a layer with no bleed is laid out in -- and `valid: false` when the field goes or the keyboard leaves the window. Known from applications that say where their caret is, through `text-input-v3`. Exact while the window is at rest: it takes the client to sit just inside the insets, so while a resize places the client otherwise for a moment, it can be off by that much. Declared on `PaneStyle`; a delegated layer that wants it declares `property var caret: ({ valid: false })` |
 | `values` | whatever the configuration handed every pane with `sol.pane_values{ key = value }`, as one object. Each call merges its top-level keys into what is there, a key's value replaced whole, so two scripts that hand keys of their own both reach the layer. A general channel from Lua to the frames: a setting the configuration reads reaches the layer that draws by it, and the compositor never knows what it is. A reload starts it empty, so a key the reloaded configuration no longer hands over is gone. Declared on `PaneStyle`; a delegated layer declares `property var values: ({})` |
-| `windowValues` | whatever the configuration handed **this window's** frame with `sol.frame(id, { key = value })`, as one object, merged by key as `values` is: the window's own opacity for a quick-settings slider, a level, anything the configuration keeps per window. Gone with the window, and a reload starts it empty. Declared on `PaneStyle`; a delegated layer declares `property var windowValues: ({})` |
+| `windowValues` | whatever the configuration handed **this window's** frame with `sol.frame(id, { key = value })`, as one object, merged by key as `values` is: the window's own opacity for a quick-settings slider, a level, anything the configuration keeps per window. A window rule's `values` are handed here as the window opens, so a style's parameters are read as `windowValues.accent ?? values.accent ?? "#7aa2f7"`: this window's, else every window's, else the style's own. Gone with the window, and a reload starts it empty. Declared on `PaneStyle`; a delegated layer declares `property var windowValues: ({})` |
 | `windowId` | the window's id, as `sol.windows()` gives it and `sol.on("frame")` hears it |
 | `pid` | the window's process, as `sol.windows()` gives it: an X11 window's own, never Xwayland's; `-1` when it cannot be told |
 | `maximized`, `fullscreen` | the window's state, as the compositor last set it, so the frame changes the moment it is asked and not when the application answers |
 | `floating` | no layout holds the window in a tile: every window of a floating desktop, and a window a tiling layout let float. A maximised or fullscreen window is as it was before |
+| `tiled` | a layout holds the window in a tile, and it is neither maximised nor fullscreen: for a style with one look among the tiles and another over them, animated by a `Behavior`, nothing built again |
 | `minimized` | the window is put away |
 | `keptAbove` | the window is kept above the others, with `sol.keep_above`, so a Keep Above button shows that it is on |
 
@@ -195,7 +196,7 @@ Once, at build, because none of them changes for a style:
 
 | property | |
 |---|---|
-| `insetTop`, `insetRight`, `insetBottom`, `insetLeft` | what `Pane.qml` reserved, so a bar can size itself to its own band without a second copy of the number. `insetTop` is told again whenever the frame grows (`growTop`, below): it is always the top the frame reserves now |
+| `insetTop`, `insetRight`, `insetBottom`, `insetLeft` | what `Pane.qml` reserved, so a bar can size itself to its own band without a second copy of the number. `insetTop` is told again whenever the frame grows (`growTop`, below): it is always the top the frame reserves now. All four are told again, step by step, while one window's frame gives way to another style's (`pane_change`): they go from the one's to the other's, so draw each side by its own, or a ring by the narrowest, and not all of them by `insetTop` |
 | `bleedLeft`, `bleedTop` | where the window's own corner is inside this layer's canvas |
 | `clientRadiusTopLeft`, `clientRadiusTopRight`, `clientRadiusBottomLeft`, `clientRadiusBottomRight` | what the compositor is cutting each corner of the client to, in logical pixels, so a bar or a border can hug that curve. Written on every layer of every style, zeroes included — a corner left unwritten reads back 0, which is indistinguishable from one the style really squared |
 | `clientRadius` | the **largest** of the four above, for a layer that wants one number. Its use is an outward hug (`radius: clientRadius + 2`), and a hug has to clear the biggest cut; a layer that needs one particular corner reads it by name. Written on every layer of every style, zero included. `rounded/Frame.qml` is the worked example. All five are this window's, told again as a binding on `client.radius` moves |

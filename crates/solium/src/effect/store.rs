@@ -53,6 +53,26 @@ pub(crate) struct SlotState {
     /// The pass instant the chain last ran at, for `effects.motion_hz`
     /// ([`SlotState::waits`]).
     pub(crate) ran_at: Option<std::time::Duration>,
+    /// Whether its result has been drawn since it ran, for a chain that moves
+    /// on its own ([`watch`]); `None` for every other.
+    pub(crate) drawn: Option<super::element::Seen>,
+}
+
+/// Keep `seen` for a chain that moves on its own (`animate`) and none for one
+/// that does not, and say whether this pass must run it again for that alone:
+/// its last result was drawn.
+/// `tests::a_chain_that_moves_runs_again_only_once_it_was_drawn`.
+pub(crate) fn watch(
+    seen: &mut Option<super::element::Seen>,
+    animate: bool,
+    any: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> bool {
+    if !animate {
+        *seen = None;
+        return false;
+    }
+    seen.get_or_insert_with(|| super::element::Seen::new(std::sync::Arc::clone(any)))
+        .take()
 }
 
 impl SlotState {
@@ -72,6 +92,7 @@ impl SlotState {
             t2: BTreeMap::new(),
             hole: Id::new(),
             ran_at: None,
+            drawn: None,
         }
     }
 
@@ -186,6 +207,8 @@ pub(crate) struct T2State {
     /// The pass instant its suffix last ran at, for `effects.motion_hz`
     /// ([`T2State::waits`]).
     pub(crate) ran_at: Option<std::time::Duration>,
+    /// As [`SlotState::drawn`], on this monitor.
+    pub(crate) drawn: Option<super::element::Seen>,
 }
 
 /// Never run, with an id of its own.
@@ -201,6 +224,7 @@ impl Default for T2State {
             read_at: None,
             under: None,
             ran_at: None,
+            drawn: None,
         }
     }
 }
@@ -495,6 +519,24 @@ mod tests {
 
     fn client(pane: u64) -> Owner {
         Owner::Pane(crate::pane::PaneId::from_raw(pane), PaneSlot::Client)
+    }
+
+    /// **A chain that moves runs again only once it was drawn** (#210), and
+    /// one that does not is watched by nothing.
+    #[test]
+    fn a_chain_that_moves_runs_again_only_once_it_was_drawn() {
+        let any = std::sync::Arc::default();
+        let mut seen = None;
+        assert!(!super::watch(&mut seen, false, &any));
+        assert!(seen.is_none(), "a still chain is watched");
+        assert!(!super::watch(&mut seen, true, &any), "not drawn yet");
+        if let Some(seen) = &seen {
+            seen.mark();
+        }
+        assert!(super::watch(&mut seen, true, &any), "drawn: its next frame");
+        assert!(!super::watch(&mut seen, true, &any), "hidden since");
+        assert!(!super::watch(&mut seen, false, &any));
+        assert!(seen.is_none(), "its speed came to 0");
     }
 
     /// **A slot that stops resolving gives its targets back**: one not seen

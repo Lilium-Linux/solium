@@ -282,6 +282,18 @@ fn commit_of(pictures: &[EffectElement], weights: [f32; 3], mixed: &Mixed) -> Co
     CommitCounter::from(commit)
 }
 
+impl CrossfadeElement {
+    /// What its pictures mark as they are drawn, which they no longer do
+    /// (`effect::element::Watch::take`).
+    pub(crate) fn take_seen(&mut self) -> super::element::Watch {
+        let mut all = super::element::Watch::default();
+        for picture in &mut self.pictures {
+            all.add(picture.take_seen());
+        }
+        all
+    }
+}
+
 impl Element for CrossfadeElement {
     fn id(&self) -> &Id {
         &self.id
@@ -324,6 +336,9 @@ impl RenderElement<GlesRenderer> for CrossfadeElement {
         let Some(first) = self.pictures.first() else {
             return Ok(());
         };
+        for picture in &self.pictures {
+            picture.mark_seen();
+        }
         // A picture not given is the first again, at weight 0.
         let name = |index: usize| self.pictures.get(index).unwrap_or(first).texture().tex_id();
         let names = [name(0), name(1), name(2)];

@@ -720,6 +720,13 @@ interface commands {
         values: string,
     }
 
+    /// The frame style of one window: a style's name, as `decoration` takes
+    /// it, or none for the style every other window has.
+    record window-decoration {
+        id: u64,
+        name: option<string>,
+    }
+
     /// A monitor's display, by its name, or every monitor's with none, and
     /// whether it is on.
     record power {
@@ -980,5 +987,9 @@ interface commands {
         focus-by-hand(window-flag),
         /// Answer a program's call, which the `called` event told.
         answer-call(call-answer),
+        /// The frame style of one window, whatever `decoration` says of the
+        /// rest, or the style of the rest again. Only that window's frame is
+        /// built again. Kept until the window closes, a reload included.
+        window-decoration(window-decoration),
     }
 }

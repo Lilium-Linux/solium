@@ -395,6 +395,7 @@ fn every_failure_leaves_layer_and_scripted_surfaces_drawn() {
         chains,
         masked: None,
         now: 0.0,
+        moving: std::sync::Arc::default(),
         pass: 1,
         memos,
         xrays: &*xrays,

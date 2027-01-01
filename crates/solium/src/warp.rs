@@ -80,6 +80,9 @@ pub(crate) struct Warp {
     /// The picture from before, `sol_old`, for pixels that read one: a size
     /// change's (`effects.on.resize`).
     old: Option<GlesTexture>,
+    /// The effects that move on their own in its texture, marked as it is
+    /// drawn (#210).
+    seen: crate::effect::element::Watch,
 }
 
 impl Warp {
@@ -106,7 +109,14 @@ impl Warp {
             program,
             pixels: None,
             old: None,
+            seen: crate::effect::element::Watch::default(),
         }
+    }
+
+    /// The same warp of a capture holding `seen`, which it marks as it is
+    /// drawn.
+    pub(crate) fn holding(self, seen: crate::effect::element::Watch) -> Self {
+        Self { seen, ..self }
     }
 
     /// The same warp drawn through `pixels`, a folder's frag, when there
@@ -741,6 +751,7 @@ impl RenderElement<GlesRenderer> for Warp {
         if damage.is_empty() {
             return Ok(());
         }
+        self.seen.mark();
         let projection = *frame.projection();
         let texture = self.texture.tex_id();
         let old = self.old.as_ref().map(GlesTexture::tex_id);

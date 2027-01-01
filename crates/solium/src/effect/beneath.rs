@@ -154,6 +154,8 @@ pub(crate) struct Under {
     pub(crate) mask: BeneathMask,
     pub(crate) id: Id,
     pub(crate) commit: CommitCounter,
+    /// Marked as it is drawn, for an effect that moves on its own (#210).
+    pub(crate) seen: Option<super::element::Seen>,
     /// The slot's opacity this pass, 1 but while its rule's fade moves it
     /// (`effect::fade`), over the warp's own alpha.
     pub(crate) opacity: f32,
@@ -205,6 +207,7 @@ pub(crate) struct Beneath {
     /// The frag the window above is drawn through, which this goes through
     /// too: what of the window it has burnt away, it has of the glass.
     pixels: Option<crate::warp::Pixels>,
+    seen: Option<super::element::Seen>,
 }
 
 impl Beneath {
@@ -227,6 +230,7 @@ impl Beneath {
             alpha: alpha * under.opacity,
             program,
             pixels: None,
+            seen: under.seen.clone(),
         }
     }
 
@@ -333,6 +337,9 @@ impl RenderElement<GlesRenderer> for Beneath {
         damage: &[Rectangle<i32, Physical>],
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        if let Some(seen) = &self.seen {
+            seen.mark();
+        }
         let map = [
             self.map.mul[0],
             self.map.mul[1],

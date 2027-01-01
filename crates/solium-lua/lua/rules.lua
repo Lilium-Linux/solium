@@ -74,6 +74,14 @@ local KEYS = {
         "\"prefer\", \"force\" or \"allow\", as in `frames`",
     },
     client_size = { function(v) return v == false end, "false, or left out" },
+    pane = {
+        function(v) return type(v) == "string" and v ~= "" end,
+        "a pane style's name, as `pane` takes it",
+    },
+    values = {
+        function(v) return type(v) == "table" and v[1] == nil end,
+        "a table of the style's own keys, such as { thickness = 2 }",
+    },
 }
 
 -- What the compositor is told of an application before there is a window to
@@ -87,6 +95,7 @@ local MEANT = {
     pin = "above",
     maximised = "maximized",
     maximize = "maximized",
+    style = "pane",
     ["decoration"] = "frame",
     ["decorations"] = "frame",
     opacity = "effects.rules",
@@ -162,6 +171,18 @@ function rules.resolve(window)
         if next(rule.says) ~= nil and rule.matches(window) then
             out = out or {}
             for key, value in pairs(rule.says) do
+                -- A style's parameters are each their own: a rule that says
+                -- one leaves the ones an earlier rule said.
+                if key == "values" and out.values then
+                    local both = {}
+                    for name, each in pairs(out.values) do
+                        both[name] = each
+                    end
+                    for name, each in pairs(value) do
+                        both[name] = each
+                    end
+                    value = both
+                end
                 out[key] = value
             end
         end
@@ -221,6 +242,13 @@ end
 function rules.tag(window, said)
     local id = window.id
     rules.said[id] = said
+    -- The frame first: what it leaves of a window is what the layout fits.
+    if said.pane then
+        sol.pane(id, said.pane)
+    end
+    if said.values then
+        sol.frame(id, said.values)
+    end
     if said.monitor then
         monitors.send(id, said.monitor)
         -- And one that has gone fullscreen or maximised by itself already is
@@ -255,6 +283,30 @@ sol.on("open", function(id)
     local said = window and rules.resolve(window)
     if said then
         rules.tag(window, said)
+    end
+end)
+
+-- What a window looks like is the configuration's as it is now: a reload, which
+-- starts every window's values afresh, asks the rules for its style and its
+-- values again, so a look is worked on with the windows open. Where a window
+-- went, and as what, is not asked again.
+-- `a_reload_asks_the_rules_for_every_windows_look_again`.
+sol.on("restore", function()
+    for _, window in ipairs(sol.windows()) do
+        local id = window.id
+        local said = rules.said[id]
+        local now = not rules.waiting[id] and rules.resolve(window) or {}
+        -- With no name as well: a style an edited rule no longer says, or a
+        -- script gave before, goes as every window's values have.
+        sol.pane(id, now.pane)
+        if now.values then
+            sol.frame(id, now.values)
+        end
+        if said or now.pane or now.values then
+            said = said or {}
+            said.pane, said.values = now.pane, now.values
+            rules.said[id] = said
+        end
     end
 end)
 

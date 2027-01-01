@@ -201,6 +201,79 @@ pub(crate) fn mask_uniforms(placement: Placement, texture: (i32, i32)) -> Option
     })
 }
 
+/// Whether the result of an effect that moves on its own (#210) has been
+/// drawn since it was last run. An element the damage tracker finds hidden,
+/// or on no monitor, is not drawn, so its effect is not run again and asks
+/// for no frame; drawn, it asks for the next (`any`, which the state reads
+/// once the frame is up, `Solium::follow_moving_effects`).
+/// `region_tests::a_moving_effect_is_due_once_for_each_time_it_was_drawn`.
+#[derive(Clone, Debug)]
+pub(crate) struct Seen {
+    slot: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    any: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Seen {
+    pub(crate) fn new(any: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            slot: std::sync::Arc::default(),
+            any,
+        }
+    }
+
+    pub(crate) fn mark(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.slot.store(true, Relaxed);
+        self.any.store(true, Relaxed);
+    }
+
+    /// Whether it was drawn since this was last asked. Spends the answer.
+    pub(crate) fn take(&self) -> bool {
+        self.slot.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Every [`Seen`] one drawn element stands for: its own effect's, and those of
+/// the effects inside the capture it is drawn from. An effect drawn into a
+/// capture is seen when the capture is, and not as it is drawn into it: a
+/// covered window whose picture was taken again for an effect inside it would
+/// otherwise ask for every frame itself, for ever.
+/// `region_tests::what_is_inside_a_capture_is_seen_only_when_the_capture_is`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Watch(Vec<Seen>);
+
+impl Watch {
+    /// Everything `other` stands for as well.
+    pub(crate) fn add(&mut self, other: impl IntoIterator<Item = Seen>) {
+        self.0.extend(other);
+    }
+
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn mark(&self) {
+        for seen in &self.0 {
+            seen.mark();
+        }
+    }
+
+    /// What it stands for, which it no longer does: taken from an element
+    /// that is drawn into a capture, for whatever draws the capture.
+    pub(crate) fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
+impl IntoIterator for Watch {
+    type Item = Seen;
+    type IntoIter = std::vec::IntoIter<Seen>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 /// A result texture placed in its slot, drawn through the masked program.
 #[derive(Clone, Debug)]
 pub(crate) struct EffectElement {
@@ -217,6 +290,8 @@ pub(crate) struct EffectElement {
     /// Where it hides what is under it, in `dst`'s physical pixels from its
     /// corner: nowhere, unless its effect says it is opaque ([`inside`]).
     opaque: std::sync::Arc<[Rectangle<i32, Physical>]>,
+    /// Marked as it is drawn: the effects that move on their own in it.
+    seen: Watch,
 }
 
 /// Each damaged rectangle cut to `region`'s rectangles: what a result whose
@@ -252,7 +327,26 @@ impl EffectElement {
             placement: Placement::of(Rectangle::default(), None, 1.0),
             region: None,
             opaque: std::sync::Arc::default(),
+            seen: Watch::default(),
         }
+    }
+
+    /// The same result, marking `seen` as it is drawn, beside what it marks
+    /// already.
+    pub(crate) fn watched(mut self, seen: impl IntoIterator<Item = Seen>) -> Self {
+        self.seen.add(seen);
+        self
+    }
+
+    /// What it marks as it is drawn, which it no longer does ([`Watch::take`]).
+    pub(crate) fn take_seen(&mut self) -> Watch {
+        self.seen.take()
+    }
+
+    /// Mark it drawn: what a crossfade, which draws its pictures itself,
+    /// says of each.
+    pub(crate) fn mark_seen(&self) {
+        self.seen.mark();
     }
 
     /// The same result drawn only inside `region`, rectangles in `dst`'s
@@ -374,6 +468,7 @@ impl RenderElement<GlesRenderer> for EffectElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        self.mark_seen();
         let alpha = self.placement.alpha;
         let size = self.texture.size();
         let inside;
@@ -428,6 +523,49 @@ mod region_tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// **A moving effect is due once for each time it was drawn** (#210):
+    /// not before, not twice, and what draws it raises the one flag the next
+    /// frame is asked by.
+    #[test]
+    fn a_moving_effect_is_due_once_for_each_time_it_was_drawn() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let any = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, hidden) = (
+            super::Seen::new(std::sync::Arc::clone(&any)),
+            super::Seen::new(std::sync::Arc::clone(&any)),
+        );
+        assert!(!shown.take() && !any.load(Relaxed));
+        shown.clone().mark();
+        assert!(any.load(Relaxed), "a frame is asked for");
+        assert!(shown.take(), "the element drawn is the slot's own");
+        assert!(!shown.take(), "spent");
+        assert!(!hidden.take(), "another slot's says nothing of this one");
+    }
+
+    /// **What is inside a capture is seen only when the capture is** (#210):
+    /// drawn into it, an effect marks nothing and asks for no frame; the
+    /// element the capture is drawn by marks it with its own.
+    #[test]
+    fn what_is_inside_a_capture_is_seen_only_when_the_capture_is() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let any = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let [inner, outer] = [(); 2].map(|()| super::Seen::new(std::sync::Arc::clone(&any)));
+        let mut inside = super::Watch::default();
+        inside.add([inner.clone()]);
+
+        let taken = inside.take();
+        inside.mark();
+        assert!(
+            !any.load(Relaxed) && !inner.take(),
+            "drawn into the capture, it asked for a frame"
+        );
+        let mut drawn = super::Watch::default();
+        drawn.add([outer.clone()]);
+        drawn.add(taken);
+        drawn.mark();
+        assert!(any.load(Relaxed) && inner.take() && outer.take());
     }
 
     #[test]

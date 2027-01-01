@@ -1381,6 +1381,7 @@ pub(crate) fn run() -> Result<()> {
         // window's surface uncurrent, so the window's next frame is drawn in
         // full: a cost only this backend has.
         let _ = crate::virtual_monitors::pass(&mut state, backend.renderer(), false);
+        state.follow_moving_effects();
 
         state.space.refresh();
         // A window that appeared or went away is a different screen, whatever

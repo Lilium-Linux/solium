@@ -10784,10 +10784,6 @@ fn every_failure_leaves_the_part_drawn() {
         "region:titlebar",
         "layer_shell:*",
     ];
-    // A titlebar rule reading `self` is refused when it binds, until P15
-    // (`effect::plan::tests::a_region_self_rule_is_refused_until_p15`),
-    // which would keep the self effect's whole set out here.
-    let unbanded = ["pane", "client", "popup", "layer_shell:*"];
     // Whether its chains get as far as a run: a program that would not
     // compile and a GPU that fails every run are each tried and fail; a
     // self effect with no capture is never run.
@@ -10796,12 +10792,7 @@ fn every_failure_leaves_the_part_drawn() {
         (r#""fail-lint""#, &all[..], true, false),
         (r#""fail-compile""#, &all[..], false, true),
         (r#""ring""#, &all[..], false, true),
-        (
-            r#"{ "tint", source = "self" }"#,
-            &unbanded[..],
-            false,
-            false,
-        ),
+        (r#"{ "tint", source = "self" }"#, &all[..], false, false),
     ] {
         let before = fixture.state.rules_generation;
         fixture.state.apply_effects(Ok(every(effect, parts)));
@@ -10838,6 +10829,7 @@ fn every_failure_leaves_the_part_drawn() {
             chains,
             masked: None,
             now: 0.0,
+            moving: std::sync::Arc::default(),
             pass: 1,
             memos,
             xrays: &*xrays,
@@ -12684,6 +12676,7 @@ fn a_part_that_left_a_monitor_gives_its_t2_result_there_back() {
         chains,
         masked: None,
         now: 0.0,
+        moving: std::sync::Arc::default(),
         pass: 2,
         memos,
         xrays: &*xrays,
@@ -12707,6 +12700,200 @@ fn a_part_that_left_a_monitor_gives_its_t2_result_there_back() {
         vec![first_monitor(&fixture)],
         "the monitor the window left kept its T2 result"
     );
+}
+
+/// **An effect that moves on its own is run for every frame it is seen in
+/// and no other** (#210): its result drawn, the next frame is asked for and
+/// runs it again, size and params as they were; not drawn since, hidden or on
+/// no monitor, it is not run and asks for nothing. At `speed = 0`, or from an
+/// effect that says nothing, it is run once, drawn or not.
+#[test]
+fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
+    use crate::effect::plan::{Owner, PaneSlot};
+    use crate::effect::rules::Slot;
+    /// A GPU that takes every run and has no texture to show for it.
+    #[derive(Default)]
+    struct Takes(usize);
+    impl crate::render::Runner for Takes {
+        fn begin(&mut self) {}
+        fn run<'p>(
+            &mut self,
+            _pool: &mut crate::pool::Pool,
+            _programs: &dyn Fn(u64) -> crate::effect::run::Lookup<'p>,
+            _formats: Option<crate::pool::Formats>,
+            _plan: &solium_effects::stage::Plan,
+            _held: &mut crate::effect::run::Held,
+            _inputs: &crate::effect::run::Inputs<'_>,
+            _keys: &crate::effect::run::Keys,
+        ) -> crate::effect::run::Outcome {
+            self.0 += 1;
+            crate::effect::run::Outcome::Pending
+        }
+        fn end(&mut self) {}
+        fn blank(
+            &mut self,
+            _pool: &mut crate::pool::Pool,
+        ) -> Option<smithay::backend::renderer::gles::GlesTexture> {
+            None
+        }
+    }
+    fx2_fixture!(fixture, "moves");
+    let (pane, _window) = one_window(&mut fixture);
+    with_tint_folder(&mut fixture);
+    let place = fixture.scratch.clone().expect("the tint's folder");
+    crate::effect::host::tests::folder(
+        &place,
+        "runs",
+        "api = 2\ninputs = [\"shape\"]\nfrag = \"effect.frag\"\nanimate = \"speed\"\n\
+         [params]\nspeed = 1\n",
+        &[(
+            "effect.frag",
+            "vec4 sol_effect(vec2 uv) { return vec4(sol_shape(uv) * fract(sol_time * p_speed)); }\n",
+        )],
+    );
+    let owner = Owner::Pane(pane, PaneSlot::Pane);
+    // One pass: how many chains it ran, and whether a frame is asked for
+    // after one in which the results were drawn, when `drawn` says they were.
+    let pass_of = |fixture: &mut Fixture, drawn: bool, drawing: crate::drawing::Drawing| {
+        let mut slots = resolved(fixture);
+        let key = slots.key(&owner, Slot::Front).expect("the rule's slot");
+        let part = slots.boxed(&owner, Slot::Front).expect("its box");
+        let mut runner = Takes::default();
+        let Solium {
+            store,
+            effects,
+            chains,
+            memos,
+            xrays,
+            moving_effects,
+            ..
+        } = &mut fixture.state;
+        let params = chains.get(key).expect("bound").params_hash;
+        let mut cx = crate::render::RunCx {
+            store,
+            effects: &*effects,
+            chains,
+            masked: None,
+            now: 0.0,
+            moving: std::sync::Arc::clone(moving_effects),
+            pass: 2,
+            memos,
+            xrays: &*xrays,
+            motion: (std::time::Duration::ZERO, 0.0),
+            waited: false,
+            drawing,
+        };
+        crate::render::run_slots(
+            &mut cx,
+            &mut crate::pool::Pool::new(0),
+            &mut runner,
+            &mut slots,
+            &crate::effect::store::Drawn::default(),
+            crate::render::Nest::Inner,
+        );
+        // As a run that left a result leaves it.
+        let state = fixture.state.store.slot_mut(&owner, Slot::Front, key);
+        state.ran(params, part.size());
+        if drawn && let Some(seen) = &state.drawn {
+            seen.mark();
+        }
+        fixture.state.redraw = false;
+        fixture.state.follow_moving_effects();
+        (runner.0, fixture.state.redraw)
+    };
+    let pass = |fixture: &mut Fixture, drawn: bool| {
+        pass_of(fixture, drawn, crate::drawing::Drawing::every())
+    };
+    let rule = |speed: &str| {
+        format!(
+            r#"{{ {{ match = "*", part = "pane", slot = "front", effect = {{ "runs", speed = {speed} }} }} }}"#
+        )
+    };
+    apply_rules(&mut fixture, &rule("1"));
+    assert_eq!(pass(&mut fixture, true), (1, true), "its first frame");
+    assert_eq!(pass(&mut fixture, true), (1, true), "and the next");
+    assert_eq!(pass(&mut fixture, false), (1, false), "the last one seen");
+    assert_eq!(pass(&mut fixture, false), (0, false), "hidden, it sleeps");
+    assert_eq!(pass(&mut fixture, true), (0, true), "uncovered: as it was");
+    assert_eq!(pass(&mut fixture, true), (1, true), "and on again");
+
+    // A pass for another monitor leaves it to its own monitor's.
+    assert!(pass(&mut fixture, true).1, "the premise: seen again");
+    let other = crate::drawing::Drawing::only(vec!["another".to_owned()]);
+    assert_eq!(
+        pass_of(&mut fixture, false, other).0,
+        0,
+        "not its monitor's"
+    );
+    assert_eq!(pass(&mut fixture, true).0, 1, "and run in its own");
+
+    apply_rules(&mut fixture, &rule("0"));
+    assert_eq!(pass(&mut fixture, true), (1, false), "at no speed: once");
+    assert_eq!(pass(&mut fixture, true), (0, false), "and not again");
+}
+
+/// **A titlebar's own pixels are its band of its layer** (#234): a rule on
+/// `region:titlebar` that reads `self` has a capture the band's size padded
+/// by its reach, its corners the pane's outer ones; the layer is placed in it
+/// so the band's corner is at the pad, whatever the layer bleeds past the
+/// window.
+#[test]
+fn a_titlebars_own_pixels_are_its_band_of_its_layer() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        use crate::effect::plan::{Owner, PaneSlot, PartBox};
+        use crate::effect::rules::Slot;
+        fx2_fixture!(fixture, "titlebar-self");
+        let (pane, window) = one_window(&mut fixture);
+        with_tint_folder(&mut fixture);
+        let style =
+            std::env::temp_dir().join(format!("solium-titlebar-self-{}", std::process::id()));
+        std::fs::create_dir_all(&style).expect("a style folder");
+        std::fs::write(
+        style.join("Pane.qml"),
+        "import QtQuick\nimport Solium\nPaneStyle {\n    insets.top: 32\n    client.radius: 10\n    \
+         Layer { depth: \"frame\"; name: \"bar\"; bleed: ({ \"top\": 5, \"left\": 7 }); Item {} }\n}\n",
+    )
+    .expect("writing the manifest");
+        fixture
+            .state
+            .decorations
+            .set_style(&mut fixture.state.panes, Some(style.display().to_string()));
+        let size = crate::render::flat(&fixture.state, &window)
+            .expect("flat")
+            .client
+            .size;
+        fixture
+            .state
+            .decorations
+            .insert(&mut fixture.state.panes, pane, size.w, size.h);
+        apply_rules(
+            &mut fixture,
+            r#"{ { match = "*", part = "region:titlebar", slot = "replace",
+               effect = { "tint", reach = 6, source = "self" } } }"#,
+        );
+        let slots = resolved(&mut fixture);
+        let outer = fixture.state.pane_outer_of(pane).expect("an outer").size;
+        assert_eq!(
+            slots.boxed(&Owner::Pane(pane, PaneSlot::Titlebar), Slot::Replace),
+            Some(PartBox::around(
+                (outer.w, 32).into(),
+                6,
+                [10.0, 10.0, 0.0, 0.0]
+            ))
+        );
+        assert_eq!(
+            crate::render::self_inputs(&fixture.state, &slots).len(),
+            1,
+            "the bar is captured for it"
+        );
+        assert_eq!(
+            crate::render::titlebar_capture(&fixture.state, pane, (6, 6).into(), 1.0),
+            Some((0, (6 - 7, 6 - 5).into())),
+            "the layer's canvas starts its bleed before the band"
+        );
+        let _ = std::fs::remove_dir_all(style);
+    });
 }
 
 /// **The self capture is padded by the effect's reach**: client pixels

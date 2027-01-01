@@ -95,6 +95,11 @@ pub(crate) struct Match {
     pub(crate) focused: Option<bool>,
     pub(crate) fullscreen: Option<bool>,
     pub(crate) maximized: Option<bool>,
+    /// Whether no layout holds the window in a tile, and whether it is drawn
+    /// in one now (#234): a frame's own `floating` and `tiled`.
+    /// `tests::a_windows_layout_state_is_matched`.
+    pub(crate) floating: Option<bool>,
+    pub(crate) tiled: Option<bool>,
     pub(crate) monitor: Option<Glob>,
     pub(crate) style: Option<Glob>,
     /// Whether the window's application draws its own titlebar, and its frame
@@ -271,25 +276,29 @@ const KEYS: [&str; 9] = [
 ];
 const FADE_KEYS: [&str; 2] = ["duration", "easing"];
 const CUTS: [&str; 2] = ["below", "background"];
-const WINDOW_KEYS: [&str; 10] = [
+const WINDOW_KEYS: [&str; 12] = [
     "app_id",
     "title",
     "focused",
     "fullscreen",
     "maximized",
+    "floating",
+    "tiled",
     "monitor",
     "style",
     "client_side",
     "blur_region",
     "values",
 ];
-const MATCH_KEYS: [&str; 12] = [
+const MATCH_KEYS: [&str; 14] = [
     "blur_region",
     "app_id",
     "title",
     "focused",
     "fullscreen",
     "maximized",
+    "floating",
+    "tiled",
     "monitor",
     "style",
     "client_side",
@@ -563,7 +572,7 @@ fn rule(each: &Doc) -> Result<Rule, Refused> {
 
 /// `fade`: `{ duration = <ms>, easing = "<curve>" }`, the curve `outCubic`
 /// when not given; `false` is none. `tests::rules_read_fade`.
-fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
+pub(crate) fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
     const SHAPE: &str = "`fade` is { duration = <ms>, easing = \"<curve>\" }, or false";
     let fields = match fade {
         Doc::Bool(false) => return Ok(None),
@@ -640,7 +649,8 @@ pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
                 family_keys.join(", ")
             ));
         }
-        if let "focused" | "fullscreen" | "maximized" | "client_side" | "blur_region" = key.as_str()
+        if let "focused" | "fullscreen" | "maximized" | "floating" | "tiled" | "client_side"
+        | "blur_region" = key.as_str()
         {
             let Doc::Bool(yes) = value else {
                 return Err(format!("`{key}` is true or false"));
@@ -648,6 +658,8 @@ pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
             match key.as_str() {
                 "focused" => read.focused = Some(*yes),
                 "fullscreen" => read.fullscreen = Some(*yes),
+                "floating" => read.floating = Some(*yes),
+                "tiled" => read.tiled = Some(*yes),
                 "client_side" => read.client_side = Some(*yes),
                 "blur_region" => read.blur_region = Some(*yes),
                 _ => read.maximized = Some(*yes),
@@ -891,6 +903,8 @@ pub(crate) struct Facts<'a> {
     pub(crate) focused: bool,
     pub(crate) fullscreen: bool,
     pub(crate) maximized: bool,
+    pub(crate) floating: bool,
+    pub(crate) tiled: bool,
     pub(crate) monitor: &'a str,
     pub(crate) style: &'a str,
     pub(crate) client_side: bool,
@@ -954,6 +968,8 @@ impl Match {
             && flag(self.focused, facts.focused)
             && flag(self.fullscreen, facts.fullscreen)
             && flag(self.maximized, facts.maximized)
+            && flag(self.floating, facts.floating)
+            && flag(self.tiled, facts.tiled)
             && word(self.monitor.as_ref(), facts.monitor)
             && word(self.style.as_ref(), facts.style)
             && flag(self.client_side, facts.client_side)
@@ -1193,13 +1209,43 @@ mod tests {
             .expect("a value")
     }
 
-    /// **A window rule matches on what an effect rule does** (#56), but for
-    /// `values`, which are given to a window once it is there.
+    /// **A rule matches a window by whether a layout holds it** (#234):
+    /// `floating` and `tiled` are flags of a window's parts, and a window
+    /// maximised out of its tile is neither.
     #[test]
-    fn the_keys_shared_with_window_rules_are_every_one_but_values() {
+    fn a_windows_layout_state_is_matched() {
+        let parsed = |key: &str| {
+            parse(&rules(&format!(
+                "{{ {{ match = {{ {key} = true }}, part = 'pane', slot = 'front', effect = 'e' }} }}"
+            )))
+            .expect("read")
+            .remove(0)
+            .matches
+        };
+        let [floats, tiles] = ["floating", "tiled"].map(parsed);
+        let is = |floating, tiled| super::Facts {
+            floating,
+            tiled,
+            ..super::Facts::default()
+        };
+        assert!(floats.accepts(&is(true, false)) && !floats.accepts(&is(false, true)));
+        assert!(tiles.accepts(&is(false, true)) && !tiles.accepts(&is(true, false)));
+        let out_of_its_tile = is(false, false);
+        assert!(!floats.accepts(&out_of_its_tile) && !tiles.accepts(&out_of_its_tile));
+        let refused = parse(&rules(
+            "{ { match = { tiled = 'yes' }, part = 'pane', slot = 'front', effect = 'e' } }",
+        ));
+        assert!(refused.is_err());
+    }
+
+    /// **A window rule matches on what an effect rule does** (#56), but for
+    /// `values`, which are given to a window once it is there, and for where
+    /// the layout has it (#234), which no layout has said as it opens.
+    #[test]
+    fn the_keys_shared_with_window_rules_are_every_one_but_what_comes_later() {
         use solium_effects::matching::{WINDOW_FLAGS, WINDOW_WORDS};
         let mut shared: Vec<&str> = WINDOW_WORDS.into_iter().chain(WINDOW_FLAGS).collect();
-        shared.push("values");
+        shared.extend(["values", "floating", "tiled"]);
         shared.sort_unstable();
         let mut ours = super::WINDOW_KEYS.to_vec();
         ours.sort_unstable();

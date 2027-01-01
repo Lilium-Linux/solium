@@ -1018,7 +1018,9 @@ impl Solium {
                     // `tests::sol_pane_binds_the_styles_rules_and_a_reload_binds_them_again`).
                     self.apply_style_rules();
                 }
+                Command::WindowDecoration { id, name } => self.style_window(id, name, now),
                 Command::PaneBuild(budget) => self.decorations.set_budget(budget),
+                Command::PaneChange(change) => self.decorations.set_change(change),
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {
                         self.redraw = true;
@@ -2218,14 +2220,19 @@ impl Solium {
     /// `tests::a_styles_rules_are_bound_when_it_is_applied_and_its_problems_are_on_the_overlay`,
     /// `tests::a_style_rule_that_cannot_bind_is_a_problem_and_the_others_run`,
     /// `tests::the_formats_probe_rebinds_the_styles_rules_too`.
-    pub(crate) fn apply_style_rules_from(&mut self, dir: Option<&std::path::Path>) {
-        use crate::effect::host::Problem;
-        use crate::effect::plan::Chains;
-        use crate::effect::rules::{Fill, Origin, RuleKey};
-        let read = dir.map_or_else(crate::style::StyleRules::none, crate::style::rules_of);
-        let names: Vec<String> = read
-            .rules
+    ///
+    /// Of every style some window is framed in, one list after another: a
+    /// window with a style of its own has that style's rules (#234).
+    /// `tests::two_windows_of_two_styles_each_have_their_styles_rules`.
+    pub(crate) fn apply_style_rules_from(&mut self, dirs: &[std::path::PathBuf]) {
+        use crate::effect::rules::{Fill, Origin};
+        let read: Vec<(&std::path::Path, crate::style::StyleRules)> = dirs
             .iter()
+            .map(|dir| (dir.as_path(), crate::style::rules_of(dir)))
+            .collect();
+        let names: Vec<String> = read
+            .iter()
+            .flat_map(|(_, read)| read.rules.iter())
             .filter_map(|rule| match &rule.fill {
                 Fill::Chain(links) => Some(links.iter().map(|link| link.effect.clone())),
                 Fill::Off => None,
@@ -2233,12 +2240,38 @@ impl Solium {
             .flatten()
             .collect();
         self.effects.want("style", names);
+        let mut problems = Vec::new();
+        for (dir, read) in &read {
+            self.bind_style_rules(dir, read, &mut problems);
+        }
+        let generations: Vec<u32> = read.iter().map(|(_, read)| read.generation).collect();
+        self.chains.retain_generations(Origin::Style, &generations);
+        // What the style's chains run is held with the rest, so a style
+        // replaced gives its programs back and nothing it asked for is
+        // forgotten before it compiles
+        // (`tests::a_replaced_style_holds_only_its_own_programs`).
+        self.effects.hold(self.chains.programs());
+        self.list_style_problems(problems);
+        self.redraw = true;
+    }
+
+    /// Bind one style folder's rules, for [`Self::apply_style_rules_from`],
+    /// adding what is wrong with them to `problems`.
+    fn bind_style_rules(
+        &mut self,
+        dir: &std::path::Path,
+        read: &crate::style::StyleRules,
+        problems: &mut Vec<crate::effect::host::Problem>,
+    ) {
+        use crate::effect::host::Problem;
+        use crate::effect::plan::Chains;
+        use crate::effect::rules::{Fill, Origin, RuleKey};
         let effect = dir
-            .and_then(std::path::Path::file_name)
+            .file_name()
             .map(|name| format!("style:{}", name.to_string_lossy()))
             .unwrap_or_default();
-        let file = dir.map(|dir| dir.join("effects.toml")).unwrap_or_default();
-        let mut problems = read.problems.clone();
+        let file = dir.join("effects.toml");
+        problems.extend(read.problems.iter().cloned());
         for (index, rule) in read.rules.iter().enumerate() {
             if rule.fill == Fill::Off {
                 continue;
@@ -2265,15 +2298,6 @@ impl Solium {
                 }
             }
         }
-        self.chains
-            .retain_generation(Origin::Style, read.generation);
-        // What the style's chains run is held with the rest, so a style
-        // replaced gives its programs back and nothing it asked for is
-        // forgotten before it compiles
-        // (`tests::a_replaced_style_holds_only_its_own_programs`).
-        self.effects.hold(self.chains.programs());
-        self.list_style_problems(problems);
-        self.redraw = true;
     }
 
     /// `apply_style_rules_from` for the folder the configured style's frames
@@ -2282,8 +2306,36 @@ impl Solium {
     /// `tests::the_formats_probe_rebinds_the_styles_rules_too`,
     /// `tests::sol_pane_binds_the_styles_rules_and_a_reload_binds_them_again`.
     pub(crate) fn apply_style_rules(&mut self) {
-        let dir = crate::decoration::style_dir(self.decorations.style());
-        self.apply_style_rules_from(dir.as_deref());
+        let mut dirs: Vec<std::path::PathBuf> =
+            crate::decoration::style_dir(self.decorations.style())
+                .into_iter()
+                .collect();
+        // Of a window that has a style of its own, or is on its way from one
+        // to another: the one it asks for, the one it is drawn in, and the one
+        // it is leaving. Every other window's is the one in charge.
+        for pane in self.panes.iter() {
+            let id = pane.id();
+            if pane.own_style().is_none()
+                && pane.handover().is_none()
+                && !self.decorations.changing_alone(id)
+            {
+                continue;
+            }
+            let drawn = pane.decoration();
+            let leaving = pane.spare().filter(|_| pane.handover().is_some());
+            let named = pane.own_style().into_iter().chain(
+                drawn
+                    .into_iter()
+                    .chain(leaving)
+                    .filter_map(crate::decoration::Decoration::built_style),
+            );
+            for dir in named.filter_map(|name| crate::decoration::style_dir(Some(name))) {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        self.apply_style_rules_from(&dirs);
     }
 
     /// Every pane style's problems, now `problems`: replaced only when they
@@ -2329,7 +2381,19 @@ impl Solium {
     /// Every window's frame has just changed style: each keeps the outer
     /// rectangle it had, `slots`, its client resized to the room the new
     /// frame leaves, and the layout runs again.
-    fn restyled(&mut self, slots: Vec<(Window, Rectangle<i32, Logical>)>, now: Duration) {
+    ///
+    /// But for a window that changed style by itself, which is handed over
+    /// from the frame it had ([`Self::hand_over`]).
+    pub(super) fn restyled(
+        &mut self,
+        mut slots: Vec<(Window, Rectangle<i32, Logical>)>,
+        now: Duration,
+    ) {
+        self.hand_over(&mut slots, now);
+        // A window this was not about is where it was, and is left alone: put
+        // back, one still gliding would have its glide cut short.
+        let after = self.outers_before_restyle();
+        slots.retain(|slot| !after.contains(slot));
         self.keep_outers(slots, now);
         self.redraw = true;
         // Resizing each window in place keeps a floating arrangement looking
@@ -2350,7 +2414,9 @@ impl Solium {
         // Another pass, whatever happens here: one to build in, or one to
         // draw the new frames in.
         self.redraw = true;
-        if !self.decorations.build_some(self.decorations.budget()) {
+        if !self.decorations.build_some(self.decorations.budget())
+            || self.decorations.waiting(&self.panes)
+        {
             return;
         }
         let slots = self.outers_before_restyle();

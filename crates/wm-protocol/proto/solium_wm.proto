@@ -1045,6 +1045,13 @@ message FrameValues {
   string values = 2;
 }
 
+// The frame style of one window: a style's name, as `decoration` takes
+// it, or none for the style every other window has.
+message WindowDecoration {
+  uint64 id = 1;
+  optional string name = 2;
+}
+
 // A monitor's display, by its name, or every monitor's with none, and
 // whether it is on.
 message Power {
@@ -1300,6 +1307,10 @@ message Command {
     WindowFlag focus_by_hand = 62;
     // Answer a program's call, which the `called` event told.
     CallAnswer answer_call = 63;
+    // The frame style of one window, whatever `decoration` says of the
+    // rest, or the style of the rest again. Only that window's frame is
+    // built again. Kept until the window closes, a reload included.
+    WindowDecoration window_decoration = 64;
   }
 }
 

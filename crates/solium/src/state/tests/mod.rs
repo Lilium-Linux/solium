@@ -1552,7 +1552,7 @@ fn a_styles_rules_are_bound_when_it_is_applied_and_its_problems_are_on_the_overl
     crate::effect::host::tests::folder(&place, "tint", TINT, &[("effect.frag", TINT_FRAG)]);
     let style = style_with_rules(&place, &own_pixels_rule("tint", "front"));
     let (_display, mut state) = state_with_effects_in(&place);
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     assert!(
         state.effects.has_pending("tint"),
         "the style's effect is not wanted when the style is applied"
@@ -1569,7 +1569,7 @@ fn a_styles_rules_are_bound_when_it_is_applied_and_its_problems_are_on_the_overl
         "[[rules]]\nmatch = \"*\"\npart = = \"client\"\n",
     )
     .expect("breaking it");
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     assert!(
         state
             .effects
@@ -1587,14 +1587,14 @@ fn a_styles_rules_are_bound_when_it_is_applied_and_its_problems_are_on_the_overl
         "the rules that ran went with the broken edit"
     );
     let told = state.effects.problems_generation();
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     assert_eq!(
         state.effects.problems_generation(),
         told,
         "applied again unchanged, the overlay was told of a change"
     );
     std::fs::write(style.join("effects.toml"), "rules = []\n").expect("mending it");
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     assert!(
         !state
             .effects
@@ -1611,6 +1611,33 @@ fn a_styles_rules_are_bound_when_it_is_applied_and_its_problems_are_on_the_overl
             .is_none(),
         "a rule the mended file no longer has is still bound"
     );
+    let _ = std::fs::remove_dir_all(place);
+}
+
+/// **Two windows of two styles each have their style's rules** (#234): both
+/// styles' are bound beside each other, each for its own style's windows, and
+/// one that no window has any more gives its back.
+#[test]
+fn two_windows_of_two_styles_each_have_their_styles_rules() {
+    let place = crate::effect::host::tests::scratch("state-two-styles");
+    crate::effect::host::tests::folder(&place, "tint", TINT, &[("effect.frag", TINT_FRAG)]);
+    let first = style_with_rules(&place, &own_pixels_rule("tint", "front"));
+    let second = {
+        let inner = place.join("second");
+        style_with_rules(&inner, &own_pixels_rule("tint", "behind"))
+    };
+    let (_display, mut state) = state_with_effects_in(&place);
+    let bound = |state: &Solium| {
+        state
+            .chains
+            .bound_for_test(crate::effect::rules::Origin::Style)
+    };
+    state.apply_style_rules_from(&[first.clone(), second.clone()]);
+    assert_eq!(bound(&state), 2, "{:?}", state.effects.problems());
+    state.apply_style_rules_from(std::slice::from_ref(&second));
+    assert_eq!(bound(&state), 1, "the first style's rules stayed");
+    state.apply_style_rules_from(&[first, second]);
+    assert_eq!(bound(&state), 2);
     let _ = std::fs::remove_dir_all(place);
 }
 
@@ -1663,7 +1690,7 @@ fn the_shipped_glass_style_binds_liquid_glass_behind_the_pane() {
         None,
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/effects")).to_path_buf(),
     ));
-    state.apply_style_rules_from(Some(style));
+    state.apply_style_rules_from(&[style.to_path_buf()]);
     for effect in ["glass", "shade"] {
         assert!(
             state.effects.has_pending(effect),
@@ -1704,7 +1731,7 @@ fn a_style_rule_that_cannot_bind_is_a_problem_and_the_others_run() {
         ),
     );
     let (_display, mut state) = state_with_effects_in(&place);
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     assert!(
         style_step(&state).is_some(),
         "the style's rule that binds did not run beside the one that does not"
@@ -1741,7 +1768,7 @@ fn a_replaced_style_holds_only_its_own_programs() {
     );
     let style = style_with_rules(&place, &own_pixels_rule("tint", "front"));
     let (_display, mut state) = state_with_effects_in(&place);
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     let tint = style_step(&state).expect("bound");
     assert!(
         state.effects.held_for_test().contains(&tint),
@@ -1752,7 +1779,7 @@ fn a_replaced_style_holds_only_its_own_programs() {
         own_pixels_rule("plain", "front"),
     )
     .expect("editing it");
-    state.apply_style_rules_from(Some(&style));
+    state.apply_style_rules_from(std::slice::from_ref(&style));
     let plain = style_step(&state).expect("bound");
     assert_eq!(
         state

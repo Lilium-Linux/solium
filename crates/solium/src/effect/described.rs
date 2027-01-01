@@ -199,6 +199,16 @@ fn read_text(text: &str) -> Result<(EffectSpec, Described), Refused> {
                     ));
                 }
             },
+            "animate" => match &item.value {
+                Toml::Bool(yes) => spec.animate = *yes,
+                Toml::Text(_) => described.animate = Some(expression(item, "`animate`")?),
+                _ => {
+                    return Err(at(
+                        item,
+                        "`animate` is true, false, or an expression of the params",
+                    ));
+                }
+            },
             "opacity" => match &item.value {
                 Toml::Text(_) => described.opacity = Some(expression(item, "`opacity`")?),
                 _ => return Err(at(item, "`opacity` is an expression of the params")),

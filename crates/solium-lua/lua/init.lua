@@ -20,6 +20,13 @@ sol.session(config.session)
 -- the style is set. See config.lua's `pane_build`.
 sol.pane_build(config.pane_build)
 sol.pane(config.pane)
+-- How one window's frame gives way to another style's, and the parameters
+-- every window's style reads. Absent from a `config.lua` copied before they
+-- existed, and then as they were.
+sol.pane_change(config.pane_change)
+if config.pane_values then
+    sol.pane_values(config.pane_values)
+end
 -- How the compositor starts: the first frame waits for what it shows. Before
 -- the effects, which it waits for. See config.lua's `startup`.
 sol.startup(config.startup)

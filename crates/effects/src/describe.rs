@@ -82,7 +82,7 @@ impl Template {
 }
 
 /// What an `effect.toml` works out from its params: its stages, and its
-/// `reach`, `bleed`, `opaque` and `opacity` when it gave them.
+/// `reach`, `bleed`, `opaque`, `opacity` and `animate` when it gave them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Described {
     pub stages: Vec<Template>,
@@ -90,6 +90,7 @@ pub struct Described {
     pub bleed: Option<Expr>,
     pub opaque: Option<Expr>,
     pub opacity: Option<Expr>,
+    pub animate: Option<Expr>,
 }
 
 impl Described {
@@ -102,7 +103,18 @@ impl Described {
     /// `fixed` when it was written as true or false, else whether its
     /// expression is not 0. `tests::whether_it_is_opaque_is_worked_out`.
     pub fn hides(&self, fixed: bool, params: &[(String, Value)]) -> bool {
-        self.opaque.as_ref().map_or(fixed, |expr| {
+        Self::holds(self.opaque.as_ref(), fixed, params)
+    }
+
+    /// Whether it moves on its own for the bound `params`, as [`Self::hides`]
+    /// is worked out: `animate = "speed"` stands still, and costs nothing, at
+    /// `speed = 0`. `tests::whether_it_moves_on_its_own_is_worked_out`.
+    pub fn moves(&self, fixed: bool, params: &[(String, Value)]) -> bool {
+        Self::holds(self.animate.as_ref(), fixed, params)
+    }
+
+    fn holds(expr: Option<&Expr>, fixed: bool, params: &[(String, Value)]) -> bool {
+        expr.map_or(fixed, |expr| {
             let value = expr.eval(params);
             value.is_finite() && value != 0.0
         })
@@ -536,6 +548,20 @@ mod tests {
         assert!(!broken.hides(true, &bound(&[("radius", Value::Number(0.0))])));
         assert!(Described::default().hides(true, &[]));
         assert!(!Described::default().hides(false, &[]));
+    }
+
+    /// **An effect that moves on its own stands still when its params say**
+    /// (#210): at no speed it asks for no frame.
+    #[test]
+    fn whether_it_moves_on_its_own_is_worked_out() {
+        let described = Described {
+            animate: Some(expr("speed", &["speed"])),
+            ..Described::default()
+        };
+        assert!(described.moves(false, &bound(&[("speed", Value::Number(0.5))])));
+        assert!(!described.moves(true, &bound(&[("speed", Value::Number(0.0))])));
+        assert!(Described::default().moves(true, &[]));
+        assert!(!Described::default().moves(false, &[]));
     }
 
     /// **An effect that only fades says by how much**, and one whose opacity

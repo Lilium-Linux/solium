@@ -1496,6 +1496,22 @@ local defaults = {
     -- `decoration::tests::a_budget_of_nothing_builds_one_scene_a_pass_and_more_builds_more`.
     pane_build = 2,
 
+    -- How one window's frame gives way to another style's: a rule of
+    -- `windows.rules` with a `pane`, or `sol.pane(id, "<style>")`. Both are
+    -- drawn while it lasts, one fading over the other, and the window's own
+    -- content keeps its size and glides to where the new frame puts it.
+    -- `duration` is milliseconds, `easing` a curve; false changes at once.
+    -- Every window's style changing together (`pane`) is not this.
+    -- `state::tests::real_client::reflow_on_close::styles::a_window_changing_style_draws_both_frames_and_never_neither`.
+    pane_change = { duration = 200, easing = "outCubic" },
+
+    -- The pane style's own parameters, for every window, whatever the style
+    -- reads: `pane_values = { accent = "#8be9fd", thickness = 2 }` is
+    -- `values.accent` and `values.thickness` in its QML (`sol.pane_values`).
+    -- One window's own are a rule's `values`. Which there are is the style's
+    -- to say, so nothing here is checked.
+    pane_values = {},
+
     -- What a window does between being asked for and its application
     -- arriving. A window's life starts when you ask for it, not when the
     -- program gets around to connecting -- these decide what that looks like.
@@ -2381,6 +2397,12 @@ local defaults = {
     --                on whichever workspace it is.
     --   fullscreen   whether it opens fullscreen, whatever it asks itself.
     --   maximized    whether it opens maximised, whatever it asks itself.
+    --   pane         the style it is framed in, by name, instead of `pane`;
+    --                "none" frames it in nothing.
+    --   values       parameters of its frame's own, over `pane_values`:
+    --                `{ accent = "#ff5555" }`, which its style reads as
+    --                `windowValues.accent` and an effect rule matches by.
+    --                Every rule's are merged, key by key.
     --   frame        "prefer", "force" or "allow": `frames`' policy for the
     --                application.
     --   client_size  false: its own least and largest size are not believed,
@@ -2393,8 +2415,10 @@ local defaults = {
     --
     -- Every rule that matches counts, and for one key the last wins. They are
     -- read as the window opens and not again, so what you then do with it
-    -- stays done. A list, so yours replaces this one whole. A key that cannot
-    -- be read is left out, named by `solium --check` and in the log.
+    -- stays done; but for `pane` and `values`, which a reload asks again, so
+    -- a look can be worked on with the windows open. A list, so yours replaces
+    -- this one whole. A key that cannot be read is left out, named by
+    -- `solium --check` and in the log.
     windows = {
         rules = {},
     },
@@ -2625,6 +2649,8 @@ local open_sections = {
     -- its own.
     ["focus.modes"] = true,
     ["focus.after_close"] = true,
+    -- The pane style's own parameters, whose names are the style's.
+    pane_values = true,
     ["resize.modes"] = true,
     -- `true` rather than a set of names: everything is accepted.
     bindings = true,

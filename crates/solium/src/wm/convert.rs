@@ -178,6 +178,9 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
         },
         W::Power(wire::Power { monitor, on }) => Command::Power { monitor, on },
         W::Decoration(name) => Command::Decoration { name },
+        W::WindowDecoration(wire::WindowDecoration { id, name }) => {
+            Command::WindowDecoration { id, name }
+        }
         W::SurfaceGone(name) => Command::SurfaceGone(name),
         W::Spawn(mut argv) => {
             if argv.is_empty() {
@@ -534,6 +537,10 @@ fn configure(
         }
         "pane_build" => settings::pane::build_budget(options)
             .map(Command::PaneBuild)
+            .into_iter()
+            .collect(),
+        "pane_change" => settings::pane::change(options)
+            .map(Command::PaneChange)
             .into_iter()
             .collect(),
         "loading" => vec![Command::Loading(settings::pane::loading(options)?)],

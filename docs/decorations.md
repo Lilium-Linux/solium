@@ -129,7 +129,8 @@ can follow a cursor that is over a text editor. `appId` is the window's
 application id, which a bar can show the application's icon by, through
 `image://solium/icon/<appId>?size=16`. So are `caret`, where the focused text
 field's caret is when this window has it, and `values`, whatever the
-configuration handed every pane with `sol.pane_values{ ... }`; the `Keyboard`
+configuration handed every pane with `pane_values` or `sol.pane_values{ ... }`, and
+`windowValues`, what it handed this window alone; the `Keyboard`
 singleton is there to read as well. The panes README says what each holds.
 
 **`action` is how a button asks for something.** Set it to `"close"`,
