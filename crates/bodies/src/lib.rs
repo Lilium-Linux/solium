@@ -24,7 +24,9 @@
 //!
 //! **Still is asleep.** Once every body has been still for
 //! [`Space::sleep_after`] the world stops: [`World::advance`] then returns at
-//! once, and the desktop sleeps.
+//! once, and the desktop sleeps. A hand that holds one still is still too
+//! (`tests::a_hand_that_holds_still_lets_the_world_sleep`), and what falls is
+//! not, however slowly (`tests::what_falls_slowly_does_not_stop_in_the_air`).
 //!
 //! Lengths are logical pixels, speeds pixels a second, angles radians,
 //! clockwise, and a mass of 1 is what a motion's spring has, so the same
@@ -592,18 +594,22 @@ impl World {
         }
     }
 
-    /// The hand holding a body is here now.
+    /// The hand holding a body is here now: where it was, it stirs nothing.
     pub fn hold_to(&mut self, id: u64, hand: Vector, now: Duration) {
-        if self.find(id).is_some_and(|body| body.hold.is_some())
+        let moved = |hold: Hold| hold.at != hand;
+        if self
+            .find(id)
+            .is_some_and(|body| body.hold.is_some_and(moved))
             && let Some(hold) = self.woken(id, now).and_then(|body| body.hold.as_mut())
         {
             hold.at = hand;
         }
     }
 
+    /// Where the hand holding a body is, if one is.
     #[must_use]
-    pub fn held(&self, id: u64) -> bool {
-        self.find(id).is_some_and(|body| body.hold.is_some())
+    pub fn hand(&self, id: u64) -> Option<Vector> {
+        self.find(id)?.hold.map(|hold| hold.at)
     }
 
     /// The hand lets go, moving at `speed`: the body has it, where it was
@@ -678,11 +684,22 @@ impl World {
     }
 
     /// Whether everything has been still for long enough, and has let go of
-    /// its fraction of a pixel.
+    /// its fraction of a pixel, which one in a hand keeps.
     fn sleeps(&self) -> bool {
         self.bodies
             .iter()
-            .all(|body| body.parked || (body.resting && body.settled >= 1.0))
+            .all(|body| {
+                body.parked
+                    || (body.resting && body.settled >= 1.0)
+                    || (body.hold.is_some() && body.still >= self.stillness())
+            })
+    }
+
+    /// How many steps in a row a body is still before it is at rest.
+    fn stillness(&self) -> u32 {
+        u32::try_from(self.space.sleep_after.as_nanos() / STEP.as_nanos())
+            .unwrap_or(u32::MAX)
+            .max(1)
     }
 
     fn step(&mut self) {
@@ -714,7 +731,12 @@ impl World {
         let mut thinnest = f64::INFINITY;
         for body in self.bodies.iter().filter(|body| !body.parked) {
             let speed = body.speed.length() + body.spin.abs() * body.half.length();
-            fastest = fastest.max(speed.min(FASTEST));
+            // The whole way a hand has gone since the last step is this one's:
+            // `tests::a_body_in_a_fast_hand_goes_through_nothing`.
+            let hand = body
+                .hold
+                .map_or(0.0, |hold| (hold.at - hold.was).length() / STEP_S);
+            fastest = fastest.max(speed.min(FASTEST)).max(hand);
             if body.stuff.collides {
                 thinnest = thinnest.min(body.half.x.min(body.half.y));
             }
@@ -736,22 +758,30 @@ impl World {
 
     /// Who has come to rest, and who has left where it was to be.
     fn settle(&mut self) {
-        let after = u32::try_from(self.space.sleep_after.as_nanos() / STEP.as_nanos())
-            .unwrap_or(u32::MAX)
-            .max(1);
+        let after = self.stillness();
         for body in self.bodies.iter_mut().filter(|body| !body.parked) {
             let moved = (body.at - body.was.0).length() / STEP_S;
             let turned = (body.angle - body.was.1).abs() * body.half.length() / STEP_S;
-            if body.hold.is_none() && moved < STILL && turned < STILL {
+            // At the top of a throw, or just let go of: slow, and on its way.
+            let falls = body.fell != Vector::ZERO
+                && !body.borne
+                && body.hold.is_none()
+                && body.stuff.tethers.is_empty();
+            if moved < STILL && turned < STILL && !falls {
                 body.still = body.still.saturating_add(1);
             } else {
                 body.stirred();
             }
             // A third of the way to sleep it begins to let its fraction of a
             // pixel go, and has it back as slowly when it is stirred.
-            let to = if body.still * 3 > after { 1.0 } else { -1.0 };
+            let held = body.hold.is_some();
+            let to = if !held && body.still.saturating_mul(3) > after {
+                1.0
+            } else {
+                -1.0
+            };
             body.settled = (body.settled + to / SETTLING).clamp(0.0, 1.0);
-            if body.still >= after && !body.resting {
+            if body.still >= after && !body.resting && !held {
                 body.resting = true;
                 body.speed = Vector::ZERO;
                 body.spin = 0.0;

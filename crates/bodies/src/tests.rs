@@ -649,3 +649,91 @@ fn ones_put_in_each_other_stay_in_the_room() {
     }
     assert!(!world.is_awake());
 }
+
+/// **A hand that holds still lets the world sleep**, with the body in it and
+/// however often it is said to be where it is, and the next move of it wakes
+/// it: a button held down costs no frames.
+#[test]
+fn a_hand_that_holds_still_lets_the_world_sleep() {
+    for grip in [None, Some((900.0, 45.0))] {
+        let mut world = World::new(room(0.0));
+        let upright = Some(Upright {
+            angle: 0.0,
+            stiffness: 60.0,
+            damping: 9.0,
+        });
+        let stuff = Stuff {
+            grip,
+            upright,
+            ..windows()
+        };
+        world.put(1, Vector::new(400.0, 300.0), stuff, at(600.0, 600.0), ms(0));
+        world.hold(1, Vector::new(450.3, 500.0), ms(0));
+        let mut hand = Vector::new(450.3, 500.0);
+        let mut still = 0;
+        for step in 1..1500_u32 {
+            let now = ms(u64::from(step) * 4);
+            if step < 50 {
+                hand.x += 1.1;
+            }
+            world.hold_to(1, hand, now);
+            still += u32::from(!world.advance(now));
+        }
+        assert!(still > 500, "{grip:?}: only {still} passes slept");
+        assert!(world.hand(1).is_some(), "and it is in the hand still");
+        let told = world.take_told();
+        assert!(!told.contains(&Told::Rest(1)), "{told:?}");
+        let before = world.state(1).expect("a body");
+        assert!(!before.resting);
+        if grip.is_none() {
+            let on = Turn::by(before.angle).back(before.at - hand);
+            let off = (on - Vector::new(149.7, 100.0)).length();
+            assert!(off < 1e-6, "under the hand where it was taken: {on:?}");
+        }
+        world.hold_to(1, hand + Vector::new(30.0, 0.0), ms(6000));
+        assert!(world.advance(ms(6004)), "and a move wakes it");
+        run(&mut world, ms(6004), ms(7000), ms(4));
+        let moved = world.state(1).expect("a body").at.x - before.at.x;
+        assert!((moved - 30.0).abs() < 2.0, "it went {moved}");
+    }
+}
+
+/// **A hand however fast pushes what is in its way, and does not pass
+/// through it**: a mouse reports a place a frame, and the whole of the way
+/// between two of them is gone over.
+#[test]
+fn a_body_in_a_fast_hand_goes_through_nothing() {
+    for (frame, speed) in [(4, 6_000.0), (16, 6_000.0), (16, 20_000.0), (16, 40_000.0)] {
+        let mut world = World::new(room(0.0));
+        let size = Vector::new(200.0, 200.0);
+        world.put(1, size, Stuff::default(), at(200.0, 600.0), ms(0));
+        world.put(2, size, Stuff::default(), at(700.0, 600.0), ms(0));
+        world.hold(1, Vector::new(200.0, 600.0), ms(0));
+        let mut x = 200.0;
+        let mut now = ms(0);
+        while x < 1800.0 {
+            now += ms(frame);
+            x += speed * f64::from(u32::try_from(frame).expect("small")) / 1e3;
+            world.hold_to(1, Vector::new(x, 600.0), now);
+            world.advance(now);
+            let other = world.state(2).expect("a body").at.x;
+            assert!(other > x.min(2300.0), "at {speed} past it: {x} and {other}");
+        }
+    }
+}
+
+/// **What falls is not still, however slowly it begins to**: where things
+/// weigh next to nothing, one let go of and one at the top of its throw still
+/// come down.
+#[test]
+fn what_falls_slowly_does_not_stop_in_the_air() {
+    for (gravity, speed) in [(10.0, 0.0), (30.0, -60.0)] {
+        let mut world = World::new(room(gravity));
+        let start = moving(600.0, 1200.0, 0.0, speed);
+        world.put(1, Vector::new(400.0, 300.0), windows(), start, ms(0));
+        run(&mut world, ms(0), ms(30_000), ms(4));
+        let y = world.state(1).expect("a body").at.y;
+        assert!((y - 1290.0).abs() < 1.0, "it hangs at {y}");
+        assert!(!world.is_awake(), "and sleeps there");
+    }
+}
