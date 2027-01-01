@@ -19,6 +19,7 @@
 #include <QtQuick/QSGTextureProvider>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 /* The flight in one scene. The `ShaderEffectSource` is the end's picture,
@@ -106,6 +107,10 @@ double span_of(const Box &from, const Box &to)
  * a second: less than an eye or a pixel can tell. */
 constexpr double kNear = 0.1;
 constexpr double kSlow = 10.0;
+/* And when it has gone on for this many seconds, whatever its spring does: one
+ * with no damping never rests, and would keep the desktop awake for good.
+ * `qml::morph::tests::a_thing_on_a_spring_that_never_rests_lands`. */
+constexpr double kLongest = 10.0;
 
 SoliumQmlSpring g_spring = nullptr;
 quint64 g_activations = 0;
@@ -366,8 +371,40 @@ struct SoliumMorphs
         thing.speed = 0.0;
     }
 
-    void send(Thing &thing, SoliumMorph *goal, double now)
+    /* How fast a flight goes along the way to `goal` from where it is, when
+     * it is sent there from the way it was on: what of its speed, in pixels a
+     * second, is toward it.
+     * `qml::morph::tests::a_thing_sent_on_to_a_third_keeps_its_speed`. */
+    static double thrown_to(const Thing &thing, const SoliumMorph *goal)
     {
+        if (!placed(thing.at) || (!thing.from_air && !placed(thing.from))) {
+            return 0.0;
+        }
+        const Box from = thing.from_air ? thing.air : box_of(thing.from);
+        const Box to = box_of(thing.at), next = box_of(goal);
+        const auto along = [](const Box &start, const Box &end) {
+            return std::array<double, 4>{end.centre.x() - start.centre.x(),
+                                         end.centre.y() - start.centre.y(),
+                                         end.width - start.width, end.height - start.height};
+        };
+        const auto was = along(from, to), is = along(thing.box, next);
+        double toward = 0.0, length = 0.0;
+        for (size_t each = 0; each < is.size(); ++each) {
+            toward += was[each] * thing.speed * is[each];
+            length += is[each] * is[each];
+        }
+        return toward / std::max(length, 1.0);
+    }
+
+    void send(Thing &thing, QPointer<SoliumMorph> goal, double now)
+    {
+        /* An end that changed in this frame has its size once it is laid out.
+         * `qml::morph::tests::a_thing_goes_to_an_end_laid_out_as_it_sets_out`. */
+        for (const QPointer<SoliumMorph> &end : {thing.at, goal}) {
+            if (placed(end)) {
+                solium_hosting_polish(end->m_hosting);
+            }
+        }
         const bool can = thing.at != nullptr && placed(thing.at) && goal != nullptr
             && thing.at->m_item->width() > 0.0 && goal->m_item->width() > 0.0
             && g_spring != nullptr;
@@ -383,7 +420,9 @@ struct SoliumMorphs
             thing.began = 1.0 - thing.way;
             thing.thrown = -thing.speed;
         } else {
+            double thrown = 0.0;
             if (thing.flying) {
+                thrown = thrown_to(thing, goal);
                 thing.from_air = true;
                 thing.air = thing.box;
                 /* With the picture of the end it is nearer, which may not be
@@ -400,7 +439,7 @@ struct SoliumMorphs
             thing.from = thing.at;
             thing.at = goal;
             thing.began = 0.0;
-            thing.thrown = 0.0;
+            thing.thrown = thrown;
         }
         thing.flying = true;
         thing.since = now;
@@ -564,6 +603,10 @@ struct SoliumMorphs
                 if (goal != thing.at) {
                     send(thing, goal, now);
                 }
+                if (goal == nullptr && thing.at == nullptr) {
+                    /* One that is nowhere, and may never be named again. */
+                    things.remove(name);
+                }
             }
         }
         for (Thing &thing : things) {
@@ -584,7 +627,9 @@ struct SoliumMorphs
             const double span = std::max(
                 100.0, span_of(thing.from_air ? thing.air : box_of(thing.from),
                                box_of(thing.at)));
-            if (std::abs(1.0 - thing.way) * span < kNear && std::abs(thing.speed) * span < kSlow) {
+            if ((std::abs(1.0 - thing.way) * span < kNear
+                 && std::abs(thing.speed) * span < kSlow)
+                || now - thing.since > kLongest) {
                 land(thing);
             }
         }
@@ -663,6 +708,8 @@ struct SoliumMorphs
         const Box &box = flight->box;
         const double way = std::clamp(flight->way, 0.0, 1.0);
         double share = end == flight->at ? way : 1.0 - way;
+        /* The card is in the picture the box shows a share of. */
+        region->picture_card = 0.0;
         /* In its scene's own opacity, its item's `visible` left out: the
          * flight is drawn whatever that says. */
         double opacity = box_of(end).opacity;

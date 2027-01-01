@@ -625,8 +625,10 @@ exactly as the item it leaves and lands exactly as the one it reaches
 (`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
 `qml::morph::tests::a_material_goes_with_the_thing`). Sent back half way, it
 turns round from where it is with the speed it has
-(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`). Both ends may
-move meanwhile.
+(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`), and sent on
+to a third item it goes there with what of that speed is toward it
+(`qml::morph::tests::a_thing_sent_on_to_a_third_keeps_its_speed`). Both ends may
+move meanwhile. A spring that never comes to rest is ended after ten seconds.
 
 The item the thing is not at is not drawn and takes no press or key, so it
 needs no `visible` or `opacity` of its own, and while the thing is on its way

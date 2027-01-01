@@ -310,6 +310,104 @@ mod tests {
         });
     }
 
+    /// **One sent on to a third item keeps the speed it has toward it**: it
+    /// goes on in the next frame, where one that set out from rest would have
+    /// hardly moved.
+    #[test]
+    fn a_thing_sent_on_to_a_third_keeps_its_speed() {
+        on_the_qt_thread(|| {
+            let mut two = Two::new("solium-morph-third");
+            // Further along the same way.
+            let (directory, mut far) = hosted(
+                "solium-morph-third-far",
+                r##"import QtQuick
+                import Solium
+                Item {
+                    property bool open: false
+                    property real here: thing.Solium.morph.progress
+                    Rectangle { id: thing; x: 190; y: 90; width: 205; height: 105; color: "#00ff00"
+                        Solium.morph.name: "thing"; Solium.morph.active: parent.open } }"##,
+                "solium-morph-third",
+            );
+            far.resize(400, 200, 1.0);
+            far.set_stance(3, place(0, 0));
+            two.directories.push(directory);
+            two.open(true);
+            two.at(32);
+            two.at(100);
+            let before = two.popup.get_real("here", -1.0);
+            two.at(104);
+            let went = two.popup.get_real("here", -1.0) - before;
+            far.set_bool("open", true);
+            two.at(108);
+            let turned = far.get_real("here", -1.0);
+            two.at(112);
+            let goes = far.get_real("here", -1.0);
+            two.at(5000);
+            let landed = (far.get_real("here", -1.0), crate::qml::animating());
+            drop(far);
+            two.done();
+            assert!(turned.abs() < 1e-9, "where it was in the frame it is sent");
+            // What is left is less than half of the way, so as many pixels are
+            // a larger share of it.
+            assert!(goes > went, "{goes} after {went}");
+            assert_eq!(landed, (1.0, false));
+        });
+    }
+
+    /// **A thing goes to an end that is laid out in the frame it sets out**,
+    /// and is not at once there: a card round a list that fills as it opens
+    /// has no size before that.
+    #[test]
+    fn a_thing_goes_to_an_end_laid_out_as_it_sets_out() {
+        on_the_qt_thread(|| {
+            let mut two = Two::new("solium-morph-filled");
+            let (directory, mut filled) = hosted(
+                "solium-morph-filled-late",
+                r##"import QtQuick
+                import Solium
+                Item {
+                    id: root
+                    property bool open: false
+                    property real here: thing.Solium.morph.progress
+                    Rectangle { id: thing; x: 100; y: 60; width: row.width; height: row.height
+                        Solium.morph.name: "thing"; Solium.morph.active: root.open
+                        Row { id: row; Item { visible: root.open; width: 90; height: 50 } } } }"##,
+                "solium-morph-filled",
+            );
+            filled.resize(400, 200, 1.0);
+            filled.set_stance(3, place(0, 0));
+            two.directories.push(directory);
+            two.at(32);
+            filled.set_bool("open", true);
+            two.at(48);
+            two.at(100);
+            let here = filled.get_real("here", -1.0);
+            drop(filled);
+            two.done();
+            assert!(here > 0.0 && here < 1.0, "{here}");
+        });
+    }
+
+    /// **A thing on a spring that never rests lands all the same**, and the
+    /// desktop sleeps again.
+    #[test]
+    fn a_thing_on_a_spring_that_never_rests_lands() {
+        on_the_qt_thread(|| {
+            let mut two = Two::with("solium-morph-restless", "", "Solium.morph.damping: 0");
+            two.open(true);
+            two.at(32);
+            two.at(9000);
+            let swings = crate::qml::animating();
+            two.at(10_100);
+            let rests = !crate::qml::animating();
+            let here = two.popup.get_real("here", -1.0);
+            two.done();
+            assert!(swings && rests);
+            assert!((here - 1.0).abs() < 1e-9);
+        });
+    }
+
     /// A spring turned at a speed begins at it.
     #[test]
     fn a_spring_carries_on_from_where_it_was() {
