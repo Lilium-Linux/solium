@@ -683,7 +683,7 @@ impl Solium {
                     self.bodies.forget(&name, now);
                     self.redraw = true;
                 }
-                Command::Body(body) => self.give_body(*body, now),
+                Command::Body(body) => cramped_changed |= self.give_body(*body, now),
                 Command::BodyGone { of, animation } => {
                     self.end_body(&of, animation, false, now);
                 }

@@ -17,6 +17,8 @@
 
 use std::time::Duration;
 
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point};
 use solium_animation::AnimationSpec;
 use solium_bodies as solver;
 use solver::{Area, Side, State, Stuff, Vector, World};
@@ -210,6 +212,8 @@ pub(crate) struct Bodies {
     pub(crate) told: Vec<(Of, Did)>,
     /// When what is left of a window manager that has gone is put away.
     until: Option<Duration>,
+    /// What the pointer was last told a body had brought under it, and where.
+    pub(crate) under: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
 impl Bodies {
@@ -398,16 +402,21 @@ impl Bodies {
                     let entry = &self.entries[index];
                     (entry.declared.world.clone(), entry.inside)
                 };
-                // Into another world as it is going.
-                let mut state = start;
-                if was != declared.world
-                    && let Some(going) = self.world_mut(&was).take(key, now)
-                {
-                    state = going;
+                // Into another world as it is going, and in the hand that has
+                // it: `tests::real_client::reflow_on_close::bodies::a_body_in_the_hand_stays_in_it_into_another_world`.
+                let (mut state, mut hand) = (start, None);
+                if was != declared.world {
+                    let world = self.world_mut(&was);
+                    hand = world.hand(key);
+                    state = world.take(key, now).unwrap_or(start);
                 }
                 if inside {
-                    self.world_mut(&declared.world)
-                        .put(key, size, stuff, state, now);
+                    let world = self.world_mut(&declared.world);
+                    world.advance(now);
+                    world.put(key, size, stuff, state, now);
+                    if let Some(hand) = hand {
+                        world.hold(key, hand, now);
+                    }
                 }
                 let entry = &mut self.entries[index];
                 entry.size = size;

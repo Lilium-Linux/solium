@@ -124,6 +124,15 @@ fn replaces(held: &wire::Event, new: &wire::Event) -> bool {
     }
 }
 
+/// Whether a frame is held for the answer to a notice: one of a hand, or of
+/// something asked for, whose answer is to be seen at once. What the bodies
+/// did they go on from by themselves, and a frame clock's answer is for the
+/// frame after this one, so neither of those holds one up.
+/// `script::tests::waits::no_frame_waits_for_what_bodies_did_or_a_clocks_answer`.
+fn hurries(event: &wire::Event) -> bool {
+    !matches!(event, wire::Event::FrameComing(_) | wire::Event::Bodies(_))
+}
+
 /// What [`Scripts::hear`] reads for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Awaited {
@@ -171,6 +180,8 @@ pub(crate) struct Scripts {
     /// The batch of notices that is unanswered, by its serial: the next
     /// ones wait for its answer.
     flying: Option<u64>,
+    /// Whether any of them is one a frame waits for the answer to.
+    hurried: bool,
     /// The last batch of notices took longer to answer than an answer is
     /// waited for, so the next is not waited for before a frame.
     slow: bool,
@@ -336,6 +347,7 @@ impl Scripts {
             late: VecDeque::new(),
             outbox: Outbox::default(),
             flying: None,
+            hurried: false,
             slow: false,
             settings: Settings::default(),
             #[cfg(test)]
@@ -501,6 +513,7 @@ impl Scripts {
             return;
         }
         let events = std::mem::take(&mut self.outbox.events);
+        self.hurried = events.iter().any(hurries);
         let snapshot = self.outbox.snapshot.take();
         let batch = self.batch_of(snapshot.as_ref(), events);
         let answers = self.answers(snapshot);
@@ -516,14 +529,19 @@ impl Scripts {
     ///
     /// Not when its last batch took longer than that: a window manager
     /// that is slow has its answers drawn a frame later, and the frame
-    /// does not wait for it.
+    /// does not wait for it. Nor for one that is only told what the
+    /// compositor does by itself ([`hurries`]).
     pub(crate) fn before_frame(&mut self) {
+        if !self.hurried && self.outbox.events.iter().any(hurries) {
+            // Behind one nobody hurries, a hand's would be a frame late.
+            self.fly();
+        }
         self.flush();
         let Some(serial) = self.flying else {
             return;
         };
         // Nor while an answer from before is owed: that wait has been had.
-        if self.slow || self.down() || self.behind() {
+        if !self.hurried || self.slow || self.down() || self.behind() {
             return;
         }
         let Some(sent) = self

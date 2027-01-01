@@ -760,6 +760,67 @@ fn a_frame_waits_for_the_notices_of_a_window_manager_that_keeps_up() {
     );
 }
 
+/// **No frame waits for the answer to what bodies did, or to a frame
+/// clock**: the bodies go on by themselves, and that answer is for the next
+/// frame. What a hand does is waited for all the same, with one of those
+/// still unanswered.
+#[test]
+fn no_frame_waits_for_what_bodies_did_or_a_clocks_answer() {
+    let (mut scripts, mut hand) = Hand::with(vec![wire::Command::Listen(vec![
+        "bodies".to_owned(),
+    ])]);
+    let wait = Duration::from_millis(120);
+    scripts.settings.ask = wait;
+    let told = Instant::now();
+    scripts.bodies(
+        vec![(
+            crate::bodies::Of::Window(1),
+            crate::bodies::Did::Rest,
+            crate::script::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        )],
+        empty_snapshot(),
+    );
+    scripts.before_frame();
+    hand.answer(1, false, Vec::new());
+    scripts.hear_ready();
+    scripts.late.clear();
+    scripts.frame_coming(
+        wire::FrameTold {
+            monitor: "DP-1".to_owned(),
+            number: 1,
+            at: 8.0,
+            interval_ms: 4.0,
+        },
+        empty_snapshot(),
+    );
+    scripts.before_frame();
+    assert!(
+        told.elapsed() < wait / 2,
+        "a frame stood still for {:?}",
+        told.elapsed()
+    );
+    assert!(matches!(
+        events_of(&mut hand).1.as_slice(),
+        [wire::Event::Bodies(_)]
+    ));
+    assert!(matches!(
+        events_of(&mut hand).1.as_slice(),
+        [wire::Event::FrameComing(_)]
+    ));
+
+    scripts.timers_due(&[(4, false)], empty_snapshot());
+    hand.answer(2, false, Vec::new());
+    hand.answer(3, false, quit());
+    scripts.before_frame();
+    let last = scripts.late.pop_back().expect("waited for, as ever");
+    assert!(asked_to_quit(&last.outcome), "{last:?}");
+}
+
 /// **A window manager that does not read holds nothing up**: what its
 /// socket has no room for is kept, whole and in order, and goes out as it
 /// reads. It is given up on for saying nothing (`stalled`), and not for a

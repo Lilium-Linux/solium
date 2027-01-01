@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Rectangle};
+use smithay::wayland::pointer_constraints::with_pointer_constraint;
 use solium_bodies::{State, Vector};
 
 use super::snapshot::to_rect;
@@ -59,7 +60,7 @@ impl Solium {
         if self.bodies.idle() {
             return;
         }
-        self.bodies.advance(self.pointer_vector(), now);
+        let moving = self.bodies.advance(self.pointer_vector(), now);
         self.follow_windows(now);
         self.bodies.gather();
         for of in self.bodies.orphans(now) {
@@ -68,6 +69,9 @@ impl Solium {
         self.bodies.bury();
         self.move_windows(now);
         self.move_groups(now);
+        if moving {
+            self.point_again();
+        }
         if self.bodies.told.is_empty() {
             self.bodies.told.shrink_to(64);
         } else if self.hears("bodies") {
@@ -79,6 +83,33 @@ impl Solium {
         if self.bodies.awake() {
             self.redraw = true;
         }
+    }
+
+    /// Tell the clients under a pointer that stays still what has come under
+    /// it and where on that it is now, as a motion would: a press goes to
+    /// whoever was told last, at the place it was told.
+    /// `tests::real_client::reflow_on_close::bodies::a_press_goes_to_the_body_under_a_still_pointer`.
+    fn point_again(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if self.lock.is_some() || self.scene_press.is_some() || pointer.is_grabbed() {
+            return;
+        }
+        let on = pointer.current_focus();
+        // One that has locked the pointer has it wherever its window goes.
+        let locked = on.as_ref().is_some_and(|focus| {
+            with_pointer_constraint(focus, &pointer, |constraint| {
+                constraint.is_some_and(|constraint| constraint.is_active())
+            })
+        });
+        let under = self.surface_under(pointer.current_location());
+        if locked || (under == self.bodies.under && under.as_ref().map(|(it, _)| it) == on.as_ref())
+        {
+            return;
+        }
+        self.bodies.under = under;
+        self.repoint_clients();
     }
 
     /// What became of the windows since the last pass: gone, covering a
@@ -402,24 +433,26 @@ impl Solium {
         self.redraw = true;
     }
 
-    /// Give something a body, or say anew what its body is.
-    pub(super) fn give_body(&mut self, declared: Declared, now: Duration) {
+    /// Give something a body, or say anew what its body is: whether taking
+    /// it out of its layout changed its `cramped`.
+    pub(super) fn give_body(&mut self, declared: Declared, now: Duration) -> bool {
         self.bodies.advance(self.pointer_vector(), now);
         self.redraw = true;
+        let mut changed = false;
         let (size, start) = match &declared.of {
             Of::Window(id) => {
                 let Some(pane) = self.panes.by_script_id(*id).map(Pane::id) else {
                     tracing::warn!(id, "a body for a window there is not");
-                    return;
+                    return changed;
                 };
                 let known = self.bodies.find(&declared.of).is_some();
                 if !known {
                     // It is in no layout any more, as a window dragged out of
                     // one is not.
-                    self.unplace(*id);
+                    changed = self.unplace(*id);
                 }
                 let Some((at, speed, outer)) = self.taken_over(pane, known, now) else {
-                    return;
+                    return changed;
                 };
                 let angle = self.bodies.angle_of(&declared.of, now);
                 (
@@ -435,7 +468,7 @@ impl Solium {
             Of::Group(name) => {
                 if !self.groups.holds(name) {
                     tracing::warn!(name, "a body for a group nothing has declared");
-                    return;
+                    return changed;
                 }
                 let Some(rect) = declared.rect.or_else(|| {
                     self.bodies
@@ -443,7 +476,7 @@ impl Solium {
                         .and_then(|entry| entry.declared.rect)
                 }) else {
                     tracing::warn!(name, "a group's body needs a `rect`, for where it is");
-                    return;
+                    return changed;
                 };
                 let size = Vector::new(rect.w, rect.h);
                 (
@@ -456,6 +489,7 @@ impl Solium {
             }
         };
         self.bodies.declare(declared, size, start, now);
+        changed
     }
 
     /// Where a window's body begins: its middle as it is drawn now, and its

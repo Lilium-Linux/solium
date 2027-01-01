@@ -111,6 +111,9 @@ pub(crate) fn settle(state: &mut Solium) {
 /// drag is there in the frame about to be drawn
 /// ([`crate::wm::Scripts::before_frame`]). What it answered is applied
 /// either way.
+///
+/// What it has sent for this frame unasked, as on the frame clock, is read
+/// too ([`Solium::hear_for_frame`]).
 pub(crate) fn before_frame(state: &mut Solium, drawable: bool) {
     let Some(scripts) = state.scripts.as_mut() else {
         return;
@@ -121,4 +124,5 @@ pub(crate) fn before_frame(state: &mut Solium, drawable: bool) {
         scripts.flush();
     }
     state.apply_late();
+    state.hear_for_frame();
 }

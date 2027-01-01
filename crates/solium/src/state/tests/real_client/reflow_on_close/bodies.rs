@@ -201,6 +201,106 @@ fn a_window_let_go_of_goes_on_at_the_speed_of_the_hand() {
     assert!(outer(&desk, id).loc.x > 700, "and coasted on");
 }
 
+/// **A press goes to the body that is under the pointer now, and to the place
+/// on it that is**, though the pointer has not moved since a window slid
+/// under it.
+#[test]
+fn a_press_goes_to_the_body_under_a_still_pointer() {
+    let (mut desk, ids) = desk(&[(200, 200), (1000, 200)], "");
+    let _pointer = desk.client.seat_pointer(&desk.qh);
+    desk.pump();
+    let region = crate::monitor::union(&desk.state.space).expect("a monitor");
+    move_pointer(&mut desk.state, (1100.0, 300.0), 10_000);
+    desk.pump();
+    let right = desk.client.pointer_on.expect("on the right one");
+    run(
+        &mut desk,
+        &format!(
+            "for _, id in ipairs({{ {}, {} }}) do sol.body(id, {{ world = 'desk' }}) \
+             sol.push(id, {{ x = 1000 }}) end",
+            ids[0], ids[1]
+        ),
+    );
+    for _ in 0..50 {
+        pass(&mut desk, ms(4));
+    }
+    desk.pump();
+    // 200 on, the right one is past the pointer; further on the left one is
+    // under it.
+    assert_eq!(desk.client.pointer_on, None, "nothing is there now");
+    for _ in 0..150 {
+        pass(&mut desk, ms(4));
+    }
+    crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Pressed, 12_000);
+    crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Released, 12_001);
+    desk.pump();
+    let left = desk.client.clicked_on.last().copied().flatten();
+    assert!(left.is_some() && left != Some(right), "{left:?}");
+    let seen = drawn(&desk, ids[0]).rect.loc;
+    let (x, y) = desk.client.pointer_at;
+    assert!(
+        (x - (1100.0 - seen.x)).abs() < 1.0 && (y - (300.0 - seen.y)).abs() < 1.0,
+        "pressed at {x}, {y} of one at {seen:?}"
+    );
+}
+
+/// **A body given to another world while it is in the hand stays in it**, and
+/// is thrown from there, as one dragged to a monitor with a world of its own
+/// is.
+#[test]
+fn a_body_in_the_hand_stays_in_it_into_another_world() {
+    let (mut desk, ids) = desk(&[(200, 200)], "");
+    let id = ids[0];
+    run(&mut desk, &format!("sol.body({id}, {{ world = 'one' }})"));
+    let region = crate::monitor::union(&desk.state.space).expect("a monitor");
+    move_pointer(&mut desk.state, (250.0, 250.0), 10_000);
+    crate::input::key(&mut desk.state, 133_u32.into(), KeyState::Pressed, 11);
+    crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Pressed, 12_000);
+    for step in 0..40_u32 {
+        let x = 250.0 + f64::from(step) * 4.0;
+        move_pointer(
+            &mut desk.state,
+            (x, 250.0),
+            13_000 + u64::from(step) * 4_000,
+        );
+        pass(&mut desk, ms(4));
+        if step == 20 {
+            run(&mut desk, &format!("sol.body({id}, {{ world = 'two' }})"));
+        }
+        let corner = drawn(&desk, id).rect.loc.x;
+        assert!((corner - (x - 50.0)).abs() < 0.01, "{step}: {corner}");
+    }
+    let from = drawn(&desk, id).rect.loc.x;
+    let up = ButtonState::Released;
+    crate::synth::send_button(&mut desk.state, region, 0x110, up, 200_000);
+    crate::input::key(&mut desk.state, 133_u32.into(), KeyState::Released, 99);
+    for _ in 0..25 {
+        pass(&mut desk, ms(4));
+    }
+    let gone = drawn(&desk, id).rect.loc.x - from;
+    assert!((80.0..115.0).contains(&gone), "thrown {gone}");
+}
+
+/// **A button held down with the hand still asks for no frames**, and the
+/// window is under the hand when it moves again.
+#[test]
+fn a_body_in_a_hand_that_is_still_lets_the_desktop_sleep() {
+    let (mut desk, ids) = desk(&[(200, 200)], "");
+    let id = ids[0];
+    run(&mut desk, &format!("sol.body({id}, {{ world = 'desk' }})"));
+    let region = crate::monitor::union(&desk.state.space).expect("a monitor");
+    move_pointer(&mut desk.state, (250.0, 250.0), 10_000);
+    crate::input::key(&mut desk.state, 133_u32.into(), KeyState::Pressed, 11);
+    crate::synth::send_button(&mut desk.state, region, 0x110, ButtonState::Pressed, 12_000);
+    pass(&mut desk, ms(4));
+    move_pointer(&mut desk.state, (350.0, 250.0), 16_000);
+    assert!(until_still(&mut desk) < 200);
+    assert!(desk.state.bodies.entries[0].hand.is_some());
+    move_pointer(&mut desk.state, (360.0, 250.0), 900_000);
+    pass(&mut desk, ms(4));
+    assert!((drawn(&desk, id).rect.loc.x - 310.0).abs() < 0.01);
+}
+
 /// Two bodies pushed about, and the window over them stays over them.
 #[test]
 fn bodies_keep_the_stack_as_it_is() {
