@@ -17,6 +17,7 @@ Item {
 struct Scene {
     desk: Desk,
     folders: Vec<std::path::PathBuf>,
+    bar: std::path::PathBuf,
     player: std::path::PathBuf,
 }
 
@@ -28,6 +29,16 @@ impl Drop for Scene {
     }
 }
 
+fn declare_bar(desk: &mut Desk, bar: &std::path::Path) {
+    desk.state
+        .declare_surface(crate::scripted::Declaration::for_test(
+            "bar",
+            bar.to_owned(),
+            crate::scripted::Layer::Top,
+            crate::scripted::On::Monitor("reflow-test".to_owned()),
+        ));
+}
+
 /// A desk with a bar.
 fn with_a_bar() -> Scene {
     crate::qml::start().expect("Qt starts");
@@ -35,13 +46,7 @@ fn with_a_bar() -> Scene {
     let player = scene("Player.qml", PLAYER);
     let mut desk = Desk::new();
     desk.install(LISTENER);
-    desk.state
-        .declare_surface(crate::scripted::Declaration::for_test(
-            "bar",
-            bar.clone(),
-            crate::scripted::Layer::Top,
-            crate::scripted::On::Monitor("reflow-test".to_owned()),
-        ));
+    declare_bar(&mut desk, &bar);
     tick(&mut desk, 4);
     Scene {
         folders: [&bar, &player]
@@ -49,6 +54,7 @@ fn with_a_bar() -> Scene {
             .filter_map(|path| path.parent().map(std::path::Path::to_owned))
             .collect(),
         desk,
+        bar,
         player,
     }
 }
@@ -403,5 +409,85 @@ fn a_refused_close_brings_the_window_out_again() {
         assert!(desk.state.flies(opened.pane));
         land(desk, opened.pane, 90.0);
         assert!(drawn(desk, opened.pane).shows());
+    });
+}
+
+/// **A window that is no end any more** leaves the item whole at once: a press
+/// on it is the item's again, and the window closes as any other.
+#[test]
+fn a_window_that_is_no_end_any_more_leaves_the_item_whole() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        let _pointer = desk.client.seat_pointer(&desk.qh);
+        land(desk, pane, 60.0);
+        press(desk, (160.0, 25.0), 1000);
+        pump_scenes(desk);
+        assert!(told(desk).is_empty(), "the item is not there");
+        desk.state.name_flight(pane.get(), None);
+        tick(desk, 4);
+        press(desk, (160.0, 25.0), 2000);
+        pump_scenes(desk);
+        assert_eq!(told(desk), ["bar item nil nil nil"]);
+        desk.state.close_window_scene("player");
+        assert!(!desk.state.flies(pane));
+    });
+}
+
+/// **The bar built again on the way**, as a reload does it, is waited for:
+/// the window neither fades nor jumps, and goes into the new one's item.
+#[test]
+fn a_bar_built_again_in_flight_is_gone_back_into() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        land(&mut scene.desk, pane, 60.0);
+        scene.desk.state.close_window_scene("player");
+        for _ in 0..8 {
+            tick(&mut scene.desk, 4);
+        }
+        scene.desk.state.remove_surface("bar");
+        for _ in 0..4 {
+            tick(&mut scene.desk, 4);
+        }
+        declare_bar(&mut scene.desk, &scene.bar);
+        let mut last = drawn(&scene.desk, pane);
+        for _ in 0..300 {
+            tick(&mut scene.desk, 4);
+            if !scene.desk.state.flies(pane) {
+                break;
+            }
+            let now = drawn(&scene.desk, pane);
+            assert!(now.opacity > 0.999);
+            assert!(apart(now.rect, last.rect) < 90.0);
+            last = now;
+        }
+        assert!(apart(last.rect, item()) < 0.1, "{:?}", last.rect);
+    });
+}
+
+/// **With its monitor gone** part of the way there is nowhere to fly: the
+/// window is at once what it is, and no frame waits for the rest.
+#[test]
+fn with_its_monitor_gone_a_flight_is_over() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        for _ in 0..10 {
+            tick(&mut scene.desk, 4);
+        }
+        let output = scene
+            .desk
+            .state
+            .space
+            .outputs()
+            .next()
+            .cloned()
+            .expect("a monitor");
+        scene.desk.state.space.unmap_output(&output);
+        tick(&mut scene.desk, 4);
+        assert!(!scene.desk.state.flies(pane));
+        assert!(drawn(&scene.desk, pane).matrix.is_identity());
     });
 }

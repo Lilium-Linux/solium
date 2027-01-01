@@ -136,7 +136,17 @@ impl Solium {
         let Some(pane) = self.panes.by_script_id(id).map(Pane::id) else {
             return;
         };
-        match name.filter(|name| !name.is_empty()) {
+        let name = name.filter(|name| !name.is_empty());
+        // Out of one it is no longer an end of, which is then whole again.
+        // `tests::real_client::reflow_on_close::flights::a_window_that_is_no_end_any_more_leaves_the_item_whole`.
+        if let Some((monitor, held)) = self.flights.out.get(&pane).cloned()
+            && name.as_ref() != Some(&held)
+        {
+            self.flights.out.remove(&pane);
+            window_end(&monitor, &held, None, self.clock.now());
+            self.redraw = true;
+        }
+        match name {
             Some(name) => {
                 self.flights.names.insert(pane, name);
             }
@@ -268,6 +278,12 @@ impl Solium {
         let Some((surface, area, _)) = self.flight_end(&name, &output) else {
             return false;
         };
+        tracing::debug!(
+            pane = pane.get(),
+            thing = name,
+            out = way.out,
+            "a window and an item of a scene are one body from here"
+        );
         let scale = output.current_scale().fractional_scale();
         self.flights.out.remove(&pane);
         self.flights.home.remove(&pane);
@@ -393,6 +409,7 @@ impl Solium {
             .flights
             .names
             .keys()
+            .chain(self.flights.out.keys())
             .chain(&self.flights.home)
             .filter(|pane| self.panes.get(**pane).is_none())
             .copied()
@@ -431,6 +448,13 @@ impl Solium {
                 continue;
             };
             self.put_back(pane, &flight);
+            tracing::debug!(
+                pane = pane.get(),
+                thing = flight.name,
+                out = flight.way.out,
+                there,
+                "a window has come to the end of its way"
+            );
             let (monitor, name) = (flight.monitor, flight.name);
             if there && flight.way.out {
                 window_end(&monitor, &name, Some((1.0, false)), now);
