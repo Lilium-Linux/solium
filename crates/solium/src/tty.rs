@@ -709,6 +709,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     .cadence
                     .flipped(flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at));
                 state.send_frames();
+                // Before the next frame is drawn, which has the display until
+                // its own flip: on a screen that draws every refresh this is
+                // the one moment a gamma table that has waited long enough
+                // can go. This needs a display, and no test reaches it.
+                state.settle_gamma();
                 // `owed` as well as the usual two: this screen may have been
                 // skipped while it was busy, and nothing else is going to ask
                 // on its behalf. Not one that rests: the end of its rest asks.
@@ -956,7 +961,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 state.render();
             }
             state.render_virtual();
-            // After the frames: a gamma table goes where none was needed.
+            // After the frames: a gamma table goes where none was needed. One
+            // that none of these passes left room for goes from the flip above.
             state.settle_gamma();
             state.solium.space.refresh();
             // A window that appeared or went away is a different screen, whatever
@@ -1556,11 +1562,14 @@ impl State {
         tracing::info!(monitor = name, tearing = tearing.able(), "page flips");
 
         let white = light.hdr().then_some(colour.sdr_white);
-        self.solium
-            .gamma
-            .lit(&name, lut.as_ref().map(|lut| lut.hardware(white)));
+        let table = self.solium.gamma.light(
+            &name,
+            lut.as_ref().map(|lut| lut.hardware(white)),
+            self.solium.clock.now(),
+            crate::gamma::night::wall,
+        );
         if let Some(lut) = lut.as_mut() {
-            lut.set_dark(self.solium.gamma.wanted(&name), &name);
+            lut.set_dark(table, &name);
         }
         self.solium.colour.lit(&name, light.panel());
         self.screens.push(Screen {

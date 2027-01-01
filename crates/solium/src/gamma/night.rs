@@ -138,9 +138,33 @@ impl Night {
         self.moving = true;
     }
 
-    /// Whether the screens are warm, or on the way there.
+    /// The screens as they are with nothing of this asked for: the first look
+    /// at a night light that is not on, which whatever turns it on later
+    /// eases from.
+    /// `tests::a_night_light_used_for_the_first_time_eases_from_where_the_screen_is`.
+    pub(crate) fn rest(&mut self) {
+        if self.now.is_none() {
+            self.now = Some((NEUTRAL, 0.0));
+            self.target = NEUTRAL;
+        }
+    }
+
+    /// The warmth of a screen by day: with no schedule, of one left as it is.
+    /// `tests::turned_off_with_no_schedule_the_screen_is_as_it_was`.
+    fn daylight(&self) -> f64 {
+        if self.settings.enabled {
+            1e6 / self.settings.day
+        } else {
+            NEUTRAL
+        }
+    }
+
+    /// Whether the screens are warm, or on the way there. What a hand asked
+    /// for is so at once, before the next look at it.
     pub(crate) fn on(&self) -> bool {
-        (self.target - 1e6 / self.settings.day).abs() > THERE
+        self.hand
+            .on
+            .unwrap_or_else(|| self.now.is_some() && (self.target - self.daylight()).abs() > THERE)
     }
 
     pub(crate) fn by_hand(&self) -> bool {
@@ -181,7 +205,7 @@ impl Night {
     /// somewhere, and how long it holds.
     fn aim(&mut self, wall: u32) -> (f64, bool, Option<u32>) {
         let settings = self.settings;
-        let day = 1e6 / settings.day;
+        let day = self.daylight();
         let night = 1e6 / self.temperature();
         let ease = u32::try_from(settings.ease.as_secs()).unwrap_or(DAY);
         let (depth, holds) = match settings.hours {

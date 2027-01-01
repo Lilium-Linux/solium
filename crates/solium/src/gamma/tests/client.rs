@@ -202,7 +202,8 @@ fn a_clients_table_stands_in_for_the_night_light() {
     let mut program = Program::new(&mut display, &mut state);
     let control = program.control();
     program.turn(&mut display, &mut state);
-    assert_eq!(state.gamma.wanted("DP-1"), Table::Plain);
+    // Held, and no table set yet: as it was, rather than cold for a moment.
+    assert!(matches!(state.gamma.wanted("DP-1"), Table::Warm { .. }));
     assert_eq!(state.gamma.held().collect::<Vec<_>>(), ["DP-1"]);
     let file = table(4);
     control.set_gamma(file.as_fd());

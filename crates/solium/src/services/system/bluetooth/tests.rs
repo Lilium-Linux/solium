@@ -252,6 +252,12 @@ fn grounded_it_comes_back_only_if_it_was_on() {
             .expect("grounded");
         assert_eq!(down.len(), usize::from(was));
         tree.put(HCI, ADAPTER, props([("Powered", Value::from(false))]));
+        // Airplane mode asked for again while it is on is no news, and what
+        // was on is not forgotten for it.
+        let again = bluez
+            .ask(&tree, ask(super::super::GROUND, r#"{"value":true}"#))
+            .expect("grounded already");
+        assert!(again.is_empty(), "{again:?}");
         let up = bluez
             .ask(&tree, ask(super::super::GROUND, r#"{"value":false}"#))
             .expect("back");

@@ -530,9 +530,10 @@ SoliumRows *solium_rows_redacted(int model)
         return nullptr;
     }
     // The machine's services' lists, each one store (system.h). Empty, but for the
-    // batteries and the panels, which are no secret.
+    // panels, which are no secret: a battery may be a phone's or a headset's,
+    // by the name its owner gave it, and `Power` itself has the machine's.
     if (model >= SOLIUM_QML_ROWS_NETWORK_DEVICES && model < SOLIUM_QML_ROWS_END) {
-        if (model == SOLIUM_QML_ROWS_BATTERIES || model == SOLIUM_QML_ROWS_PANELS) {
+        if (model == SOLIUM_QML_ROWS_PANELS) {
             return solium_rows(model);
         }
         static std::array<SoliumRows *, SOLIUM_QML_ROWS_END - SOLIUM_QML_ROWS_NETWORK_DEVICES>

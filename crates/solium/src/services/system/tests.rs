@@ -177,6 +177,30 @@ fn the_night_light_says_whether_anything_can_show_it() {
     }
 }
 
+/// A toggle on a desktop that never had a night light turns it on, and the
+/// one after it off, however soon.
+#[test]
+fn the_first_toggle_of_the_night_light_turns_it_on() {
+    let (_display, mut state) = stage();
+    state.gamma.lit(
+        "DP-1",
+        Some(Hardware {
+            size: 256,
+            hdr: None,
+        }),
+    );
+    settle(&mut state);
+    assert!(!night_view(&state.gamma).flag("on"));
+    let toggle = json(r#"{"on":"toggle"}"#);
+    for on in [true, false] {
+        assert_eq!(
+            act(&mut state, Which::NightLight, "night_light.set", &toggle),
+            Ok(())
+        );
+        assert_eq!(state.gamma.night.on(), on);
+    }
+}
+
 /// **Nobody at the lock joins a network, pairs a device or ends the
 /// session.** Sleeping is the machine's, and a lock screen's to offer.
 #[test]
@@ -290,4 +314,17 @@ fn a_change_names_what_changed_and_a_question_is_asked_once() {
     assert_eq!(service.events.len(), 1, "{:?}", service.events);
     service.show(Which::Network, view(&Json::Null, 0.6));
     assert!(!service.typed.asked());
+    // What is not there any more has changed as well.
+    service.events.clear();
+    service.show(
+        Which::Network,
+        View {
+            available: true,
+            ..View::default()
+        },
+    );
+    assert_eq!(
+        service.events.first().map(|(_, json)| json.clone()),
+        Some(json(r#"{"what":"changed","changed":["asking","signal"]}"#))
+    );
 }

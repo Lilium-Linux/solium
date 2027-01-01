@@ -14,7 +14,7 @@
  * (`qml::hosted::tests::a_service_is_wanted_once_a_scene_reads_it`).
  *
  * The lock's scenes read each of them without what is the user's own: no
- * network's or device's name, no list, and nothing that asks
+ * network's or device's name, no list but the panels, and nothing that asks
  * (`lock_auth::tests::a_lock_scene_reads_no_network_no_device_and_no_inhibitor`).
  */
 #ifndef SOLIUM_QML_SYSTEM_H

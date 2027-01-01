@@ -1322,7 +1322,7 @@ function sol.brightness() end
 ---@class sol.NightLightOptions
 ---@field enabled? boolean Warm the screens at night. `false` by default.
 ---@field temperature? number Kelvins at night, 1000 to 10000. 4000 by default.
----@field day? number Kelvins by day. 6500, a screen as it is, by default.
+---@field day? number Kelvins by day, while it is enabled. 6500, a screen as it is, by default.
 ---@field from? string When night starts, local time, as `"21:30"`. With no `from` and `to` it is night for as long as it is enabled.
 ---@field to? string When it ends.
 ---@field ease_ms? number How long dusk and dawn take, from each hour. 30 minutes by default.

@@ -6,8 +6,10 @@
 //! is a commit of its own; and a display takes one commit a refresh. A slow
 //! ease therefore waits for a refresh with nothing to draw, which an ordinary
 //! desktop has most of, and takes one from a screen that never rests only
-//! once in `night_light.patience` ([`due`]). The commit never blocks, and the
-//! frame after it waits for its flip as for any other.
+//! once in `night_light.patience` ([`due`]). Such a screen draws its next
+//! frame as the last one flips, so that one is taken there, before the frame
+//! (`State::settle_gamma`, called from the flip). The commit never blocks,
+//! and the frame after it waits for its flip as for any other.
 //!
 //! **Set at once where nothing is shown yet**: when a monitor is lit and
 //! when the session comes back from another VT, so no frame is ever seen
@@ -73,9 +75,10 @@ fn due(resting: bool, waited: Duration, patience: Duration) -> bool {
     resting || waited >= patience
 }
 
-/// How long a step of a change by hand waits for a rest. On a resting screen
-/// every refresh is a step; on one that is never at rest, a step is two or
-/// three mireds, which nobody sees apart, and costs it one refresh.
+/// How long a step of a change by hand, or of a client's own, waits for a
+/// rest. On a screen with nothing else to draw every refresh is a step. One
+/// that is never at rest pays a refresh for each, so there it is a step every
+/// 40 ms, the largest of them ten mireds on the way from 6500 K to 4000 K.
 const AT_ONCE: Duration = Duration::from_millis(40);
 
 impl Lut {
@@ -163,7 +166,8 @@ impl Lut {
 
 impl State {
     /// Every monitor's table brought to what `crate::gamma` wants, where that
-    /// costs no frame. After a pass has drawn what it had to.
+    /// costs no frame: after a pass has drawn what it had to, and as a flip
+    /// frees a screen, before its next frame is drawn.
     pub(super) fn settle_gamma(&mut self) {
         let plain = |screen: &super::Screen| {
             screen
@@ -207,7 +211,10 @@ impl State {
             } else {
                 patience
             };
-            if !due(!busy && !screen.owed, now.saturating_sub(since), patience) {
+            // Or the pass drew it and found nothing to show, whatever the
+            // monitor beside it is playing (`cadence.rs`).
+            let resting = !busy && !screen.owed || screen.cadence.resting(now);
+            if !due(resting, now.saturating_sub(since), patience) {
                 continue;
             }
             let flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;

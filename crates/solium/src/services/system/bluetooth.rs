@@ -212,16 +212,20 @@ impl Logic for Bluez {
         match ask.action.as_str() {
             "bluetooth.power" => {
                 let on = ask.switch("value", state.flag("Powered"))?;
+                // By hand, which is then what it is, airplane mode or not.
+                self.grounded = false;
                 Ok(vec![Call::set(path, ADAPTER, "Powered", Value::from(on))])
             }
             // Airplane mode (`super::GROUND`): off with the other radios, and
-            // on again only if it was on.
+            // on again only if it was on. Asked for twice, it has not
+            // forgotten that it was.
+            // `tests::grounded_it_comes_back_only_if_it_was_on`.
             super::GROUND => {
                 if ask.flag("value")? {
-                    self.grounded = state.flag("Powered");
-                    if !self.grounded {
+                    if !state.flag("Powered") {
                         return Ok(Vec::new());
                     }
+                    self.grounded = true;
                 } else if !std::mem::take(&mut self.grounded) {
                     return Ok(Vec::new());
                 }

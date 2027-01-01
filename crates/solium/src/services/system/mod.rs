@@ -86,7 +86,9 @@ impl View {
         Json::Object(whole)
     }
 
-    /// The names of what is not as it was in `before`.
+    /// The names of what is not as it was in `before`, or is there no more:
+    /// UPower gone leaves the power profile, and no battery.
+    /// `tests::a_change_names_what_changed_and_a_question_is_asked_once`.
     fn changed_from(&self, before: &Self) -> Vec<Json> {
         let mut names: Vec<&str> = Vec::new();
         if self.available != before.available {
@@ -97,6 +99,12 @@ impl View {
                 .iter()
                 .filter(|(name, value)| before.values.get(*name) != Some(value))
                 .map(|(name, _)| *name),
+        );
+        names.extend(
+            before
+                .values
+                .keys()
+                .filter(|name| !self.values.contains_key(*name)),
         );
         names.extend(
             self.lists
@@ -508,8 +516,8 @@ fn night_view(gamma: &Gamma) -> View {
             ("scheduled", Json::Bool(settings.enabled)),
             ("temperature", Json::Number(night.temperature().round())),
             ("day", Json::Number(settings.day.round())),
-            // In tens, so a change under way is not a hundred views a
-            // second of differences nobody reads.
+            // In tens, which is as fine as anybody reads it, so a dusk is
+            // not a view for every step.
             ("now", Json::Number((night.kelvins() / 10.0).round() * 10.0)),
             (
                 "from",

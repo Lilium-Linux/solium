@@ -785,12 +785,12 @@ tells the field how many there are; Return, or `Network.answer()`, sends them
 to NetworkManager, and Escape clears them
 (`input::tests::a_network_password_is_typed_past_the_scene`). A Bluetooth
 question (`Bluetooth.asking`: `question` is `pin`, `passkey`, `confirm`,
-`authorize`, or `display` for a code to type on the device) is a scene's own to
+`authorize`, or `show` for a code to type on the device) is a scene's own to
 draw and `Bluetooth.answer(value)`.
 
 The lock's scenes read whether there is a network, the battery, the
 brightness and what the machine may do, and no name: no network's, no device's
-and no inhibitor's; and an action on a network or a device, or logging out, is
+and no inhibitor's (`Power.batteries`, which may be a phone's, is empty there); and an action on a network or a device, or logging out, is
 refused there as `locked`
 (`lock_auth::tests::a_lock_scene_reads_no_network_no_device_and_no_inhibitor`).
 [ricing.md](ricing.md#the-machine) has the Lua side and the night light's

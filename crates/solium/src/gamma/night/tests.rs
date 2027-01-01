@@ -172,6 +172,91 @@ fn a_night_light_nobody_asked_for_is_never_looked_at() {
     assert_eq!(gamma.next_due(), None);
 }
 
+fn lit() -> crate::gamma::Gamma {
+    let mut gamma = crate::gamma::Gamma::default();
+    gamma.lit(
+        "DP-1",
+        Some(crate::gamma::Hardware {
+            size: 256,
+            hdr: None,
+        }),
+    );
+    gamma
+}
+
+/// **The first switch of all eases too**, by hand and by a reload that turns
+/// it on, on a desktop whose night light was idle until then and so was
+/// never looked at. Until it, the night light is off.
+#[test]
+fn a_night_light_used_for_the_first_time_eases_from_where_the_screen_is() {
+    type Switch = fn(&mut Night);
+    let by_hand: Switch = |night| night.set(Some(Some(true)), None);
+    let by_reload: Switch = |night| {
+        night.configure(Settings {
+            enabled: true,
+            ..Settings::default()
+        });
+    };
+    for switch in [by_hand, by_reload] {
+        let mut gamma = lit();
+        assert!(!gamma.night.on(), "on before anybody asked");
+        gamma.settle(secs(1), || panic!("the hour was looked at"));
+        assert!(!gamma.night.on());
+        switch(&mut gamma.night);
+        gamma.touch();
+        gamma.settle(secs(2), || 0);
+        assert!(gamma.night.on() && gamma.night.moving());
+        assert!(gamma.night.kelvins() > 6000.0, "{}", gamma.night.kelvins());
+        let seen = run(&mut gamma.night, secs(2), 0);
+        assert!(seen.len() > 50, "there in {} looks", seen.len());
+        for pair in seen.windows(2) {
+            assert!((pair[1] - pair[0]).abs() < 5.0, "{pair:?}");
+        }
+        assert!((gamma.night.kelvins() - 4000.0).abs() < 1.0);
+    }
+}
+
+/// With the schedule not enabled, off is a screen as it is, whatever `day`
+/// says, and a desktop that never looks at the hour again.
+#[test]
+fn turned_off_with_no_schedule_the_screen_is_as_it_was() {
+    let mut gamma = lit();
+    gamma.night.configure(Settings {
+        day: 5500.0,
+        ..Settings::default()
+    });
+    gamma.settle(secs(1), || 0);
+    for back in [Some(false), None] {
+        gamma.night.set(Some(Some(true)), None);
+        run(&mut gamma.night, secs(2), 0);
+        gamma.night.set(Some(back), None);
+        run(&mut gamma.night, secs(4), 0);
+        assert_eq!(gamma.night.mireds(), None, "{back:?}");
+        assert!(!gamma.night.on());
+    }
+    assert!(gamma.night.idle());
+}
+
+/// A monitor is lit warm at night, the first of a session and one plugged in
+/// later: its table is known before its first frame, not a pass after it.
+#[test]
+fn a_monitor_lit_at_night_is_warm_from_its_first_frame() {
+    let hardware = Some(crate::gamma::Hardware {
+        size: 256,
+        hdr: None,
+    });
+    let mut gamma = crate::gamma::Gamma::default();
+    gamma.night.configure(*scheduled().settings());
+    gamma.touch();
+    for monitor in ["DP-1", "DP-2"] {
+        let table = gamma.light(monitor, hardware, secs(1), || at(23, 0));
+        let crate::gamma::Table::Warm { mireds, .. } = table else {
+            panic!("{monitor} is lit cold: {table:?}");
+        };
+        assert_eq!(mireds, 33_333);
+    }
+}
+
 #[test]
 fn the_hour_is_one_of_a_day() {
     assert!(wall() < DAY);

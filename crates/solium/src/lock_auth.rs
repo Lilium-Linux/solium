@@ -4135,6 +4135,7 @@ mod tests {
                     readonly property int points: Network.accessPoints.count
                     readonly property int devices: Bluetooth.devices.count
                     readonly property int holders: Session.inhibitors.count
+                    readonly property int batteries: Power.batteries.count
                 }"#;
         crate::qml::qt_test::on_the_qt_thread(|| {
             let mut locked = Locked::new("services", Some(READS));
@@ -4184,13 +4185,16 @@ mod tests {
                         scene.get_int("points"),
                         scene.get_int("devices"),
                         scene.get_int("holders"),
+                        // A phone's or a headset's own name, which is often
+                        // its owner's.
+                        scene.get_int("batteries"),
                     ),
                 )
             };
-            assert_eq!(read(locked.scene()), (1, 50, String::new(), (0, 0, 0)));
+            assert_eq!(read(locked.scene()), (1, 50, String::new(), (0, 0, 0, 0)));
             assert_eq!(
                 read(desktop.scene_for_test()),
-                (1, 50, "HomelaptopCafé".to_owned(), (1, 1, 1))
+                (1, 50, "HomelaptopCafé".to_owned(), (1, 1, 1, 1))
             );
             for which in Which::ALL {
                 locked.state.services.system.show(

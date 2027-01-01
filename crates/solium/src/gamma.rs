@@ -10,7 +10,7 @@
 //! the night light is not `available`
 //! (`tests::a_monitor_with_no_table_fails_its_client`).
 //!
-//! **A client's table is the client's**: while a program holds one for a
+//! **A client's table is the client's**: once a program has set one for a
 //! monitor, Solium's own night light leaves that monitor to it, so the two
 //! are never on top of each other
 //! (`tests::a_clients_table_stands_in_for_the_night_light`).
@@ -272,6 +272,9 @@ impl Gamma {
     pub(crate) fn settle(&mut self, now: std::time::Duration, wall: impl FnOnce() -> u32) {
         if self.night.idle() || !self.any() {
             self.due = None;
+            if self.any() {
+                self.night.rest();
+            }
             return;
         }
         if !self.night.moving() && now < self.look && self.due.is_none_or(|due| now < due) {
@@ -308,6 +311,20 @@ impl Gamma {
                 self.fail(monitor);
             }
         }
+    }
+
+    /// A monitor that is being lit, and the table it is lit with.
+    /// `night::tests::a_monitor_lit_at_night_is_warm_from_its_first_frame`.
+    pub(crate) fn light(
+        &mut self,
+        monitor: &str,
+        hardware: Option<Hardware>,
+        now: std::time::Duration,
+        wall: impl FnOnce() -> u32,
+    ) -> Table {
+        self.lit(monitor, hardware);
+        self.settle(now, wall);
+        self.wanted(monitor)
     }
 
     /// SDR white moved on a monitor in HDR, which nothing is lit again for.
@@ -349,11 +366,11 @@ impl Gamma {
             return Table::Plain;
         };
         let hdr = hardware.hdr.map(|white| white.round().max(1.0) as u32);
-        if let Some(control) = self.controls.iter().find(|each| each.monitor == monitor) {
-            return control
-                .ramp
-                .clone()
-                .map_or(Table::Plain, |ramp| Table::Client { ramp, hdr });
+        // A program that has asked for the monitor and set nothing yet changes
+        // nothing yet, or the screen would flash cold as it starts.
+        let held = self.controls.iter().find(|each| each.monitor == monitor);
+        if let Some(ramp) = held.and_then(|control| control.ramp.clone()) {
+            return Table::Client { ramp, hdr };
         }
         self.night
             .mireds()
