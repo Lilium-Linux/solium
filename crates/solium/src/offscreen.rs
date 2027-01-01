@@ -644,7 +644,8 @@ pub(crate) fn draw<T>(
                     // Nothing that touches a QML scene may run in here; every
                     // list was built before it. See `qml::no_frame_in_flight`.
                     let _frame = crate::qml::frame_in_flight();
-                    for (job, then) in jobs {
+                    for (mut job, then) in jobs {
+                        job.elements = state.colour.described(job.elements);
                         let target = {
                             let (panes, store, xrays, scenes, pool) = (
                                 &mut state.panes,

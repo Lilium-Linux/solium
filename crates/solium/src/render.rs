@@ -118,6 +118,12 @@ render_elements! {
     /// The hole a warped pane's capture keeps where a slot is drawn beneath
     /// the warp. See `crate::effect::beneath`.
     Hole = crate::effect::beneath::Hole,
+    /// A client's surface that said its values are not sRGB's, converted as
+    /// it is drawn. See `crate::colour`.
+    Described = crate::colour::draw::Described,
+    /// A whole frame on its way to a monitor in HDR. See
+    /// `crate::hdr::canvas`.
+    Encoded = crate::hdr::canvas::Encoded,
 }
 
 /// The two questions that together mean "will a later frame differ from this
@@ -1278,6 +1284,7 @@ pub(crate) fn prepare(
     // for exactly that reason. See `pacing::Phase`.
     let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
     state.memory_report();
+    crate::colour::prepare(state, renderer);
     // What the pointer is standing on can change without the pointer moving --
     // a window slides under it, a mode opens -- and there is no input event for
     // that. Asked here rather than in `Solium::settle`, which runs *after* the
@@ -6340,7 +6347,7 @@ pub(crate) fn elements(
         None => listed.into_iter().map(Walked::Stacked).for_each(&mut draw),
     }
 
-    elements
+    state.colour.described(elements)
 }
 
 /// One entry of [`stacked`] as elements, pushed onto `elements`:
@@ -7379,7 +7386,8 @@ fn panes(
                     );
                     elements.extend(window_elements.into_iter().filter_map(|element| {
                         fitted(
-                            crate::clip::Clipped::new(element, clip, programs.clone()),
+                            crate::clip::Clipped::new(element, clip, programs.clone())
+                                .described(&state.colour),
                             origin,
                             fitting,
                             output_scale,
@@ -7934,7 +7942,7 @@ pub(crate) fn window_capture_elements(
         )),
         WindowCapture::Off => {}
     }
-    elements
+    state.colour.described(elements)
 }
 
 /// [`flat_window_elements`] with the pane's corner at `at`, in the target's
@@ -8138,11 +8146,10 @@ fn flat_pane(
                             crate::pass::physical_radii(*effect, scale),
                         );
                         elements.extend(surfaces.into_iter().map(|surface| {
-                            Element::Clipped2(crate::clip::Clipped::new(
-                                surface,
-                                clip,
-                                programs.clone(),
-                            ))
+                            Element::Clipped2(
+                                crate::clip::Clipped::new(surface, clip, programs.clone())
+                                    .described(&state.colour),
+                            )
                         }));
                     }
                     None => elements.extend(surfaces.into_iter().map(Element::Window2)),

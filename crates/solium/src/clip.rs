@@ -417,6 +417,8 @@ pub(crate) struct Clipped {
     inner: WaylandSurfaceRenderElement<GlesRenderer>,
     clip: Clip,
     programs: crate::pass::ClipPrograms,
+    /// For a surface that said its values are not sRGB's (`crate::colour`).
+    lens: Option<crate::colour::draw::Lens>,
 }
 
 impl Clipped {
@@ -429,13 +431,22 @@ impl Clipped {
             inner,
             clip,
             programs,
+            lens: None,
         }
+    }
+
+    /// Converted as well as cut, if its client described its surface.
+    pub(crate) fn described(mut self, colour: &crate::colour::Colour) -> Self {
+        self.lens = colour.lens(self.inner.id());
+        self
     }
 }
 
 impl Element for Clipped {
     fn id(&self) -> &Id {
-        self.inner.id()
+        self.lens
+            .as_ref()
+            .map_or_else(|| self.inner.id(), crate::colour::draw::Lens::id)
     }
     fn current_commit(&self) -> CommitCounter {
         self.inner.current_commit()
@@ -503,6 +514,14 @@ impl RenderElement<GlesRenderer> for Clipped {
                 let Some(to_geo) = input_to_geo(tex, dst, &self.clip) else {
                     return self.inner.draw(frame, src, dst, damage, opaque_regions);
                 };
+                let mut uniforms = uniforms(&self.clip, to_geo);
+                let program = match &self.lens {
+                    None => &self.programs.texture,
+                    Some(lens) => {
+                        uniforms.extend(lens.uniforms());
+                        lens.clipped()
+                    }
+                };
                 frame.render_texture_from_to(
                     texture,
                     src,
@@ -511,8 +530,8 @@ impl RenderElement<GlesRenderer> for Clipped {
                     opaque_regions,
                     self.inner.transform(),
                     self.inner.alpha(),
-                    Some(&self.programs.texture),
-                    &uniforms(&self.clip, to_geo),
+                    Some(program),
+                    &uniforms,
                 )
             }
             ClipDraw::Solid(colour) => {

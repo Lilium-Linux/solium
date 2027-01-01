@@ -12,6 +12,7 @@
 //! The module was one test's and was named after it. It is two now, and the
 //! fixture was always the expensive part of it.
 
+mod colour;
 mod dwindle;
 mod explicit_sync;
 mod river;
@@ -153,6 +154,9 @@ struct Client {
     /// as the registry announced it: bound only by a test that captures
     /// a window (#47).
     window_source_global: Option<u32>,
+    /// `wp_color_manager_v1`'s, and what its objects said.
+    colour_global: Option<u32>,
+    colour: colour::Heard,
     /// `zwlr-output-management-v1` (#51): its global as the registry
     /// announced it, bound only by a test that asks, and what it told.
     output_manager_global: Option<u32>,
@@ -803,6 +807,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Client {
             "ext_foreign_toplevel_image_capture_source_manager_v1" => {
                 state.window_source_global = Some(name);
             }
+            "wp_color_manager_v1" => state.colour_global = Some(name),
             "zwlr_output_manager_v1" => state.output_manager_global = Some(name),
             "wp_linux_drm_syncobj_manager_v1" => {
                 state.syncobj = Some(registry.bind(name, 1, qh, ()))
@@ -1946,6 +1951,7 @@ fn changed_output_resends_fractional_scale_and_unchanged_output_does_not() {
             beside: None,
             mode: crate::monitor::Wanted::default(),
             vrr: None,
+            colour: crate::hdr::Wanted::default(),
             transform: None,
             enabled: true,
             primary: false,
@@ -1957,6 +1963,7 @@ fn changed_output_resends_fractional_scale_and_unchanged_output_does_not() {
             beside: None,
             mode: crate::monitor::Wanted::default(),
             vrr: None,
+            colour: crate::hdr::Wanted::default(),
             transform: None,
             enabled: true,
             primary: false,

@@ -123,6 +123,11 @@
 ---@field align? "start"|"centre"|"end" Which way the other axis lines up when placed beside a monitor of another size. `"centre"` is the default.
 ---@field mode? string|{ w: integer, h: integer, refresh?: integer } `"2560x1440@165"`, `"2560x1440"`, or one of `"best"` (the default), `"preferred"` and `"widest"`.
 ---@field vrr? boolean Variable refresh rate, where the monitor and the driver offer it.
+---@field hdr? boolean Ten bits, PQ and BT.2020, where the monitor and the driver offer them. Off by default.
+---@field sdr_white? number With `hdr`, how bright the white of everything that is not HDR is, in nits: 203 by default.
+---@field max_nits? number With `hdr`, the brightest the panel gets, over what its EDID says.
+---@field min_nits? number With `hdr`, the darkest the panel gets, over what its EDID says.
+---@field bit_depth? 8|10 Bits a channel without `hdr`, which is always 10.
 ---@field transform? string|integer Anticlockwise: `"normal"`, `"90"`, `"180"`, `"270"`, `"flipped"`, `"flipped-90"`, `"flipped-180"` or `"flipped-270"`. A number is read as degrees.
 ---@field enabled? boolean `false` does not drive the monitor at all.
 ---@field primary? boolean The monitor things belonging to one screen go on.
