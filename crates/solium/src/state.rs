@@ -487,6 +487,9 @@ pub(crate) struct Solium {
     /// recording and screen sharing. See `screencopy.rs`.
     #[expect(dead_code, reason = "holds the global; dropping it would remove it")]
     pub(crate) screencopy_state: crate::screencopy::ScreencopyState,
+    /// Every monitor's gamma table, the programs holding one and the night
+    /// light (#69), with `zwlr_gamma_control_manager_v1`. See `gamma.rs`.
+    pub(crate) gamma: crate::gamma::Gamma,
     /// `ext-background-effect-v1`: what is behind a surface, blurred where
     /// its client asks (#78). See `background_effect.rs`.
     pub(crate) background_effect: crate::background_effect::BackgroundEffect,
@@ -1676,6 +1679,7 @@ impl Solium {
             rescan_outputs: false,
             seat_state,
             screencopy_state: crate::screencopy::ScreencopyState::new::<Self>(&display_handle),
+            gamma: crate::gamma::Gamma::new(&display_handle),
             background_effect: crate::background_effect::BackgroundEffect::new(&display_handle),
             colour: crate::colour::Colour::new(&display_handle),
             scene3d: crate::scene3d::Scenes::default(),

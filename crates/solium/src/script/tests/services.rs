@@ -201,6 +201,103 @@ fn sol_media_sets_the_service_and_answers_its_players() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// **`night_light` reads its hours, and names a wrong one** rather than
+/// leave a screen blue, or orange, with nobody told why.
+#[test]
+fn sol_night_light_reads_its_hours_and_names_a_wrong_one() {
+    let settings = |script: &str| {
+        let (directory, mut scripts) = loaded("solium-script-test-night", script);
+        let _ = std::fs::remove_dir_all(&directory);
+        scripts
+            .startup()
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::NightLight(settings) => Some(settings),
+                _ => None,
+            })
+            .expect("the night light's settings")
+    };
+    let read = settings(
+        r#"sol.night_light{ enabled = true, temperature = 3000, from = "21:30", to = "06:15",
+               ease_ms = 600000, switch_ms = 250 }"#,
+    );
+    assert_eq!(
+        read,
+        crate::gamma::night::Settings {
+            enabled: true,
+            temperature: 3000.0,
+            hours: Some((77_400, 22_500)),
+            ease: std::time::Duration::from_secs(600),
+            switch: std::time::Duration::from_millis(250),
+            ..crate::gamma::night::Settings::default()
+        }
+    );
+    let mut wrong = None;
+    let log = logged_while(|| {
+        wrong = Some(settings(
+            r#"sol.night_light{ enabled = true, temperature = 12, from = "25:00", to = "06:00" }"#,
+        ));
+    });
+    let wrong = wrong.expect("read");
+    assert_eq!(wrong.hours, None);
+    assert!(!wrong.enabled, "warm all day for a mistyped hour");
+    assert!(log.contains("from") && log.contains("temperature"), "{log}");
+}
+
+/// **A service is followed from when the configuration asks for it**, by
+/// reading it, listening for it or telling it something, and no other is.
+#[test]
+fn a_service_is_followed_once_it_is_asked_for() {
+    use crate::services::system::{View, Which};
+    let followed = |commands: Vec<Command>| -> Vec<Which> {
+        commands
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::Follow(which) => Some(which),
+                _ => None,
+            })
+            .collect()
+    };
+    for (script, wanted) in [
+        ("", vec![]),
+        ("local p = sol.power()", vec![Which::Power]),
+        (
+            r#"sol.on("bluetooth", function() end)"#,
+            vec![Which::Bluetooth],
+        ),
+    ] {
+        let (directory, mut scripts) = loaded("solium-script-test-follow", script);
+        assert_eq!(followed(scripts.startup().commands), wanted, "{script}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    // And what it reads is what the service last said.
+    let (directory, scripts) = loaded("solium-script-test-system", "");
+    let mut service = crate::services::system::Service::default();
+    service.show(
+        Which::Power,
+        View {
+            available: true,
+            values: [("level", crate::json::Json::Number(0.5))].into(),
+            lists: vec![(
+                "batteries",
+                vec![[("name", crate::json::Json::Text("BAT0".to_owned()))].into()],
+            )],
+        },
+    );
+    let mut snapshot = one_screen(&[]);
+    snapshot.system = service.views();
+    assert_eq!(
+        scripts.evaluate_in(
+            snapshot,
+            "local p = sol.power(); return p.level .. ' ' .. p.batteries[1].name .. ' ' .. tostring(sol.network().available)"
+        ),
+        "0.5 BAT0 false"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 #[test]
 fn sol_notify_queues_one_of_the_shells_own_with_its_actions() {
     let (directory, mut scripts) = loaded(

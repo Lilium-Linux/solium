@@ -583,6 +583,10 @@ fn configure(
         ))],
         "tray" => vec![Command::Tray(settings::services::tray(options))],
         "media" => vec![Command::Media(settings::services::media(options))],
+        "follow" => vec![Command::Follow(settings::services::follow(options)?)],
+        "night_light" => vec![Command::NightLight(settings::services::night_light(
+            options,
+        ))],
         "audio" => vec![Command::Audio(match options {
             Doc::Nil => None,
             options => Some(settings::services::audio(options)),

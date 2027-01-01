@@ -73,6 +73,7 @@ use crate::{
     state::{ClientState, Request, Solium},
 };
 
+mod gamma;
 mod hdr;
 
 /// Each frame's user data is the lock it was built under, if any
@@ -410,6 +411,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         .services
         .media
         .permit(place, crate::dev::session_bus());
+    solium
+        .services
+        .system
+        .permit(place, crate::dev::system_bus(), crate::dev::backlight());
 
     let qt = crate::qml::wake::Wake::insert(
         &event_loop.handle(),
@@ -605,9 +610,12 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 // in beside it (`tearing.rs`). Built under no lock, since
                 // nothing owns a monitor under one.
                 let own = screen.tearing.landed();
-                let submitted = match own {
-                    Some(_) => Ok(None),
-                    None => screen.compositor.frame_submitted(),
+                // Or its gamma table, set between two frames (`tty/gamma.rs`).
+                let table = screen.lut.as_mut().is_some_and(gamma::Lut::landed);
+                let submitted = if own.is_some() || table {
+                    Ok(None)
+                } else {
+                    screen.compositor.frame_submitted()
                 };
                 match submitted {
                     // The frame that has just reached the screen, and the lock
@@ -618,7 +626,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     // `a_flip_already_in_flight_at_the_lock_does_not_count`
                     // plays this sequence through `Solium`; this wiring needs
                     // a GPU, and no test reaches it.
-                    Ok(_) if own.is_some() => {}
+                    Ok(_) if own.is_some() || table => {}
                     Ok(frame) => {
                         state
                             .solium
@@ -697,11 +705,18 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 screen.pending = false;
                 // The phase its vblanks keep, for a rest after a pass that
                 // queues nothing on it (`cadence.rs`).
-                screen
-                    .cadence
-                    .flipped(flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at));
+                let at = flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at);
+                screen.cadence.flipped(at);
+                if let Some(lut) = screen.lut.as_mut().filter(|_| !table) {
+                    lut.drew(at);
+                }
                 state.send_frames();
                 state.solium.follow_moving_effects();
+                // Before the next frame is drawn, which has the display until
+                // its own flip: on a screen that draws every refresh this is
+                // the one moment a gamma table that has waited long enough
+                // can go. This needs a display, and no test reaches it.
+                state.settle_gamma();
                 // `owed` as well as the usual two: this screen may have been
                 // skipped while it was busy, and nothing else is going to ask
                 // on its behalf. Not one that rests: the end of its rest asks.
@@ -778,6 +793,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 if let Some(input) = state.input.as_mut() {
                     input.suspend();
                 }
+                state.plain_gamma();
                 state.pause_hdr();
                 if let Some(drm) = state.drm.as_mut() {
                     drm.pause();
@@ -793,6 +809,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     screen.pending = false;
                     screen.queued = None;
                     screen.tearing.forget();
+                    if let Some(lut) = screen.lut.as_mut() {
+                        lut.forget();
+                    }
                 }
             }
             SessionEvent::ActivateSession => {
@@ -813,6 +832,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     tracing::error!(?err, "the GPU did not come back");
                 }
                 state.resume_hdr();
+                state.resume_gamma();
                 for screen in &mut state.screens {
                     if let Err(err) = screen.compositor.reset_state() {
                         tracing::warn!(
@@ -947,6 +967,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 state.render();
             }
             state.render_virtual();
+            // After the frames: a gamma table goes where none was needed. One
+            // that none of these passes left room for goes from the flip above.
+            state.settle_gamma();
             state.solium.space.refresh();
             // A window that appeared or went away is a different screen, whatever
             // route it took there. Smithay drops a dead client's element during
@@ -1022,6 +1045,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     // landed, before the session goes (#473).
     crate::files::finish(&mut state.solium);
     crate::pacing::summary();
+    state.plain_gamma();
     state.leave_hdr();
     state.solium.session.end();
     Ok(())
@@ -1112,6 +1136,8 @@ struct Screen {
     told_outcome: crate::direct::Told,
     /// HDR and bits a channel, as it was lit (`tty/hdr.rs`).
     light: hdr::Light,
+    /// Its gamma table, on a driver that has one (`tty/gamma.rs`).
+    lut: Option<gamma::Lut>,
 }
 
 impl Screen {
@@ -1527,6 +1553,7 @@ impl State {
             }
         };
 
+        let mut lut = gamma::Lut::new(drm, crtc);
         // Variable refresh rate, when asked for and when the monitor and
         // the driver both agree. Reported either way: a monitor sold on
         // having VRR and not offering it over the cable in use is a thing
@@ -1540,6 +1567,16 @@ impl State {
         );
         tracing::info!(monitor = name, tearing = tearing.able(), "page flips");
 
+        let white = light.hdr().then_some(colour.sdr_white);
+        let table = self.solium.gamma.light(
+            &name,
+            lut.as_ref().map(|lut| lut.hardware(white)),
+            self.solium.clock.now(),
+            crate::gamma::night::wall,
+        );
+        if let Some(lut) = lut.as_mut() {
+            lut.set_dark(table, &name);
+        }
         self.solium.colour.lit(&name, light.panel());
         self.screens.push(Screen {
             output,
@@ -1562,6 +1599,7 @@ impl State {
             exporter: GbmFramebufferExporter::new(gbm.clone(), node.into()),
             told_outcome: crate::direct::Told::default(),
             light,
+            lut,
         });
         true
     }
@@ -1647,6 +1685,7 @@ impl State {
         drop(compositor);
         let monitor = output.name();
         self.solium.colour.lit(&monitor, None);
+        self.solium.gamma.lit(&monitor, None);
         if let Some(drm) = self.drm.as_ref() {
             hdr::put_back(drm, connector, &monitor, &light);
         }

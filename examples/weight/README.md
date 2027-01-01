@@ -61,7 +61,5 @@ command = ["python3", "/path/to/examples/weight/falls.py"]
 
 ## What it does not do
 
-- A window that leans is clicked where its upright rectangle is, not along
-  its leaning edge.
 - It has no titlebars, bars or settings of its own: what a window's frame
   looks like is the compositor's default.

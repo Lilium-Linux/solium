@@ -34,7 +34,7 @@ sol.monitors($monitors)
 sol.surface("fixture", {scene="$root/dev/screencopy-check/fixture.qml", layer="background"})
 EOF
     start=$SECONDS
-    env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS \
+    env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS -u SOLIUM_SYSTEM_BUS \
         -u SOLIUM_CAPTURE_FRAMES -u SOLIUM_TRIGGER_AT -u SOLIUM_KEY_AT -u SOLIUM_DRAG_AT \
         SOLIUM_QML=software SOLIUM_LUA_INIT="$folder/init.lua" \
         XDG_CONFIG_HOME="$folder/config" XDG_STATE_HOME="$folder/state" \

@@ -21,7 +21,6 @@ local SCENE = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")
 local kept = sol.keep("bar", {
     -- Which pop-up is open, and where: { what, monitor, x, id }, or empty.
     popup = {},
-    battery = { present = false, percent = 0, status = "" },
     shown = {},
     -- Whether the clock is put away while the lock's is out of it.
     clock_away = false,
@@ -76,7 +75,6 @@ function bar.apply()
             interactive = true,
             reserve = { bottom = HEIGHT },
             properties = {
-                battery = kept.battery,
                 popup = kept.popup,
                 clockAway = kept.clock_away,
                 clockLanding = LANDING,
@@ -93,11 +91,6 @@ function bar.apply()
     if looks and looks.refresh then
         looks.refresh()
     end
-end
-
-function bar.battery(value)
-    kept.battery = value
-    bar.apply()
 end
 
 local function set_popup(popup)

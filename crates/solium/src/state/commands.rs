@@ -752,6 +752,24 @@ impl Solium {
                         reason: done.err(),
                     });
                 }
+                // An action on the machine's own services (#167).
+                Command::Act {
+                    attempt,
+                    action,
+                    data,
+                    ..
+                } if crate::services::system::Which::of(&action).is_some() => {
+                    let done = crate::services::system::Which::of(&action)
+                        .ok_or("unknown-action")
+                        .and_then(|which| {
+                            crate::services::system::act(self, which, &action, &data)
+                        });
+                    self.settled_attempts.push(crate::script::Settled {
+                        attempt,
+                        ok: done.is_ok(),
+                        reason: done.err(),
+                    });
+                }
                 // A tray action is the service's (#363).
                 Command::Act {
                     attempt,
@@ -874,6 +892,11 @@ impl Solium {
                 Command::Audio(None) => self.services.audio.want(),
                 Command::Tray(config) => self.services.tray.configure(config),
                 Command::Media(config) => self.services.media.configure(config),
+                Command::Follow(which) => self.services.system.want(which),
+                Command::NightLight(settings) => {
+                    self.gamma.night.configure(settings);
+                    self.gamma.touch();
+                }
                 Command::Lock(settings) => {
                     self.logind.configure(settings, self.lock.is_some());
                 }
@@ -1206,7 +1229,7 @@ impl Solium {
                 }
                 Command::Quit => {
                     tracing::info!("a script asked to stop");
-                    self.request = Some(Request::Quit);
+                    self.log_out();
                 }
             }
         }

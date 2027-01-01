@@ -4,6 +4,51 @@ use mlua::{Lua, Table, Value};
 
 use crate::*;
 
+/// The machine's own services, each with an event of its name.
+pub(crate) const MACHINE: [&str; 6] = [
+    "network",
+    "bluetooth",
+    "power",
+    "brightness",
+    "session",
+    "night_light",
+];
+
+/// The services this configuration has asked the compositor to follow.
+#[derive(Debug, Default)]
+struct Followed(std::collections::BTreeSet<&'static str>);
+
+/// Have the compositor follow one of [`MACHINE`], once.
+pub(crate) fn follow(lua: &Lua, name: &str) -> mlua::Result<()> {
+    let Some(name) = MACHINE.into_iter().find(|each| *each == name) else {
+        return Ok(());
+    };
+    if lua.app_data_ref::<Followed>().is_none() {
+        lua.set_app_data(Followed::default());
+    }
+    let fresh = lua
+        .app_data_mut::<Followed>()
+        .is_some_and(|mut followed| followed.0.insert(name));
+    if fresh {
+        let name = solium_wm_protocol::DocNode::Text(name.to_owned());
+        super::settings::configure(lua, "follow", vec![name])?;
+    }
+    Ok(())
+}
+
+/// What one of [`MACHINE`] is now.
+pub(crate) fn machine_service(lua: &Lua, name: &str) -> mlua::Result<Value> {
+    follow(lua, name)?;
+    match mirror(lua).services.get(name) {
+        Some(view) => convert::doc_to_lua(view, lua),
+        None => {
+            let none = lua.create_table()?;
+            none.set("available", false)?;
+            Ok(Value::Table(none))
+        }
+    }
+}
+
 /// Add this area's functions to `sol`.
 pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
     // Notifications (03 §3.2.11, #346). `sol.notifications{ serve = true,
@@ -91,6 +136,36 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 };
             };
             super::settings::configure(lua, "audio", convert::wire_section(Some(options))?)?;
+            Ok(Value::Nil)
+        })?,
+    )?;
+
+    // The machine's own (#167): `sol.network()`, `sol.bluetooth()`,
+    // `sol.power()` and `sol.brightness()` answer what each is, and
+    // `sol.session()` too beside its settings (`settings.rs`). The first
+    // call is what has Solium follow the service, as is listening to its
+    // event, so the first answer of all is `{ available = false }` and the
+    // event says when it is known. Their actions go through `sol.act`.
+    // `tests::a_service_is_followed_once_it_is_asked_for`.
+    for name in ["network", "bluetooth", "power", "brightness"] {
+        sol.set(
+            name,
+            lua.create_function(move |lua, ()| machine_service(lua, name))?,
+        )?;
+    }
+
+    // The night light (#69). `sol.night_light{ enabled = true, temperature =
+    // 4000, from = "21:30", to = "06:30" }` sets it; with no table,
+    // `sol.night_light()` answers it as it is now. By hand it goes through
+    // `sol.act`: `night_light.set { on, temperature }`.
+    // `tests::sol_night_light_reads_its_hours_and_names_a_wrong_one`.
+    sol.set(
+        "night_light",
+        lua.create_function(|lua, options: Option<mlua::Table>| -> mlua::Result<Value> {
+            let Some(options) = options else {
+                return machine_service(lua, "night_light");
+            };
+            super::settings::configure(lua, "night_light", convert::wire_section(Some(options))?)?;
             Ok(Value::Nil)
         })?,
     )?;

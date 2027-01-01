@@ -110,6 +110,8 @@ impl Solium {
             dark,
             self.timers.soonest(),
             self.services.notifications.model.next_expiry(),
+            // The night light's next step (#69).
+            self.gamma.next_due(),
         ]
         .into_iter()
         .flatten()

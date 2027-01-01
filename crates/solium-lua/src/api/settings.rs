@@ -441,8 +441,14 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
     // `a_configured_session_is_read_by_the_backend`.
     sol.set(
         "session",
+        // With no table it answers what may be done to the session and who
+        // holds it off (#167), as `sol.network()` does.
         lua.create_function(|lua, options: Option<mlua::Table>| {
-            configure(lua, "session", convert::wire_section(options)?)
+            let Some(options) = options else {
+                return super::services::machine_service(lua, "session");
+            };
+            configure(lua, "session", convert::wire_section(Some(options))?)?;
+            Ok(Value::Nil)
         })?,
     )?;
 

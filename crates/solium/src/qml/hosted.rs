@@ -68,6 +68,21 @@ mod ffi {
         ) -> c_int;
         pub(super) fn solium_qml_scene_pointer_leave(scene: *mut super::super::ffi::Scene);
         pub(super) fn solium_qml_scene_cursor(scene: *const super::super::ffi::Scene) -> c_int;
+        pub(super) fn solium_qml_scene_has_secret_field(
+            scene: *const super::super::ffi::Scene,
+        ) -> c_int;
+        pub(super) fn solium_qml_set_typed(
+            length: c_int,
+            selected: c_int,
+            accepting: c_int,
+        ) -> c_int;
+        pub(super) fn solium_qml_set_service(service: c_int, json: *const c_char) -> c_int;
+        pub(super) fn solium_qml_service_failed(
+            service: c_int,
+            action: *const c_char,
+            error: *const c_char,
+        );
+        pub(super) fn solium_qml_system_wanted() -> c_int;
         pub(super) fn solium_qml_scene_keypad_at(
             scene: *const super::super::ffi::Scene,
             x: f64,
@@ -172,6 +187,14 @@ pub(crate) enum Model {
     Media = 10,
     /// `Audio.streams` (#416).
     AudioStreams = 11,
+    /// The machine's services' lists (#167).
+    NetworkDevices = 12,
+    AccessPoints = 13,
+    Vpns = 14,
+    BluetoothDevices = 15,
+    Batteries = 16,
+    Panels = 17,
+    Inhibitors = 18,
 }
 
 /// Apply one batch of row operations, rendered by `models::diff::render`, to
@@ -339,6 +362,50 @@ pub(crate) fn set_media_state(json: &str) -> bool {
     };
     // SAFETY: `json` outlives the call; the host copies what it keeps.
     unsafe { ffi::solium_qml_set_media_state(json.as_ptr()) != 0 }
+}
+
+/// One of the machine's services' own values (#167), by `Which`'s number, as
+/// one JSON object. Whether Qt took it.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn set_service(service: u8, json: &str) -> bool {
+    touched();
+    let Ok(json) = CString::new(json) else {
+        return false;
+    };
+    // SAFETY: `json` outlives the call; the host copies what it keeps.
+    unsafe { ffi::solium_qml_set_service(c_int::from(service), json.as_ptr()) != 0 }
+}
+
+/// An action one of them refused, for its `failed` signal.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn service_failed(service: u8, action: &str, error: &str) {
+    let (Ok(action), Ok(error)) = (CString::new(action), CString::new(error)) else {
+        return;
+    };
+    touched();
+    // SAFETY: both outlive the call; the host copies what it keeps.
+    unsafe {
+        ffi::solium_qml_service_failed(c_int::from(service), action.as_ptr(), error.as_ptr());
+    }
+}
+
+/// The services a scene has read, as bits by `Which`'s number: what starts
+/// them. `tests::a_service_is_wanted_once_a_scene_reads_it`.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn system_wanted() -> i32 {
+    // SAFETY: reads one number of the host's, on the thread that writes it.
+    unsafe { ffi::solium_qml_system_wanted() }
+}
+
+/// What a `SecretField` in a session's scene shows: how many characters are
+/// typed, whether they are all selected, and whether any are taken now.
+/// Whether Qt took it.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn set_typed(length: usize, selected: bool, accepting: bool) -> bool {
+    touched();
+    let length = c_int::try_from(length).unwrap_or(c_int::MAX);
+    // SAFETY: no pointer, nothing to outlive.
+    unsafe { ffi::solium_qml_set_typed(length, selected.into(), accepting.into()) != 0 }
 }
 
 /// A player's album art, for `image://solium/media/<id>/<revision>` (#379):
@@ -681,6 +748,14 @@ impl Scene {
     pub(crate) fn cursor(&self) -> Option<smithay::input::pointer::CursorIcon> {
         // SAFETY: the scene is live for as long as `self`.
         crate::cursor::qt::icon(unsafe { ffi::solium_qml_scene_cursor(self.scene) })
+    }
+
+    /// Whether the scene shows a `SecretField`: what has the keys of a
+    /// password a service asks for (#167).
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn has_secret_field(&self) -> bool {
+        // SAFETY: the scene is live for as long as `self`.
+        unsafe { ffi::solium_qml_scene_has_secret_field(self.scene) != 0 }
     }
 
     /// The `SecretKeypad` key at a point, counted row by row from 0: what
@@ -2892,6 +2967,122 @@ pub(crate) mod tests {
                 super::Model::Tray,
                 &render(&diff(&rows, &[]))
             ));
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
+    /// **A service of the machine's is wanted once a scene reads it** (#167),
+    /// and not before, so that nothing is followed for a shell that shows
+    /// none of it; its values and lists reach the scene, what it does is
+    /// queued for Rust with its data, and a refusal is a signal of its own.
+    #[test]
+    fn a_service_is_wanted_once_a_scene_reads_it() {
+        use crate::{
+            json::Json,
+            models::diff::{Row, diff, render},
+            services::system::Which,
+        };
+        use std::collections::BTreeMap;
+
+        on_the_qt_thread(|| {
+            while super::take_service_call().is_some() {}
+            let bit = 1 << Which::Session as u32;
+            let before = super::system_wanted();
+            let (directory, mut scene) = hosted(
+                "solium-hosted-system",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    id: root
+                    property int look: 0
+                    readonly property int sleeps: look && Session.canSuspend ? 1 : 0
+                    readonly property int there: look && Network.available ? 1 : 0
+                    readonly property string name: look ? Network.name : ""
+                    readonly property int points: look ? Network.accessPoints.count : 0
+                    readonly property string asked: look && Network.asking ? Network.asking.ssid : ""
+                    property var point: null
+                    property string heard: ""
+                    property int go: 0
+                    onGoChanged: {
+                        point = Network.accessPoints.get("psk:Home")
+                        point.connect()
+                        Network.setWifi(false)
+                        Bluetooth.answer("1234")
+                        Brightness.adjust(0.05)
+                        Session.suspend()
+                        NightLight.setOn(true)
+                    }
+                    Connections {
+                        target: Network
+                        function onFailed(action, error) { root.heard = action + " " + error }
+                    }
+                }
+                "#,
+                "system-1",
+            );
+            if before & bit == 0 {
+                assert_eq!(super::system_wanted() & bit, 0, "wanted by nobody");
+            }
+            scene.set_int("look", 1);
+            assert_ne!(super::system_wanted() & bit, 0);
+            assert_eq!((scene.get_int("sleeps"), scene.get_int("there")), (0, 0));
+
+            assert!(super::set_service(
+                Which::Session as u8,
+                r#"{"available":true,"canSuspend":true}"#
+            ));
+            assert!(super::set_service(
+                Which::Network as u8,
+                r#"{"available":true,"name":"Home","asking":{"ssid":"Home","wrong":false}}"#
+            ));
+            let rows = vec![Row {
+                key: "psk:Home".to_owned(),
+                values: BTreeMap::from([
+                    ("id", Json::Text("psk:Home".to_owned())),
+                    ("ssid", Json::Text("Home".to_owned())),
+                    ("signal", Json::Number(0.8)),
+                ]),
+            }];
+            assert!(super::apply_rows(
+                super::Model::AccessPoints,
+                &render(&diff(&[], &rows))
+            ));
+            assert_eq!((scene.get_int("sleeps"), scene.get_int("there")), (1, 1));
+            assert_eq!(scene.get_int("points"), 1);
+            assert_eq!(scene.get_string_for_test("name"), "Home");
+            assert_eq!(scene.get_string_for_test("asked"), "Home");
+
+            scene.set_int("go", 1);
+            let mut calls = Vec::new();
+            while let Some((action, data)) = super::take_service_call() {
+                calls.push(format!("{action} {}", data.render()));
+            }
+            assert_eq!(
+                calls,
+                [
+                    r#"network.connect {"id":"psk:Home"}"#,
+                    r#"network.wifi {"value":false}"#,
+                    r#"bluetooth.answer {"value":"1234"}"#,
+                    r#"brightness.set {"by":0.05}"#,
+                    "session.suspend {}",
+                    r#"night_light.set {"on":true}"#,
+                ]
+            );
+            super::service_failed(Which::Network as u8, "network.connect", "enterprise");
+            assert_eq!(
+                scene.get_string_for_test("heard"),
+                "network.connect enterprise"
+            );
+            // What this thread's other tests find is a machine with none.
+            assert!(super::apply_rows(
+                super::Model::AccessPoints,
+                &render(&diff(&rows, &[]))
+            ));
+            for which in [Which::Session, Which::Network] {
+                assert!(super::set_service(which as u8, r#"{"available":false}"#));
+            }
             drop(scene);
             let _ = std::fs::remove_dir_all(&directory);
         });

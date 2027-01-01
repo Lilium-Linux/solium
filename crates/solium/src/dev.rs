@@ -387,6 +387,25 @@ pub(crate) fn logind_bus() -> Option<String> {
         .filter(|address| !address.trim().is_empty())
 }
 
+/// The D-Bus address to find NetworkManager, BlueZ, UPower and logind on for
+/// `services::system`, instead of the system bus: this function's own
+/// `SOLIUM_SYSTEM_BUS`. A nested run or a manual `--tty` reaches none of them
+/// without it, so a run on somebody's desktop never turns their Wi-Fi off:
+/// `services::system::tests::a_nested_run_reaches_no_system_bus_unless_it_is_given_one`.
+pub(crate) fn system_bus() -> Option<String> {
+    std::env::var("SOLIUM_SYSTEM_BUS")
+        .ok()
+        .filter(|address| !address.trim().is_empty())
+}
+
+/// The folder to find backlights in instead of the kernel's own, by the same
+/// rule: `SOLIUM_BACKLIGHT`.
+pub(crate) fn backlight() -> Option<std::path::PathBuf> {
+    std::env::var_os("SOLIUM_BACKLIGHT")
+        .filter(|folder| !folder.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 fn millis(name: &str) -> Option<Duration> {
     let raw = std::env::var(name).ok()?;
     match raw.trim().parse::<u64>() {

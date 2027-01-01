@@ -338,6 +338,14 @@ impl Solium {
         pointer.frame(self);
     }
 
+    /// End the session, as a script's `quit` and a scene's `Session.logOut()`
+    /// do: the backend stops at its next look, and what the session started
+    /// is stopped with it (`session.rs`).
+    /// `services::system::tests::logging_out_is_solium_ending`.
+    pub(crate) fn log_out(&mut self) {
+        self.request = Some(crate::state::Request::Quit);
+    }
+
     /// Hand every action the scenes queued to the `surface` listeners, scene
     /// by scene and each scene's in order, with the surface's name and the
     /// action's data, each in a dispatch of its own (Ruling 15).
@@ -372,6 +380,8 @@ impl Solium {
                     &data,
                     crate::services::notifications::Origin::Scene,
                 )
+            } else if let Some(which) = crate::services::system::Which::of(&action) {
+                crate::services::system::act(self, which, &action, &data)
             } else {
                 Err("unknown-service")
             };

@@ -1553,6 +1553,14 @@ message ServiceView {
   repeated DocNode document = 2;
 }
 
+// What happened in one of the machine's own services, by its name
+// (`network`, `bluetooth`, `power`, `brightness`, `session` or
+// `night_light`), as JSON text.
+message ServiceEvent {
+  string name = 1;
+  string event = 2;
+}
+
 // What changed since the last batch. A window or monitor is sent whole
 // when any of it changed; the window manager keeps the latest of each.
 message Change {
@@ -1584,7 +1592,9 @@ message Change {
     bool locked = 11;
     // A view of a session service, or of the installed applications:
     // `notifications`, `audio`, `tray`, `media` and `apps`, each a
-    // document of the rows the service has.
+    // document of the rows the service has; and, from when the window
+    // manager first follows one, of the machine's own: `network`,
+    // `bluetooth`, `power`, `brightness`, `session` and `night_light`.
     ServiceView service = 12;
     // The window the pointer is over, by its id; none over the desk, a
     // bar or a panel, and at the lock screen.
@@ -2164,6 +2174,9 @@ message Event {
     // (`frame-clock`) is next to be drawn. Sent without being listened
     // to.
     FrameTold frame_coming = 53;
+    // Something changed in one of the machine's own services, or an
+    // action on it was refused: which, and what, as JSON text.
+    ServiceEvent service = 54;
   }
 }
 

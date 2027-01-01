@@ -49,7 +49,7 @@ EOF
         echo 'sol.input{shortcuts_inhibit={apps={deny={"x11-probe"}}}}' >> "$folder/init.lua"
     fi
     start=$SECONDS
-    env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS \
+    env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS -u SOLIUM_SYSTEM_BUS \
         -u SOLIUM_TRIGGER_AT -u SOLIUM_DRAG_AT -u SOLIUM_CAPTURE \
         -u SOLIUM_CAPTURE_FRAMES -u SOLIUM_CLICK_AT \
         SOLIUM_QML=software SOLIUM_LUA_INIT="$folder/init.lua" \

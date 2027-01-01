@@ -346,8 +346,7 @@ own. `body` gives a window or a group a body in one:
 - **A window lives where its body is.** Its rectangle moves, so the pointer
   finds it there, and every batch says where that is. It is drawn between
   pixels and turned on the way, and on a whole pixel once it is at rest.
-  Clicks go by its rectangle, as upright as the window's own, however it is
-  turned.
+  A press lands on the point of it that is seen there, however it is turned.
 - **It begins as it is**: a window part of the way through a glide goes on from
   there as a body, at the speed it had. It leaves its tree or its tile.
 - **Said again, it is changed on its way.** A `body` for what has one already

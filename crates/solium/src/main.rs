@@ -44,6 +44,7 @@ mod focus;
 mod folder;
 mod frame_clock;
 mod framing;
+mod gamma;
 mod gputime;
 mod group;
 mod handover;

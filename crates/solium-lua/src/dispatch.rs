@@ -232,6 +232,20 @@ fn run(
         E::Audio(event) => call_listeners(lua, "audio", json_value(lua, &event)),
         E::Tray(event) => call_listeners(lua, "tray", json_value(lua, &event)),
         E::Media(event) => call_listeners(lua, "media", json_value(lua, &event)),
+        // Each of the machine's services by its own name (#167).
+        E::Service(wire::ServiceEvent { name, event }) => {
+            let event = json_value(lua, &event);
+            match name.as_str() {
+                "network" => call_listeners(lua, "network", event),
+                "bluetooth" => call_listeners(lua, "bluetooth", event),
+                "power" => call_listeners(lua, "power", event),
+                "brightness" => call_listeners(lua, "brightness", event),
+                "session" => call_listeners(lua, "session", event),
+                "night_light" => call_listeners(lua, "night_light", event),
+                // A newer compositor's, which this one has no listener for.
+                _ => Ok(false),
+            }
+        }
         E::NotifyForget(tokens) => {
             let kept: Table = sol.get("_notify_actions")?;
             for token in tokens {

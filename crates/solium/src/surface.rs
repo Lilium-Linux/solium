@@ -375,6 +375,11 @@ impl ShellSurface {
         hit
     }
 
+    /// Whether the scene shows a `SecretField`.
+    pub(crate) fn has_secret_field(&self) -> bool {
+        self.scene.has_secret_field()
+    }
+
     /// The `SecretKeypad` key at a point in compositor coordinates, of the
     /// scene drawn across `area`.
     /// `lock_auth::tests::a_keypad_key_types_into_the_secret_and_its_scene_never_hears_which`.

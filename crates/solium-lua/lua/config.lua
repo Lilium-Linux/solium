@@ -854,6 +854,30 @@ local defaults = {
         position_interval_ms = 1000,
     },
 
+    -- The night light (#69): the screens warmed in the evening.
+    --
+    -- Set in the display's own gamma table, so it costs no frame, is in no
+    -- screenshot and no shared screen, and is the same warmth on a monitor in
+    -- HDR. A program that does the same (gammastep, wlsunset) has the monitors
+    -- it asks for, and this leaves them to it. Nested there is no such table,
+    -- and `sol.night_light().available` is false.
+    --
+    -- With no `from` and `to` it is night for as long as it is enabled. By
+    -- hand: `sol.act("night_light.set", { on = "toggle" })`, which stands
+    -- until the next of the two hours.
+    night_light = {
+        enabled = false,
+        temperature = 4000,     -- kelvins at night; 6500 is a screen as it is
+        day = 6500,             -- and by day, while this is enabled
+        -- from = "21:30",      -- local time
+        -- to = "06:30",
+        ease_ms = 1800000,      -- how slowly dusk and dawn come, from each hour
+        switch_ms = 1000,       -- how long turning it on or off by hand takes
+        -- How long one small step of dusk may wait for a moment when a screen
+        -- has nothing to draw, before it takes one refresh from it.
+        patience_ms = 60000,
+    },
+
     -- Audio (#347): Solium reads PipeWire itself, so a shell's slider is
     -- live and a volume key's change is known to be the key's.
     audio = {

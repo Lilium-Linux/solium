@@ -156,6 +156,7 @@ fn empty_snapshot() -> Snapshot {
         audio: Default::default(),
         tray: Default::default(),
         media: Default::default(),
+        system: Default::default(),
         keyboard: crate::keymap::State::initial(),
         shortcuts_owner: None,
         windows: Vec::new(),
@@ -228,6 +229,7 @@ fn one_screen(windows: &[u64]) -> Snapshot {
         audio: Default::default(),
         tray: Default::default(),
         media: Default::default(),
+        system: Default::default(),
         keyboard: crate::keymap::State::initial(),
         shortcuts_owner: None,
         windows: windows

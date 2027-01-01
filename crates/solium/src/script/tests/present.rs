@@ -255,6 +255,7 @@ fn a_script_binds_a_key_and_its_commands_come_back() {
         audio: Default::default(),
         tray: Default::default(),
         media: Default::default(),
+        system: Default::default(),
         keyboard: crate::keymap::State::initial(),
         shortcuts_owner: None,
         windows: vec![WindowInfo {

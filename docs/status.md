@@ -30,7 +30,12 @@ for current daily-use priorities.
   touchscreen bound to its monitor by `input.touchscreen.output`.
 - A notification server, PipeWire audio with every application's stream
   matched to its window, media players over MPRIS and a tray, published to QML
-  scenes and Lua.
+  scenes and Lua; and the network, Bluetooth, batteries and power profiles,
+  brightness and the session's own actions (#167), tried against stand-ins of
+  their services and not yet on every machine's own.
+- A night light in the display's gamma table, Solium's own or a program's
+  over `wlr-gamma-control` (#69); nested there is none, and it has not been
+  measured on a display.
 - Protocols for shells that are their own programs: listing and managing
   windows, seeing and switching workspaces, arranging monitors, capturing one
   window for a screen share and blurring what is behind a surface (#50, #60,

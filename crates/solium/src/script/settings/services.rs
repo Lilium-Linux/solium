@@ -1,5 +1,6 @@
 //! `notifications`, `tray`, `media` and `audio`: the session services
-//! Solium serves, and how.
+//! Solium serves, and how; and `night_light` with the machine's own services
+//! (#167).
 
 use std::time::Duration;
 
@@ -128,6 +129,98 @@ pub(crate) fn media(options: &Doc) -> crate::services::media::Config {
         ),
     }
     config
+}
+
+/// Which of the machine's own services is read from here on.
+pub(crate) fn follow(options: &Doc) -> Result<crate::services::system::Which, String> {
+    use crate::services::system::Which;
+    let name = read::text_of(options).ok().flatten().unwrap_or_default();
+    Which::ALL
+        .into_iter()
+        .find(|which| which.name() == name)
+        .ok_or_else(|| format!("no service called `{name}`"))
+}
+
+/// `night_light`: how warm the screens are, when, and how slowly they get
+/// there (#69). `tests::sol_night_light_reads_its_hours_and_names_a_wrong_one`.
+pub(crate) fn night_light(options: &Doc) -> crate::gamma::night::Settings {
+    let mut settings = crate::gamma::night::Settings::default();
+    match options.get("enabled") {
+        Doc::Bool(on) => settings.enabled = *on,
+        Doc::Nil => {}
+        other => tracing::warn!(
+            value = describe(other),
+            "night_light.enabled: true or false; keeping the default, false"
+        ),
+    }
+    for (key, held) in [
+        ("temperature", &mut settings.temperature),
+        ("day", &mut settings.day),
+    ] {
+        match options.get(key) {
+            Doc::Nil => {}
+            value => match value.number().filter(|k| (1000.0..=10_000.0).contains(k)) {
+                Some(kelvins) => *held = kelvins,
+                None => tracing::warn!(
+                    key,
+                    value = describe(value),
+                    "night_light: a colour temperature is 1000 to 10000 kelvins; \
+                     keeping the default"
+                ),
+            },
+        }
+    }
+    let hour = |key: &str| -> Option<u32> {
+        let value = options.get(key);
+        let read = read::text_of(value).ok().flatten().and_then(|text| {
+            let (hours, minutes) = text.split_once(':')?;
+            let (hours, minutes) = (hours.parse::<u32>().ok()?, minutes.parse::<u32>().ok()?);
+            (hours < 24 && minutes < 60).then_some(hours * 3600 + minutes * 60)
+        });
+        if read.is_none() && !value.is_nil() {
+            tracing::warn!(
+                key,
+                value = describe(value),
+                "night_light: an hour is written \"21:30\"; the night light stays off"
+            );
+        }
+        read
+    };
+    settings.hours = match (hour("from"), hour("to")) {
+        (Some(from), Some(to)) if from != to => Some((from, to)),
+        (None, None) => None,
+        _ => {
+            tracing::warn!(
+                "night_light: `from` and `to` are two hours, and not the same one; \
+                 the night light stays off"
+            );
+            // Rather than orange all day for a mistyped hour.
+            settings.enabled = false;
+            None
+        }
+    };
+    for (key, held) in [
+        ("ease_ms", &mut settings.ease),
+        ("switch_ms", &mut settings.switch),
+        ("patience_ms", &mut settings.patience),
+    ] {
+        match options.get(key) {
+            Doc::Nil => {}
+            value => match value
+                .number()
+                .filter(|ms| (0.0..=43_200_000.0).contains(ms))
+                .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok())
+            {
+                Some(time) => *held = time,
+                None => tracing::warn!(
+                    key,
+                    value = describe(value),
+                    "night_light: milliseconds, 0 to 12 hours of them; keeping the default"
+                ),
+            },
+        }
+    }
+    settings
 }
 
 /// `audio`: the volume keys' ceiling and step.

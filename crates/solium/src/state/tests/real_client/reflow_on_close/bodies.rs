@@ -250,6 +250,54 @@ fn a_press_goes_to_the_body_under_a_still_pointer() {
     );
 }
 
+/// **A window that leans is used where it is drawn**: what is pressed is the
+/// point of it seen under the pointer, and a corner of its rectangle that it
+/// has turned out of is not it.
+#[test]
+fn a_leaning_body_is_pressed_where_it_is_drawn() {
+    let (mut desk, ids) = desk(&[(600, 300)], "");
+    let id = ids[0];
+    let _pointer = desk.client.seat_pointer(&desk.qh);
+    desk.pump();
+    run(
+        &mut desk,
+        &format!(
+            "sol.body({id}, {{ world = 'desk', turns = true }}) \
+             sol.push({id}, {{ spin = 90 }})"
+        ),
+    );
+    for _ in 0..60 {
+        pass(&mut desk, ms(4));
+    }
+    let frame = drawn(&desk, id);
+    let m = frame.matrix.0.map(f64::from);
+    assert!(m[1].abs() > 0.2, "it leans: {m:?}");
+    let (w, h) = (frame.rect.size.w, frame.rect.size.h);
+    let middle = (frame.rect.loc.x + w / 2.0, frame.rect.loc.y + h / 2.0);
+    for (x, y) in [(20.0, 20.0), (380.0, 30.0), (200.0, 290.0)] {
+        let (u, v) = (x - w / 2.0, y - h / 2.0);
+        let at = (
+            middle.0 + m[0] * u + m[4] * v,
+            middle.1 + m[1] * u + m[5] * v,
+        );
+        move_pointer(&mut desk.state, at, 20_000);
+        desk.pump();
+        assert!(desk.client.pointer_on.is_some(), "{x}, {y} is on it");
+        let (seen_x, seen_y) = desk.client.pointer_at.expect("the pointer is on it");
+        assert!(
+            (seen_x - x).abs() < 0.5 && (seen_y - y).abs() < 0.5,
+            "{x}, {y} is drawn there and {seen_x}, {seen_y} was told"
+        );
+    }
+    move_pointer(
+        &mut desk.state,
+        (frame.rect.loc.x + 3.0, frame.rect.loc.y + 3.0),
+        30_000,
+    );
+    desk.pump();
+    assert_eq!(desk.client.pointer_on, None, "its corner has turned away");
+}
+
 /// **A body given to another world while it is in the hand stays in it**, and
 /// is thrown from there, as one dragged to a monitor with a world of its own
 /// is.
@@ -350,7 +398,7 @@ fn a_placed_window_leaves_its_body_with_its_speed() {
     for _ in 0..30 {
         pass(&mut desk, ms(4));
     }
-    let before = drawn(&desk, id);
+    let (before, since) = (drawn(&desk, id), desk.state.clock.now());
     assert!(!before.matrix.is_identity(), "it turns");
     run(
         &mut desk,
@@ -360,12 +408,14 @@ fn a_placed_window_leaves_its_body_with_its_speed() {
         ),
     );
     assert!(desk.state.bodies.entries.is_empty());
-    let after = drawn(&desk, id);
+    // The clock goes on by itself while the script runs, and the window with
+    // it: a jump is what is left of its way once that is taken off.
+    let (after, until) = (drawn(&desk, id), desk.state.clock.now());
+    let went = 1500.0 * (until - since).as_secs_f64();
+    let off = after.rect.loc.x - before.rect.loc.x;
     assert!(
-        (after.rect.loc.x - before.rect.loc.x).abs() < 3.0,
-        "no jump: {} then {}",
-        before.rect.loc.x,
-        after.rect.loc.x
+        (-0.5..went + 0.5).contains(&off),
+        "no jump: {off} in the time of {went}"
     );
     let turned = after.matrix.0[1] - before.matrix.0[1];
     assert!(turned.abs() < 0.01, "nor a turn dropped: {turned}");

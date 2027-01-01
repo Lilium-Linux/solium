@@ -81,6 +81,10 @@ enum Action {
     /// A key for Solium's own lock's password field, never for a scene.
     /// `lock_auth::tests::typed_text_never_reaches_the_lock_scene`.
     Secret(crate::lock_auth::Edit),
+    /// A key for the password a service asks for (#167), typed past the
+    /// scene that shows the field.
+    /// `tests::a_network_password_is_typed_past_the_scene`.
+    Typed(crate::lock_auth::Edit),
 }
 
 /// Route one backend event to the seat.
@@ -287,6 +291,7 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         }
         Some(Some(Action::Scene(key))) => state.deliver_scene_key(key),
         Some(Some(Action::Secret(edit))) => state.secret_edit(edit),
+        Some(Some(Action::Typed(edit))) => crate::services::system::typed(state, &edit),
         _ => {}
     }
     // A binding's key let go, told by the key: whatever modifiers are held
@@ -305,6 +310,30 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         state.refocus_on_release = false;
         state.settle_focus();
     }
+}
+
+/// What a key does to the password a service asks for, when the scene
+/// holding the keyboard shows a `SecretField` for it: then the scene never
+/// hears the key. `None` for a key that is the scene's.
+/// `tests::a_network_password_is_typed_past_the_scene`.
+fn typed_key(
+    state: &Solium,
+    modifiers: &ModifiersState,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+) -> Option<crate::lock_auth::Edit> {
+    let typed = &state.services.system.typed;
+    if !typed.asked() {
+        return None;
+    }
+    let holder = state.hosted_keyboard.as_ref()?;
+    if !state
+        .surfaces
+        .get(holder.surface)?
+        .has_secret_field(&holder.output)
+    {
+        return None;
+    }
+    crate::lock_auth::edit_for(modifiers, handle).filter(|edit| typed.takes(edit))
 }
 
 /// What the keyboard filter answers for a press.
@@ -437,7 +466,10 @@ fn press(
                 combo,
                 repeats: key_repeats(&handle),
             },
-            None => Action::Scene(scene_key(&handle, modifiers, true)),
+            None => match typed_key(state, modifiers, &handle) {
+                Some(edit) => Action::Typed(edit),
+                None => Action::Scene(scene_key(&handle, modifiers, true)),
+            },
         }));
     }
 
@@ -3393,6 +3425,128 @@ mod tests {
             let _ = std::fs::remove_dir_all(&directory);
             assert_eq!(typed.as_deref(), Some("йЦ"));
         });
+    }
+
+    /// **A network's password goes past the scene that shows its field**
+    /// (#167): while the network asks for one, the keys typed into a scene
+    /// with a `SecretField` are counted there and heard nowhere in it, and
+    /// Return answers with them. With nothing asking, the same keys are the
+    /// scene's.
+    #[test]
+    fn a_network_password_is_typed_past_the_scene() {
+        use crate::{
+            json::Json,
+            services::system::{View, Which},
+        };
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let directory = std::env::temp_dir().join("solium-keys-network-scene");
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).expect("a directory for the scene");
+            let path = directory.join("Networks.qml");
+            std::fs::write(
+                &path,
+                r#"
+                import QtQuick
+                import QtQuick.Controls
+                import Solium
+                Item {
+                    property int heard: 0
+                    readonly property string typed: field.text
+                    readonly property int dots: secret.length
+                    readonly property int accepting: secret.accepting ? 1 : 0
+                    SecretField { id: secret }
+                    TextField {
+                        id: field
+                        width: 200; height: 30
+                        focus: true
+                        Solium.keyboard.wants: true
+                        Keys.onPressed: event => { parent.heard += 1 }
+                    }
+                }
+                "#,
+            )
+            .expect("writing the scene");
+            with_keyboard("network-password", "us", 0, "", |state| {
+                let output = screen("network-1");
+                state.space.map_output(&output, (0, 0));
+                state.declare_surface(crate::scripted::Declaration::for_test(
+                    "networks",
+                    path.clone(),
+                    crate::scripted::Layer::Top,
+                    crate::scripted::On::EveryMonitor,
+                ));
+                state.settle_scenes();
+                assert!(state.hosted_keyboard.is_some(), "no keyboard");
+                let reads = |state: &mut Solium| {
+                    state.publish_models();
+                    let id = state.surfaces.named("networks").expect("declared");
+                    let scene = state
+                        .surfaces
+                        .get_mut(id)
+                        .and_then(|surface| surface.instance_mut(&output))
+                        .expect("on the monitor")
+                        .scene_for_test();
+                    (
+                        scene.get_string_for_test("typed"),
+                        scene.get_int("dots"),
+                        scene.get_int("accepting"),
+                    )
+                };
+                chord(state, &[Q]);
+                assert_eq!(reads(state), ("q".to_owned(), 0, 0), "nothing asks");
+
+                let asking = |asking: &str| View {
+                    available: true,
+                    values: [("asking", Json::parse(asking).expect("JSON"))].into(),
+                    lists: Vec::new(),
+                };
+                state
+                    .services
+                    .system
+                    .show(Which::Network, asking(r#"{"ssid":"Home","wrong":false}"#));
+                chord(state, &[W]);
+                chord(state, &[SHIFT, Q]);
+                assert_eq!(reads(state), ("q".to_owned(), 2, 1));
+                assert_eq!(state.services.system.typed.shown(), (2, false));
+
+                // Answered with no network there to ask: gone all the same,
+                // and never the scene's.
+                state.services.system.show(Which::Network, asking("null"));
+                assert_eq!(reads(state), ("q".to_owned(), 0, 0));
+                chord(state, &[W]);
+                assert_eq!(reads(state).0, "qw");
+                state.services.system.show(
+                    Which::Network,
+                    View::absent(&["devices", "accessPoints", "vpns"]),
+                );
+                state.publish_models();
+            });
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
+    /// A monitor of 640 by 480 to put a scene on.
+    fn screen(name: &str) -> smithay::output::Output {
+        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+        let output = Output::new(
+            name.to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "solium".to_owned(),
+                model: "scene".to_owned(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (640, 480).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(1.0)),
+            None,
+        );
+        output
     }
 
     const A: u32 = 38;

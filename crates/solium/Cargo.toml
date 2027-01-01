@@ -117,6 +117,9 @@ signal-hook-registry = "1.4"
 # lockfile through most of the crates above, and MIT OR Apache-2.0. Tested by
 # `launch::tests::a_spawned_program_holds_no_descriptor_beyond_stdio`.
 libc = "0.2"
+# A gamma table as a DRM blob: its length is the driver's, and the `drm` crate
+# makes blobs only of types whose size it knows when it is compiled.
+drm-ffi = "0.9"
 
 # The desktop folder's live updates (`src/folder.rs`): a thin wrapper over
 # `inotify_init1`/`inotify_add_watch`, ISC. Default features off -- its
@@ -202,4 +205,4 @@ smithay = { version = "0.7", default-features = false, features = ["renderer_tes
 # without a real bus anywhere near them.
 # `session::tests::the_calls_reach_systemd_and_dbus_as_their_methods`, and the
 # stand-in bus of `screensaver::tests`.
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io", "p2p"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io", "p2p", "bus-impl"] }

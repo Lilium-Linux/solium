@@ -501,6 +501,11 @@ pub(crate) enum Command {
     /// `media{ ... }`: whether Solium follows the session's media
     /// players (#379). See `crate::services::media::Config`.
     Media(crate::services::media::Config),
+    /// One of the machine's own services is read from here on, so it is
+    /// followed (#167): `network()`, or a listener of its event.
+    Follow(crate::services::system::Which),
+    /// `night_light{ ... }` (#69). See `crate::gamma::night`.
+    NightLight(crate::gamma::night::Settings),
     /// How Solium's own lock checks a password: `lock`'s `lockout`,
     /// `secret_layout`, `helper_timeout_ms`, `retry` and `keypad` (#281). See
     /// `crate::lock_auth::Settings`.

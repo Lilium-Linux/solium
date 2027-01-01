@@ -576,6 +576,29 @@ fn media_events_reach_their_listeners_with_the_player() {
     let _ = std::fs::remove_dir_all(&directory);
 }
 
+/// **Each of the machine's services has an event of its own name** (#167),
+/// heard by its own listeners and by nobody else's.
+#[test]
+fn a_service_event_reaches_the_listeners_of_its_own_name() {
+    let (directory, mut scripts) = loaded(
+        "solium-script-test-service-events",
+        r#"sol.on("network", function(e)
+               if e.what == "asked" then sol.status("network " .. e.asking.ssid) end
+           end)
+           sol.on("night_light", function(e) sol.status("night " .. e.changed[1]) end)"#,
+    );
+    let json = |text: &str| crate::json::Json::parse(text).expect("JSON");
+    let asked = json(r#"{"what":"asked","asking":{"ssid":"Home","wrong":false}}"#);
+    let outcome = scripts.service_event("network", &asked, one_screen(&[]));
+    assert_eq!(outcome.status.as_deref(), Some("network Home"));
+    let changed = json(r#"{"what":"changed","changed":["on"]}"#);
+    let outcome = scripts.service_event("night_light", &changed, one_screen(&[]));
+    assert_eq!(outcome.status.as_deref(), Some("night on"));
+    let outcome = scripts.service_event("power", &changed, one_screen(&[]));
+    assert_eq!(outcome.status, None);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
 /// **A stopped binding is logged where it was written and where it was
 /// stopped**, as a stopped listener is, and is left unhandled, as a
 /// binding that fails is.

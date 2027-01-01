@@ -628,6 +628,12 @@
 ---| "audio" # Something changed in audio: `(event)`, a `sol.AudioEvent`, with who changed it.
 ---| "tray" # Something changed in the tray: `(event)`, a `sol.TrayEvent`.
 ---| "media" # Something changed in media: `(event)`, a `sol.MediaEvent`.
+---| "network" # Something changed in the network, or it asks for a password: `(event)`, a `sol.ServiceEvent`. Listening is what has Solium follow it, as with the next five.
+---| "bluetooth" # In Bluetooth, or a pairing asks something: `(event)`, a `sol.ServiceEvent`.
+---| "power" # In the batteries, the lid or the power profile: `(event)`, a `sol.ServiceEvent`.
+---| "brightness" # In the panel's backlight: `(event)`, a `sol.ServiceEvent`.
+---| "session" # In what may be done to the session, or who holds it off: `(event)`, a `sol.ServiceEvent`.
+---| "night_light" # In the night light: `(event)`, a `sol.ServiceEvent`.
 ---| "fullscreen" # A window went fullscreen, or left it: `(id, entering)`. Told once the change is made: its client has been sent its new size and it lives at its new rectangle. Once every listener has run, the compositor moves its picture there from where it is drawn, as a layout's glide does, with the timing a listener set with `sol.animate`, and at once if none set one. Until the client answers at its new size the window is held there and its last picture fitted into it as `resize.fill` says (`sol.resize`), for a quarter of a second past the landing at most; the transform is released when the glide lands. With no timing the change puts no transform on the window and holds nothing. A window a mode is presenting is left where the mode draws it. A change a listener makes is made at once and not told.
 ---| "maximize" # A window was maximised, or restored: `(id, entering)`. Told and answered as `"fullscreen"` is, and on its own, so the two can move differently.
 ---| "drag" # A window is being moved by the pointer, a finger, or its own client's move request: `(id, phase, x, y)`, `phase` being `"begin"`, `"move"` or `"end"` and `x, y` the pointer. `"begin"` is told before the first motion can move the window, so a listener can hold it (`sol.drag_hold`); `"move"` once a frame at most, wherever the pointer got to; `"end"` before the `"drop"`, and also when a drag ends with no drop (the window went fullscreen, a finger was cancelled).
@@ -1212,6 +1218,206 @@ function sol.tray(options) end
 ---@return nil
 function sol.media(options) end
 
+---An event of one of the machine's services: `network`, `bluetooth`, `power`,
+---`brightness`, `session` and `night_light`. Ask the function of its name for
+---what it is now.
+---@class sol.ServiceEvent
+---@field what "changed"|"failed"|"asked" `failed` is an action the service refused after `sol.act` had sent it; `asked` a question of the service's, a network's password or a pairing's code.
+---@field changed? string[] For `changed`, the names of the fields that did, its lists' among them.
+---@field action? string For `failed`, the action.
+---@field error? string For `failed`, Solium's own word for why, or the service's D-Bus error name.
+---@field asking? table For `asked`, as `asking` is in `sol.NetworkState` or `sol.BluetoothState`.
+
+---@class sol.NetworkDevice
+---@field id string Its interface: `wlan0`.
+---@field kind "ethernet"|"wifi"|"modem"|"bluetooth"
+---@field state "connected"|"connecting"|"disconnecting"|"disconnected"|"unavailable"
+---@field connection string The name of the connection on it, or empty.
+---@field address string Its IPv4 address, or empty.
+---@field carrier boolean Whether a cable is in, for `ethernet`.
+
+---@class sol.AccessPoint
+---@field id string What `network.connect` and `network.forget` take. Every access point of one network is one row.
+---@field ssid string The network's own name for itself: show it as plain text.
+---@field signal number 0.0 to 1.0, in twentieths.
+---@field security "open"|"wep"|"psk"|"sae"|"enterprise"
+---@field secured boolean
+---@field band "2.4"|"5"|"6"
+---@field saved boolean It was joined before.
+---@field active boolean
+---@field connecting boolean
+
+---@class sol.Vpn
+---@field id string What `network.vpn` takes.
+---@field name string
+---@field kind "vpn"|"wireguard"
+---@field active boolean
+---@field connecting boolean
+
+---@class sol.NetworkState
+---@field available boolean Whether NetworkManager is there. With `false`, no other field is.
+---@field state "connected"|"connecting"|"disconnected"
+---@field online boolean Connected, and not known to reach less than the internet.
+---@field connectivity "full"|"limited"|"portal"|"none"|"unknown"
+---@field kind ""|"wifi"|"ethernet"|"modem"|"vpn"|"other" What the machine is online by.
+---@field name string The connection it is online by.
+---@field signal number The Wi-Fi's strength, 0.0 to 1.0.
+---@field hasWifi boolean
+---@field wifi boolean Whether Wi-Fi is on.
+---@field wifiBlocked boolean By a switch or a key of the machine's own.
+---@field wired boolean Whether a cable is in.
+---@field airplane boolean
+---@field scanning boolean
+---@field asking? { id: string, ssid: string, security: string, wrong: boolean } A network that wants its password.
+---@field devices sol.NetworkDevice[]
+---@field accessPoints sol.AccessPoint[] Strongest first.
+---@field vpns sol.Vpn[]
+
+---The network (#167), as NetworkManager has it. The first call is what has
+---Solium follow it, as is `sol.on("network")`, so the first answer of all is
+---`{ available = false }`. Its actions go through `sol.act`: `network.scan`,
+---`network.connect { id }` or `{ ssid, secured }` for one that hides,
+---`network.disconnect { id }` (a device; the Wi-Fi without), `network.forget
+---{ id }`, `network.wifi { value }`, `network.airplane { value }` (Wi-Fi, a
+---modem and Bluetooth, each back as it was) and `network.vpn { id, value }`;
+---`value` is a boolean or `"toggle"`. Joining a network that wants a password
+---asks for it (`asking`): a scene shows a `SecretField`, what is typed there
+---is never seen by QML or Lua, and Return, or `network.answer`, sends it.
+---`network.cancel` puts the question away. What NetworkManager refuses comes
+---as an event, `what = "failed"`. None is done at the lock (`"locked"`).
+---@return sol.NetworkState
+function sol.network() end
+
+---@class sol.BluetoothDevice
+---@field id string Its address, which the actions take.
+---@field name string The device's own text.
+---@field icon string A theme icon's name, or empty.
+---@field paired boolean
+---@field trusted boolean It may connect by itself.
+---@field connected boolean
+---@field near boolean It was heard of in this search, or is connected.
+---@field busy ""|"connecting"|"disconnecting"|"pairing"
+---@field battery? number 0.0 to 1.0, where it says.
+
+---@class sol.BluetoothState
+---@field available boolean Whether BlueZ is there, with an adapter. With `false`, no other field is.
+---@field name string The adapter's.
+---@field powered boolean
+---@field discovering boolean
+---@field discoverable boolean
+---@field connected integer How many devices are.
+---@field asking? { id: string, name: string, question: "pin"|"passkey"|"confirm"|"authorize"|"show", code: string } What a pairing asks.
+---@field devices sol.BluetoothDevice[] Connected first, then known, then near.
+
+---Bluetooth (#167), as BlueZ has it; followed from the first call, as
+---`sol.network` is. Its actions go through `sol.act`: `bluetooth.power
+---{ value }`, `bluetooth.discover { value }`, `bluetooth.discoverable
+---{ value }`, and, with a device's `id`, `bluetooth.connect`,
+---`bluetooth.disconnect`, `bluetooth.pair`, `bluetooth.remove` and
+---`bluetooth.trust { id, value }`. A pairing's question is `asking`, answered
+---with `bluetooth.answer { value }`: a boolean for `confirm` and `authorize`,
+---the code for `pin` and `passkey`; `show` is a code to type on the device.
+---`bluetooth.cancel` gives it up. A device paired is trusted and connected.
+---None is done at the lock (`"locked"`).
+---@return sol.BluetoothState
+function sol.bluetooth() end
+
+---@class sol.Battery
+---@field id string
+---@field kind string `battery` for the machine's own, `mouse`, `keyboard`, `headset`, `phone` and the rest.
+---@field name string
+---@field machine boolean One the machine runs on, rather than a peripheral's.
+---@field level number 0.0 to 1.0.
+---@field coarse boolean The device says only low, normal, high or full, and `level` is a guess from it.
+---@field state "charging"|"discharging"|"empty"|"full"|"waiting"|"unknown"
+---@field charging boolean
+---@field timeToFull? number Seconds, when it is known.
+---@field timeToEmpty? number Seconds, when it is known.
+
+---@class sol.PowerState
+---@field available boolean Whether UPower or a power profiles service is there. With `false`, no other field is.
+---@field onBattery boolean
+---@field hasBattery boolean
+---@field level? number The machine's batteries as one, 0.0 to 1.0.
+---@field state string As a battery's, for all of them.
+---@field charging boolean
+---@field timeToFull? number
+---@field timeToEmpty? number
+---@field hasLid boolean
+---@field lidClosed boolean
+---@field profile? string The power profile in use.
+---@field profiles? string[] The ones there are: `power-saver`, `balanced`, `performance`.
+---@field degraded? string Why `performance` is held back, or empty.
+---@field batteries sol.Battery[] The machine's first, then peripherals'.
+
+---Batteries, the lid and the power profile (#167), from UPower and
+---power-profiles-daemon; followed from the first call, as `sol.network` is.
+---`sol.act("power.profile", { value = "power-saver" })` sets the profile.
+---@return sol.PowerState
+function sol.power() end
+
+---@class sol.BrightnessState
+---@field available boolean Whether there is a panel whose backlight can be set. With `false`, no other field is.
+---@field level? number The first panel's, 0.0 to 1.0.
+---@field panels { id: string, level: number, steps: integer }[]
+
+---The panel's backlight (#167); followed from the first call, as
+---`sol.network` is. `sol.act("brightness.set", { value = 0.4 })` sets it and
+---`{ by = 0.05 }` moves it, of every panel or the one `id` names; it may be
+---called every frame, and the newest level is the one that is set. A panel is
+---never turned all the way off. A monitor on a cable has no backlight here.
+---@return sol.BrightnessState
+function sol.brightness() end
+
+---@class sol.NightLightState
+---@field available boolean Whether a monitor here has a gamma table to warm it with.
+---@field on boolean The screens are warm, or on the way there.
+---@field byHand boolean Turned on or off by hand, until the schedule's next change.
+---@field scheduled boolean `enabled` in the configuration.
+---@field temperature number Kelvins at night.
+---@field day number Kelvins by day.
+---@field now number Kelvins now, in tens.
+---@field from? string The hour night starts, `"21:30"`.
+---@field to? string
+---@field others string[] The monitors another program has the colours of.
+
+---@class sol.NightLightOptions
+---@field enabled? boolean Warm the screens at night. `false` by default.
+---@field temperature? number Kelvins at night, 1000 to 10000. 4000 by default.
+---@field day? number Kelvins by day, while it is enabled. 6500, a screen as it is, by default.
+---@field from? string When night starts, local time, as `"21:30"`. With no `from` and `to` it is night for as long as it is enabled.
+---@field to? string When it ends.
+---@field ease_ms? number How long dusk and dawn take, from each hour. 30 minutes by default.
+---@field switch_ms? number How long turning it on or off by hand takes. 1000 by default.
+---@field patience_ms? number How long a step of dusk waits for a refresh with nothing to draw before it takes one. 60000 by default.
+
+---The night light (#69): with a table, `config.night_light`, which the shipped
+---`init.lua` hands over; with none, what it is now. It is set in the display's
+---own gamma table: no frame is drawn for it and no screenshot has it.
+---`sol.act("night_light.set", { on = true })` turns it on or off (or
+---`"toggle"`) until the schedule's next change, `on = "auto"` gives it back to
+---the schedule, and `temperature` sets how warm it is until the next reload.
+---@overload fun(): sol.NightLightState
+---@param options sol.NightLightOptions
+---@return nil
+function sol.night_light(options) end
+
+---@class sol.Inhibitor
+---@field id string
+---@field who string The program's own text, as is `why`.
+---@field why string
+---@field what string[] `sleep`, `shutdown`, `idle`, `handle-lid-switch` and the rest.
+---@field blocks boolean It is held off for as long as the program holds it, rather than delayed a moment.
+---@field pid integer
+
+---@class sol.SessionState
+---@field available boolean Whether logind is there. With `false`, no other field is.
+---@field canSuspend boolean
+---@field canHibernate boolean
+---@field canRestart boolean
+---@field canPowerOff boolean
+---@field inhibitors sol.Inhibitor[]
+
 ---@class sol.NotifyAction
 ---@field key string `default` for a click on the body.
 ---@field label string
@@ -1641,7 +1847,14 @@ function sol.qml(options) end
 ---`solium --tty --session`; nobody, for a `--tty` start by hand or a nested
 ---run, unless `SOLIUM_SESSION_BUS` names a bus to tell instead. The shipped
 ---`init.lua` calls it with `config.session`.
----@param options? sol.SessionOptions
+---
+---With no table it answers what may be done to the session now, and who holds
+---it off (#167), from logind, followed from the first call as `sol.network` is.
+---`sol.act` does it: `session.suspend`, `session.hibernate`,
+---`session.restart`, `session.power_off`, and `session.log_out`, which ends
+---Solium and is not done at the lock (`"locked"`).
+---@overload fun(): sol.SessionState
+---@param options sol.SessionOptions
 ---@return nil
 function sol.session(options) end
 
