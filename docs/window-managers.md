@@ -771,7 +771,12 @@ the second column are the WIT's.
 | `sol.release_pointer`, `sol.take_shortcuts_back` | `release-pointer`, `take-shortcuts-back` |
 | `sol.pane`, `sol.pane_values`, `sol.frame` | `decoration` for every window and `window-decoration` for one; `pane-values`; `frame-values` for one window |
 | `sol.surface` | `surface`, with its `properties`; `surface-gone` |
+| `sol.window` | `scene-window`, `scene-window-gone`, and its scene's `surface-action` events |
+| `sol.morph` | `window-morph`; with a table, `configure` with `morph` |
+| `sol.private` | `private` |
 | `sol.status` | `status` |
+| `sol.publish` | `publish` |
+| `sol.answer` | The event `scene-asked`, and `answer-scene` |
 | `sol.act` | `act`, and the event `attempts-settled` |
 | `sol.notify` | `notify`, and the events `notify-action` and `notify-forget` |
 | `sol.spawn`, `sol.run` | `spawn`, `run-detached`, `run`, and the event `runs` |
@@ -784,7 +789,7 @@ the second column are the WIT's.
 | `sol.reload`, `sol.quit` | `reload`, `quit` |
 | `sol.effects` | `configure` with `effects`: the settings, `on`, which is what plays on a window as it opens, closes, moves and changes size, and the rules with their params |
 | `sol.monitors{}`, `sol.workspaces`, `sol.workspaces_offered`, `sol.output_management` | `configure` with `monitors` (a virtual monitor is a row with `virtual` in it), `workspaces`, `workspaces_offered`, `output_management` |
-| `sol.input`, `sol.idle`, `sol.lock`, `sol.layer_shell`, `sol.frames`, `sol.toplevels`, `sol.x11`, `sol.focus_mode`, `sol.pane_build`, `sol.pane_change`, `sol.loading`, `sol.client_sizes`, `sol.resize`, `sol.fullscreen`, `sol.cursor_theme`, `sol.startup`, `sol.auto_reload`, `sol.files`, `sol.wm`, `sol.qml`, `sol.session` | `configure` with the section of that name |
+| `sol.input`, `sol.clipboard`, `sol.idle`, `sol.lock`, `sol.layer_shell`, `sol.frames`, `sol.toplevels`, `sol.x11`, `sol.focus_mode`, `sol.pane_build`, `sol.pane_change`, `sol.loading`, `sol.client_sizes`, `sol.resize`, `sol.fullscreen`, `sol.cursor_theme`, `sol.startup`, `sol.auto_reload`, `sol.files`, `sol.wm`, `sol.qml`, `sol.session` | `configure` with the section of that name |
 | `sol.keyboard{}`, `sol.notifications{}`, `sol.audio{}`, `sol.tray{}`, `sol.media{}`, `sol.night_light{}` | `configure` with the section of that name |
 | `sol.drag_and_drop` | `configure` with `drag`, and the event `drag-and-drop` |
 | `sol.debug_mode` | `debug`, in `hello` |
@@ -796,6 +801,7 @@ And what the protocol has no word for, with the reason:
 | `sol.matcher` | Window rules are the window manager's: it has every window's row, and says what becomes of one with the commands above. An effect's rules are matched by the compositor, and are in `effects` |
 | `sol.focus_direction`, `sol.move_direction` | Which window lies that way is a layout's to say. They tell the configuration's own listeners |
 | `sol.solve` | The arithmetic of a tree of boxes, for a layout that wants the answer before it lands. The compositor solves every tree it is given; `solium_wm_protocol::space` is the same in Rust |
+| `sol.list` | Marks a table as a list as its JSON is written, which a language with lists of its own has no need of |
 | `sol.focus_source` | The cause of the event being handled, which is in the event |
 | `sol.bound`, `sol.unknown` | What this configuration has bound, and a setting of it nothing reads |
 | `sol.run_defaults` | What its `sol.run` fills in. A `run` command says its own |
