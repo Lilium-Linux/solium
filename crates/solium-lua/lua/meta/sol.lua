@@ -302,12 +302,13 @@
 ---packed (a word param cannot blend between two presents and is refused).
 ---@class sol.Deform
 ---@field effect string An effect folder's name, `"genie"` shipped; your copy in `~/.config/solium/effects/` is used instead. It must have a `mesh`. One nobody has is named by `sol.problems()`, and the window is drawn by `failed`.
----@field to { window: integer }|{ surface: string }|sol.Rect What the window is pulled into or drawn out of. A window or a surface is followed as it moves; a rect stays where it is. A surface on several monitors is the one on the window's own monitor.
+---@field to? { window: integer }|{ surface: string }|sol.Rect Left out, the window is bent where it is and held so, as `"curve"` is. What the window is pulled into or drawn out of. A window or a surface is followed as it moves; a rect stays where it is. A surface on several monitors is the one on the window's own monitor.
 ---@field axis? "auto"|"down"|"up"|"left"|"right" Which edge leads, the mesh's `t.axis`. `"auto"`, also when it is left out: the side the target lies on, picked when the window starts to move and kept for the flight.
 ---@field progress? number How far into `to`, the mesh's `t.progress`: 1, all the way, when it is left out, which is what one animates towards; 0 is the window where it is. `t.direction` is -1 for a present.
 ---@field seed? number A number in [0, 1) for the mesh's `t.seed`; 0 when it is left out.
 ---@field failed? "flat"|"hide" This present's own: what it draws when its mesh is refused or its folder is missing, the window undeformed or nothing of it; `effects.present.failed`'s when it is left out.
 ---@field on_reload? "flat"|"keep" This present's own: when a reload finds its folder changed while it plays, drawn flat for the rest of the move, or on the version it began with; a reload that leaves the folder as it was changes nothing. `effects.present.on_reload`'s when it is left out.
+---@field perspective? number How far away the viewer is, in logical pixels, for a mesh that answers a depth, 100 to 100000; `effects.perspective`'s when it is left out.
 ---@field spread? number The genie's param: how much of the window is in motion at once. 0 is rigid.
 
 ---Where `sol.place` puts a window.
@@ -776,6 +777,36 @@ function sol.problems() end
 ---@field keep_passes? integer Passes a shared result nobody reads is kept, 0 to 3600. Default 0.
 ---@field budget_mib? integer The most memory shared results may hold, 0 (no cap) to 4096 MiB; past it a part runs its whole chain, and a held result past a lowered cap is given back. Default 0.
 
+---What one of `effects.on`'s events plays: `false`, the plain motion; an
+---effect's name; a link, `{ "burn", duration = 800 }`, its effect's params
+---beside the name and these; or a list of entries, the later one that matches
+---winning.
+---@class sol.TransitionLink
+---@field [1] string The effect's name.
+---@field duration? number Milliseconds, 0 to 10000. The folder's when it is left out, a size change's glide's for `resize`; a `move` has none.
+---@field easing? string A curve's name; the folder's when it is left out.
+---@field axis? "down"|"up"|"left"|"right" Which edge leads, `sol_axis`. Default `"down"`.
+---@field bleed? number How far past the window its pixels draw; the folder's when it is left out.
+---@field perspective? number How far away the viewer is, in logical pixels; `effects.perspective`'s when it is left out.
+---@field stiffness? number `move` only: how hard the spring pulls the lag back. Default 420.
+---@field damping? number `move` only; critical for the stiffness when it is left out, which settles soonest without swinging past.
+---@field glide? boolean `move` only: sway the windows a layout glides too. Default `false`.
+
+---One of an event's entries.
+---@class sol.TransitionEntry
+---@field match? "*"|table Which windows, as a rule's `match` for the `pane` part; every one when it is left out.
+---@field effect string|sol.TransitionLink|false What is played on them.
+
+---@alias sol.Transition false|string|sol.TransitionLink|sol.TransitionEntry[]
+
+---What a window plays, in place of the plain motion, as it opens, closes, is
+---moved and changes size. Each is `false` when it is left out.
+---@class sol.TransitionsOptions
+---@field open? sol.Transition From the window's first frame, its loading scene included.
+---@field close? sol.Transition The layout moves at once and the application is asked at 190 ms, or as a shorter effect ends; one that refuses comes back through it.
+---@field move? sol.Transition While it is dragged: the effect reads `sol_grab` and `sol_lag`.
+---@field resize? sol.Transition When a layout, a maximise or a fullscreen changes its size: the effect may read `sol_old`.
+
 ---What `sol.effects` takes: the rules, and the engine's own numbers and
 ---policies beside them, each with its default. A key it does not know,
 ---`limits`, `present`, `xray` or `memo` given anything but a
@@ -788,6 +819,8 @@ function sol.problems() end
 ---@field load? string[] Effect folders to load with the configuration, before anything plays them: what your `sol.present` deforms will name, which nothing else names up front, so the first one finds its folder compiled rather than drawing the window flat. Each a folder's name; a bad one refuses the set.
 ---@field limits? { params?: integer } How many numbers a geometry or a pixels effect's params may be once packed (8 by default, 1 to 64); one with more is named by `sol.problems()`, never cut.
 ---@field present? { failed?: "flat"|"hide", on_reload?: "flat"|"keep" } What a `sol.present` deform draws when its mesh is refused or its folder is missing (`failed`: `"flat"`, the default, the window undeformed; `"hide"`, nothing of it), and when a reload finds its folder changed while it plays (`on_reload`: `"flat"`, the default, or `"keep"`, the version it began with; a reload that leaves the folder as it was changes nothing). A deform may say either for itself.
+---@field on? sol.TransitionsOptions|false What a window plays as it opens, closes, is moved and changes size. Nothing by default.
+---@field perspective? number How far away the viewer of a window bent in three dimensions is, in logical pixels, 100 to 100000. Default 1400.
 ---@field xray? sol.XrayOptions What T2 effects read as the backdrop.
 ---@field memo? sol.MemoOptions How a chain's backdrop-only part is shared per monitor.
 ---@field motion_hz? number How many times a second, at most, an effect's own steps for a part run again while only the part's place or size moves (a glide, a drag, a resize): a T2 effect's (the glass's refraction) as it moves, a T0 effect's (the shade) as it changes size. 0, the default, runs them on every pass the part moved on, so what shows through is where the part is on every frame. 10 to 1000 is a cap for a weak GPU: between runs the last result is drawn where the part is, stretched to its size, so what shows through lags the part by up to `1 / motion_hz` of its motion and is right again within that once it stops. A backdrop redrawn or new params run it at once.

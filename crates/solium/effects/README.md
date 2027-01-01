@@ -167,6 +167,95 @@ does from a rule without one: that rule's result is not kept, so the slot
 comes in as if it had held no rule. A third rule taking the slot part of
 the way through crossfades from the rule being crossfaded to.
 
+## When a window opens, closes, moves or changes size
+
+`effects.on` names what the compositor plays on a window's whole picture, its
+frame, its shadow and its open menus with it:
+
+```lua
+-- ~/.config/solium/user.lua
+return { effects = { on = {
+    open = { "fold", panels = 2 },
+    close = { "burn", duration = 800 },
+    resize = "crossfade",
+    move = "cloth",
+} } }
+```
+
+Each is a link as a rule writes it, a name or `{ "burn", its params }`, or
+`false`, which every one is until you say otherwise: the motion is then
+exactly what it is without any of this, and costs nothing. To play one on
+some windows only, write a list of entries; a `match` takes what a rule's for
+the `pane` part does (`app_id`, `title`, `focused`, `monitor`, `style` and
+the rest), and **the later entry that matches wins**:
+
+```lua
+close = {
+    { effect = "burn" },
+    { match = { app_id = "kitty" }, effect = { "fold", axis = "right" } },
+    { match = { app_id = "mpv" }, effect = false },   -- the plain fade
+},
+```
+
+A link gives the engine these beside its effect's own params. What it leaves
+out is the folder's, and then Solium's:
+
+| Key | What it is |
+|---|---|
+| `duration` | how long it plays, in milliseconds, up to 10000; a size change's is its glide's when nothing says. Not a move's, which lasts as long as its spring does |
+| `easing` | its curve, by name, as in [docs/animation.md](../../../docs/animation.md) |
+| `axis` | `down`, `up`, `left` or `right`: what `sol_axis` and `sol_phase` say; `down` when nothing does |
+| `bleed` | how far past the window its pixels draw |
+| `perspective` | how far away the viewer is, in logical pixels, for a mesh with depth; `effects.perspective`, 1400, when nothing says |
+| `stiffness`, `damping` | `move` only: the spring that pulls the lag back, 420 and whatever settles soonest without swinging past |
+| `glide` | `move` only: `true` sways the windows a layout glides as well, about their middle |
+
+An effect may be pixels alone (a `frag` and no `mesh`: the window stays where
+it is, and the frag draws in a picture `bleed` larger than it), a shape alone
+(a `mesh`), or both. It is told how far it has gone the same way each time:
+**`sol_progress` is 0 where the window is at rest and 1 at the far end**, so
+one folder both opens and closes.
+
+| Event | `sol_progress` | `sol_direction` | What else it reads |
+|---|---|---|---|
+| `open` | 1 to 0, from the window's first frame, its loading scene included | +1 | |
+| `close` | 0 to 1 | −1 | |
+| `resize` | 1, as it was, to 0, as it is | 0 | `sol_old(uv)`, the window from before, for a frag whose `inputs` are `["self", "old"]` |
+| `move` | how long the lag is against the window's diagonal | 0 | `sol_grab` and `sol_lag` |
+
+**A close does not wait for its effect.** The layout moves the other windows
+at once, the keyboard goes to the next one, and the application is asked to
+close 190 ms in, as without an effect, or as the effect ends if that is
+sooner; the effect plays on over the window's picture, live while the
+application draws and its last one once it has gone. A window whose own
+application closes it plays the same, whole. An application that refuses has
+its window back through the same effect, run back to none, and a close
+interrupted part of the way starts back from where it was.
+`close_landed` is sent when the effect has ended.
+
+**A size change waits for nothing.** The picture from before is taken on the
+change's first frame and held until the effect ends, and `sol_tex` is the
+window live. An edge dragged by hand is no size change here: it is under
+your hand on every frame.
+
+**A move is a spring.** `sol_grab` is where on the window it is held, and
+`sol_lag` how far behind that what hangs from it is, in pixels; the spring is
+worked out exactly for the time since the last frame, so it is the same at 60
+Hz and at 260, and is drawn on every frame. With no lag the window is drawn
+as any window; once it has settled no frame is asked for.
+
+One effect is drawn at a time: a `sol.present` with a `deform`, then an
+opening or a closing, then a size change, then a move. One whose shader does
+not compile, whose params do not bind or whose folder is missing is named on
+the overlay, and the plain motion is played in its place; one that fails part
+of the way goes on as the plain motion from where it was. `solium --check`
+binds each.
+
+Glass behind a window follows it through all of this: it is drawn on the same
+mesh, and a frag that takes some of the window away takes as much of the glass
+behind it. Solium finds out how much by running the frag once more on the
+glass's pixels, for a window that has any and only while it plays.
+
 ## Tiers
 
 What a rule's chain reads decides what it costs, and which tier it is in. The
@@ -518,6 +607,9 @@ error at its line.
 | `sol_content`, `sol_to_content(uv)`, `sol_to_uv(px)`, `sol_sdf_rrect(px, size, radii)` | the part's rectangle inside the box the pass draws, the maps between `uv` and the part's pixels, and the rounded-box distance itself |
 | `sol_box_px`, `sol_radii` | the box the pass draws, in pixels, and the part's four corner radii in pixels, top-left, top-right, bottom-left and bottom-right, which `sol_sdf` rounds it by |
 | `sol_progress`, `sol_clamped`, `sol_direction`, `sol_seed`, `sol_time` | in a transition: its progress, which a spring may carry past 1; the same clamped to 0..1; +1 arriving, −1 leaving, 0 resizing; a random number fixed for the transition; seconds |
+| `sol_old(uv)` | in the warp, for an effect whose `inputs` are `["self", "old"]`: the window as it was before its size changed, stretched over the window as it is |
+| `sol_grab`, `sol_lag` | in the warp, of a window being moved: where it is held, in its unit square, and how far behind that the rest hangs, in pixels |
+| `sol_axis`, `sol_phase(uv)` | in the warp, as a `.vert` reads them; `sol_phase` takes the window's own square, `sol_phase(sol_to_pane(uv))` |
 | `sol_part`, `sol_to_pane(uv)` | in the warp, the part of the window's unit square the picture is, `(u0, v0, u1, v1)` (the window's own, grown by what its style's layers paint past it, or a menu's past it), and `uv` taken to the window's own square, so noise drawn in it runs on across a window and its menus; in a pass the whole square |
 | `sol_noise(p)`, `sol_hash(p)` | value noise, and the hash in [0, 1) it is made from |
 
@@ -564,6 +656,7 @@ the engine's to declare:
 | `sol_progress`, `sol_clamped` | how far the effect has gone: 0 where the window rests, 1 at the far end, which a spring may carry past; the same clamped to 0..1 |
 | `sol_direction` | +1 arriving, −1 leaving, 0 resizing |
 | `sol_axis` | which way the window is pulled: 0 down, 1 up, 2 left, 3 right |
+| `sol_grab`, `sol_lag` | where a window being moved is held, in its unit square, and how far what hangs from it is behind, in pixels: zero at rest, and in every other effect |
 | `sol_seed`, `sol_scale` | a number in [0, 1) fixed for one transition; the monitor's scale |
 | `p_<param>` | each param, as a frag reads it: a `float`, an `int` (a boolean is 0 or 1), or a `vec4` |
 | `sol_phase(uv)` | how far through the sweep along `sol_axis` the point at `uv` is, 0 leading and 1 following |
@@ -571,6 +664,48 @@ the engine's to declare:
 
 A `p_` name that is not a param, or a `sol_` name that is none of these, is
 an error at its line, with the one you probably meant, as in a `.frag`.
+
+### In three dimensions
+
+`sol_mesh` may return a `vec3` instead: `x` and `y` in the same logical
+pixels, and `z` how far the point has come toward the viewer, negative for
+into the screen. Solium projects it, from in front of the window's pivot, the
+viewer `perspective` pixels away (the link's or the deform's, or
+`effects.perspective`), and samples the window's picture with the perspective
+undone, so text on a panel leaning away stays straight:
+
+```glsl
+// A door hinged on its left edge.
+vec3 sol_mesh(vec2 uv) {
+    vec2 at = sol_at(sol_from, uv);
+    float across = at.x - sol_from.x;
+    float angle = radians(90.0) * sol_progress;
+    return vec3(sol_from.x + across * cos(angle), at.y, -across * sin(angle));
+}
+```
+
+At progress 0 every depth must be 0, as every point must be where the window
+is. A window that folds over itself draws what is nearer the viewer over what
+is farther, sorted by the mesh's triangles: two that pass through each other
+are not cut where they meet. A `sol.present` that tilts the window with a
+`perspective` of its own projects the depth by that one.
+
+### Clicks on a bent window
+
+The pointer and a finger land on what is drawn under them: Solium looks the
+point up in the mesh it drew last, and the window, its frame and its buttons
+are asked at the place on the flat window that was drawn there. A point the
+window has bent away from belongs to what shows there. What does not go
+through the mesh:
+
+- a press held while the window moves under it: the application goes on
+  hearing the pointer from where the press began, in a straight line;
+- an open menu of a bent window, which bends with it and is asked where it
+  would be flat;
+- the outside half of a resize border, which a bent window has none of;
+- `sol.window_at`, which goes by the window's rectangle;
+- a tilt by `rotate_x`, `rotate_y` or `rotate_z` alone, which is clicked
+  across its flat rectangle as ever.
 
 What the GPU placed is read back and checked before a point of it is drawn:
 every number finite, and every point inside a box four monitors wide and
@@ -589,7 +724,9 @@ the GPU's to stop, as a `.frag`'s is.
 
 `sol.present` plays one: `deform = { effect = "genie", to = …, progress =
 0.5 }` names the folder, its params beside it, and how far the window is
-pulled into `to` (`t.direction` is −1). A window whose application has not
+pulled into `to` (`t.direction` is −1). Without a `to` the window is bent
+where it is, and held so for as long as the present is: `deform = { effect =
+"curve", axis = "right", amount = 50 }`. A window whose application has not
 arrived yet is drawn through it too, its loading scene in the
 application's place, so a launch played as a deform has its shape from
 the first frame. Its grid is built once a frame
@@ -632,6 +769,11 @@ reaching past the window bends whatever lies beyond it with the window.
 
 | Folder | What it is |
 |---|---|
+| [`burn`](burn/README.md) | a fire eats the window away from the bottom up, with a glowing rim and embers past its edges; pixels alone, for `open` and `close` |
+| [`cloth`](cloth/README.md) | a window being moved hangs from where it is held and the rest follows softly, in three dimensions; for `move` |
+| [`crossfade`](crossfade/README.md) | the window from before its size changed fading into the window as it is; for `resize` |
+| [`curve`](curve/README.md) | the window bent round a cylinder by `amount` degrees and held so, in three dimensions; for `sol.present` |
+| [`fold`](fold/README.md) | the window folded up like a paper screen, in three dimensions; for `open` and `close` |
 | [`blur`](blur/README.md) | a dual Kawase blur, `passes` halvings and as many doublings back at `offset` texels; its input is the backdrop, what is behind the part from xray, or the part's own pixels with `source = "self"` |
 | [`genie`](genie/README.md) | the window pulled into its target like a sheet through a letterbox, the edge nearest the target first, `spread` drawing the tail out behind it; a geometry effect, held to Solium's Rust genie within 10⁻⁹ |
 | [`glass`](glass/README.md) | liquid glass, dark by default: the backdrop blurred and veiled, bent round the part's rounded edge across a rim, with a highlight along the edges facing the light; the `glass` pane style puts it behind every window it frames |
