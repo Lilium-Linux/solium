@@ -187,6 +187,15 @@ message TextField {
   optional Rect caret = 2;
   // Whether the window is drawn in a frame of the compositor's.
   bool framed = 3;
+  // What the field is for, as its application says: `normal`,
+  // `alpha`, `digits`, `number`, `phone`, `url`, `email`, `name`,
+  // `password`, `pin`, `date`, `time`, `datetime` or `terminal`.
+  string purpose = 4;
+  // What the application says about typing in it: any of
+  // `completion`, `spellcheck`, `auto_capitalization`, `lowercase`,
+  // `uppercase`, `titlecase`, `hidden_text`, `sensitive_data`,
+  // `latin` and `multiline`.
+  repeated string hints = 5;
 }
 
 // Something wrong in an effect, a rule or the configuration: what the
@@ -1576,6 +1585,11 @@ message Command {
     // of that name on its monitor as one body, and goes back into it as
     // it closes or is minimized. Forgotten with the window.
     WindowMorph window_morph = 76;
+    // Type text into the focused text field, through `text-input-v3`;
+    // with no such field, as in an X11 window, press the keys that type
+    // each character in the live keymap, and say in the log what none
+    // types. Nothing behind the lock.
+    string type_text = 77;
   }
 }
 
@@ -2112,8 +2126,10 @@ message Event {
     // `unlocked`.
     string lock_changed = 10;
     // The focused text field changed: `field` when one took the
-    // keyboard, `caret` when its caret moved, `framed` when its
-    // window started or stopped being drawn in a frame.
+    // keyboard, or its kind changed, `caret` when its caret moved,
+    // `framed` when its window started or stopped being drawn in a
+    // frame, and `gone` when there is no field any more, disabled or
+    // left by the keyboard.
     string text_input = 11;
     // A window asked to be brought forward: its id, and why, `launch`
     // when an application already running answered a launch with a

@@ -485,6 +485,9 @@ pub(crate) struct Solium {
     /// Registers `zwp_text_input_manager_v3`, and holds every text field and
     /// its caret: `text_input::tests::an_enabled_field_has_its_caret_in_the_global_space`.
     pub(crate) text_inputs: crate::text_input::TextInputs,
+    /// `zwp_input_method_v2`: the input method bridged to those fields:
+    /// `input_method::tests::an_input_method_types_into_the_focused_field`.
+    pub(crate) input_methods: crate::input_method::InputMethods,
 
     /// Registers `ext_session_lock_manager_v1`: the lock screen. See `lock.rs`.
     pub(crate) session_lock_state: SessionLockManagerState,
@@ -1721,6 +1724,7 @@ impl Solium {
             compose: crate::compose::Compose::default(),
             keyboard_told: crate::keyboard_change::Told::default(),
             text_inputs: crate::text_input::TextInputs::new(&display_handle),
+            input_methods: crate::input_method::InputMethods::new(&display_handle),
             session_lock_state: crate::lock::state(&display_handle),
             lock: None,
             lock_told: "unlocked",
@@ -2334,6 +2338,16 @@ impl Solium {
                 // is the closure that would have to learn about several.
                 |_, _| Some(output.clone()),
                 |_, _| smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
+            );
+        }
+        for surface in self.input_methods.popups() {
+            smithay::desktop::utils::take_presentation_feedback_surface_tree(
+                surface,
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |_, _| {
+                    smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty()
+                },
             );
         }
         feedback

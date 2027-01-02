@@ -9,7 +9,7 @@ use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Display;
 use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool,
     wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
@@ -40,6 +40,11 @@ struct Client {
     /// Every size an `xdg_toplevel.configure` told, with the toplevel's id:
     /// what [`Desk::answer`] commits.
     sizes: Vec<(wayland_client::backend::ObjectId, i32, i32)>,
+    /// What the text input was told, but for `enter` and `leave`.
+    heard: Vec<String>,
+    /// Every key its keyboard was sent: the evdev code, and whether it went
+    /// down.
+    keys: Vec<(u32, bool)>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Client {
@@ -89,7 +94,49 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for Client {
                     .told
                     .push((false, wayland_client::Proxy::id(&surface).protocol_id()));
             }
+            zwp_text_input_v3::Event::PreeditString {
+                text,
+                cursor_begin,
+                cursor_end,
+            } => state.heard.push(format!(
+                "preedit:{}:{cursor_begin}:{cursor_end}",
+                text.unwrap_or_default()
+            )),
+            zwp_text_input_v3::Event::CommitString { text } => state
+                .heard
+                .push(format!("commit:{}", text.unwrap_or_default())),
+            zwp_text_input_v3::Event::DeleteSurroundingText {
+                before_length,
+                after_length,
+            } => state
+                .heard
+                .push(format!("delete:{before_length}:{after_length}")),
+            zwp_text_input_v3::Event::Done { serial } => {
+                state.heard.push(format!("done:{serial}"));
+            }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: wayland_client::WEnum::Value(way),
+            ..
+        } = event
+        {
+            state
+                .keys
+                .push((key, way == wl_keyboard::KeyState::Pressed));
         }
     }
 }
@@ -217,6 +264,42 @@ impl Desk {
         self.queue
             .blocking_dispatch(&mut self.client)
             .expect("reading the events");
+    }
+
+    /// Another client's end of a connection to the same compositor.
+    pub(crate) fn join(&mut self) -> UnixStream {
+        let (server, client) = UnixStream::pair().expect("a socketpair");
+        self.display
+            .handle()
+            .insert_client(server, std::sync::Arc::new(ClientState::default()))
+            .expect("inserting another client");
+        client
+    }
+
+    /// Serve what the joined clients have sent, as [`Self::pump`] does.
+    pub(crate) fn serve(&mut self) {
+        self.display
+            .dispatch_clients(&mut self.state)
+            .expect("dispatching");
+        self.state.settle_text_input();
+        self.display.flush_clients().expect("flushing the events");
+    }
+
+    /// The client's keyboard, for the keys it is sent.
+    pub(crate) fn keyboard(&mut self) {
+        let seat = self.client.seat.clone().expect("wl_seat bound");
+        seat.get_keyboard(&self.qh, ());
+        self.pump();
+    }
+
+    /// What the text input has been told since the last time this was asked.
+    pub(crate) fn heard(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.client.heard)
+    }
+
+    /// The keys the client has been sent since the last time this was asked.
+    pub(crate) fn keys(&mut self) -> Vec<(u32, bool)> {
+        std::mem::take(&mut self.client.keys)
     }
 
     /// A window, 200 by 100, with the server's `Window` for it.

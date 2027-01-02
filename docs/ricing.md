@@ -788,8 +788,9 @@ Russian puts `.` where `us` has `/`, so on Russian that key is `super+period`.
 
 `variant` takes one per layout in the same order, blank for plain:
 `layout = "us,ua", variant = ",dvorak"` is ordinary US and Ukrainian Dvorak.
-`options` also carries `compose:ralt`, which is the nearest thing to an input
-method until [#26](https://github.com/Lilium-Linux/solium/issues/26) lands.
+`options` also carries `compose:ralt`, for the odd character without an input
+method; for one, or an on-screen keyboard, see
+[below](#an-on-screen-keyboard-or-an-input-method).
 
 Leaving a name out means "whatever the session already said": an empty name
 makes xkbcommon read `XKB_DEFAULT_LAYOUT` and its siblings, which is where a
@@ -829,8 +830,9 @@ change, however it changed, and never ordinary typing, nor what is pressed at
 the lock screen. QML reads the same as the `Keyboard` singleton, in a hosted
 scene and a pane style alike. `sol.on("text_input", function(field, why) end)`
 hears the focused text field: `why` is `"field"` when one is enabled or
-focused, `"caret"` when its caret moves and `"framed"` when its window goes
-fullscreen or comes back. A caret that moves twice before the next frame is
+focused, `"caret"` when its caret moves, `"framed"` when its window goes
+fullscreen or comes back and `"gone"` when there is no field any more, with
+`field` `nil`. A caret that moves twice before the next frame is
 told once, where it ended up.
 
 ### Giving shortcuts to a client
@@ -929,6 +931,86 @@ module, which a copy cannot replace yet
 ([#88](https://github.com/Lilium-Linux/solium/issues/88)). To have none,
 write `keyboard = { indicator = false }` in `user.lua`; a whole `init.lua` of
 your own can instead leave out `require("keyboard_indicator")`.
+
+### An on-screen keyboard or an input method
+
+Solium speaks `text-input-v3` to applications, and `input-method-v2` and
+`virtual-keyboard` to keyboards and input methods written by others, such as
+Squeekboard, wvkbd and Fcitx5. Both let a program type for you
+and read what you type, so they are off until programs may use the first seat:
+
+```lua
+seats = { programs = true },
+```
+
+The same setting lets an agent or a remote desktop move your pointer
+([below](#an-agent-at-your-desktop)). Then start one, for example from a
+binding, or when the configuration loads, guarded so that a reload does not
+start a second:
+
+```lua
+sol.spawn("sh", "-c", "pgrep -x wvkbd-mobintl >/dev/null || exec wvkbd-mobintl")
+```
+
+An input method's candidate list is drawn at the caret and kept on the
+monitor. While it holds the keyboard, which it may only while a text field is
+enabled, your bindings still come first. A
+password or PIN field gets its keys directly, past the input method, which is
+not given the field's text either; behind the lock screen an input method does
+nothing at all, and neither it nor `sol.type` can type there.
+
+**A keyboard of your own** needs no `seats` setting: it is a scene, and
+`sol.type(text)` types any text into the focused field, whatever the layout.
+Where there is no text field, as in an X11 window, it presses the keys that
+type each character in your keymap instead.
+
+```lua
+sol.surface("keys", { scene = "keys.qml", layer = "overlay",
+                      on = "primary", interactive = true })
+
+sol.on("surface", function(surface, action, data)
+    if surface ~= "keys" then return end
+    if action == "text" then sol.type(data.text) end
+    if action == "key" then sol.press(nil, { key = data.key }) end
+end)
+```
+
+`~/.config/solium/qml/keys.qml`, which takes only the presses on its keys:
+
+```qml
+import QtQuick
+import Solium
+
+Item {
+    Row {
+        anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+        spacing: 8
+        Repeater {
+            model: ["ä", "é", "ß", "€", "BackSpace", "Return"]
+            delegate: Rectangle {
+                id: cap
+                required property string modelData
+                readonly property bool named: modelData.length > 1
+                width: named ? 140 : 72
+                height: 72
+                radius: 10
+                color: "#303030"
+                Text { anchors.centerIn: parent; text: cap.modelData; color: "white" }
+                TapHandler {
+                    onTapped: cap.named ? Solium.send("key", { key: cap.modelData })
+                                        : Solium.send("text", { text: cap.modelData })
+                }
+            }
+        }
+    }
+}
+```
+
+To show it only while there is something to type into, declare the surface from
+`sol.on("text_input", function(field, why) end)` and remove it with
+`sol.surface("keys", false)` when `why` is `"gone"`. `field.purpose` says what
+the field is for, `"number"`, `"email"` or `"password"` among others, for a
+layout to match.
 
 ### Your monitors
 

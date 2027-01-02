@@ -165,6 +165,8 @@
 ---no caret.
 ---@class sol.TextField
 ---@field window integer The window's id, as `sol.windows()` gives it.
+---@field purpose "normal"|"alpha"|"digits"|"number"|"phone"|"url"|"email"|"name"|"password"|"pin"|"date"|"time"|"datetime"|"terminal" What the application says the field is for; `"normal"` when it says nothing. A keyboard of your own shows digits for `"digits"`, `"number"`, `"pin"` and `"phone"`.
+---@field hints string[] What it says about typing there: any of `"completion"`, `"spellcheck"`, `"auto_capitalization"`, `"lowercase"`, `"uppercase"`, `"titlecase"`, `"hidden_text"`, `"sensitive_data"`, `"latin"` and `"multiline"`.
 ---@field framed boolean Whether the window is drawn in a frame of the compositor's, or will be once its frame is built, so its pane style's layers are drawn with it. False for a window drawn bare: fullscreen, or every window under the pane style `"none"`.
 ---@field x? number The caret's rectangle, where it is drawn: its window's place and scale on screen are in it, presentation transforms included.
 ---@field y? number
@@ -698,7 +700,7 @@
 ---| "monitors" # The monitors came, went or changed size, or were announced at startup or after a reload: `()`.
 ---| "restore" # These scripts replaced a running session's, after a reload and never at startup: `()`.
 ---| "problems" # The problems changed: something broke, or a reload mended it: `()`. `sol.problems()` answers what they are now. Told once a change, after the frame that found it.
----| "text_input" # The focused text field changed: `(field, why)`, `field` being what `sol.text_input()` answers at that moment and `why` what changed -- `"field"`, one was enabled, or focused again by its window getting the keyboard back; `"caret"`, its client moved its caret; `"framed"`, its window started or stopped being drawn in a frame, as one going fullscreen does. Told at most once a pass of the event loop, before the frame is drawn, as the most that changed: a caret moved twice since the last frame is told once, where it is now, and a field enabled and then given its caret, as kitty gives it with its first key, is told once as `"field"`. A window moving with its field in it is not told. A field disabled, or its window losing the keyboard, is not told: `sol.text_input()` answers `nil` from then on, and `field` is never `nil` here.
+---| "text_input" # The focused text field changed: `(field, why)`, `field` being what `sol.text_input()` answers at that moment and `why` what changed -- `"field"`, one was enabled, focused again by its window getting the keyboard back, or changed its purpose or hints; `"gone"`, there is no field any more, disabled or left by the keyboard, and `field` is `nil`; `"caret"`, its client moved its caret; `"framed"`, its window started or stopped being drawn in a frame, as one going fullscreen does. Told at most once a pass of the event loop, before the frame is drawn, as the most that changed: a caret moved twice since the last frame is told once, where it is now, and a field enabled and then given its caret, as kitty gives it with its first key, is told once as `"field"`. A window moving with its field in it is not told. `field` is `nil` only for `"gone"`.
 ---| "keyboard" # The live layout, Caps Lock or Num Lock changed, by a key or by `sol.keyboard{ ... }`: `(state, changed)`, `state` being what `sol.keyboard()` answers now and `changed` `"layout"`, `"caps"` or `"num"`. Never for ordinary typing, a new keymap or a configuration starting, nor while the session is locked: what is pressed at the lock screen is the lock screen's, and a lock screen that wants a Caps Lock warning draws its own. A change a `keyboard` listener makes is not told back to it.
 ---| "lock" # The session's lock changed: `(state)`, `"locking"` while Solium's own lock comes down over the desktop (`lock.enter_ms`), `"locked"`, `"unlocking"` while it goes (`lock.exit_ms`), and `"unlocked"` once it has gone; a lock with nothing to play, a lock client's or one taken before sleep, is `"locked"` and `"unlocked"` alone. Each told once. Nothing else of the lock: not who holds it, nothing typed at it. For a configuration that moves with the lock, as the shipped bar puts its clock away while the lock's flies out of it.
 
@@ -782,8 +784,8 @@ function sol.keyboard(options) end
 ---Kept by the `text-input-v3` protocol: an application with a text field
 ---focused says so, and says where its caret is. Applications that do not
 ---speak it, and X11 ones, never have one. `sol.on("text_input", ...)` hears a
----field being enabled or focused, its caret moving, and its window being
----framed or left bare.
+---field being enabled or focused, its caret moving, its window being
+---framed or left bare, and it going away.
 ---@return sol.TextField|nil
 function sol.text_input() end
 
@@ -2075,6 +2077,18 @@ function sol.warp(target, warp) end
 ---@return nil
 function sol.press(id, spec) end
 
+---Type `text` into the focused text field, any text the application takes,
+---whatever the keyboard's layout: it is committed through `text-input-v3`.
+---With no such field -- an X11 window, or an application without
+---text-input -- the keys that type each character in the live keymap are
+---pressed instead, with Shift and AltGr as they need, and a character no key
+---types is left out and said in the log. Nothing is typed while the session
+---is locked. For a keyboard of your own, such as one drawn in QML; Enter,
+---Backspace and the arrows are `sol.press`'s.
+---@param text string
+---@return nil
+function sol.type(text) end
+
 ---What the handler running now is answering, in the `"focus"` event's words:
 ---what a `sol.focus` made here would be told with. For a policy that acts
 ---where no window takes the keyboard, as `lua/workspaces.lua` does for a
@@ -2864,7 +2878,7 @@ function sol.unknown(key, meant) end
 ---@overload fun(event: "frame", handler: fun(id: integer, name: string, data: any))
 ---@overload fun(event: "direction", handler: fun(verb: "focus"|"move", dir: "left"|"right"|"up"|"down"))
 ---@overload fun(event: "layout"|"monitors"|"restore"|"problems", handler: fun())
----@overload fun(event: "text_input", handler: fun(field: sol.TextField, why: "field"|"caret"|"framed"))
+---@overload fun(event: "text_input", handler: fun(field: sol.TextField|nil, why: "field"|"caret"|"framed"|"gone"))
 ---@overload fun(event: "keyboard", handler: fun(state: sol.KeyboardState, changed: "layout"|"caps"|"num"))
 ---@overload fun(event: "notification", handler: fun(n: sol.Arrival): { banner?: boolean, keep?: boolean }|nil)
 ---@overload fun(event: "notifications", handler: fun(event: sol.NotificationEvent))

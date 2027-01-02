@@ -38,6 +38,7 @@ pub fn reaches_past_the_lock(command: &Command) -> bool {
         | C::FocusByHand(_)
         | C::Private(_)
         | C::Press(_)
+        | C::TypeText(_)
         | C::Place(_)
         | C::Unplace(_)
         | C::Arrange(_)

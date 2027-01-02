@@ -330,8 +330,10 @@ interface messages {
         /// `unlocked`.
         lock-changed(string),
         /// The focused text field changed: `field` when one took the
-        /// keyboard, `caret` when its caret moved, `framed` when its
-        /// window started or stopped being drawn in a frame.
+        /// keyboard, or its kind changed, `caret` when its caret moved,
+        /// `framed` when its window started or stopped being drawn in a
+        /// frame, and `gone` when there is no field any more, disabled or
+        /// left by the keyboard.
         text-input(string),
         /// A window asked to be brought forward: its id, and why, `launch`
         /// when an application already running answered a launch with a

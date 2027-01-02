@@ -162,6 +162,7 @@ fn runtime(command: wire::Command) -> Result<crate::script::Command, String> {
             Command::SetFullscreen { id, on, monitor }
         }
         W::Unfocus => Command::Unfocus,
+        W::TypeText(text) => Command::TypeText(text),
         W::Border(border) => a_border(border)?,
         W::DragHold(wire::WindowFlag { id, on: held }) => Command::DragHold { id, held },
         W::ResizeHold(wire::WindowFlag { id, on: held }) => Command::ResizeHold { id, held },

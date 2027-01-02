@@ -58,6 +58,7 @@ mod icon;
 mod idle;
 mod image_copy;
 mod input;
+mod input_method;
 mod json;
 mod keyboard_change;
 mod keyed;

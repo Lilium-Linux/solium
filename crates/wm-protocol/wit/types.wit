@@ -152,6 +152,15 @@ interface types {
         caret: option<rect>,
         /// Whether the window is drawn in a frame of the compositor's.
         framed: bool,
+        /// What the field is for, as its application says: `normal`,
+        /// `alpha`, `digits`, `number`, `phone`, `url`, `email`, `name`,
+        /// `password`, `pin`, `date`, `time`, `datetime` or `terminal`.
+        purpose: string,
+        /// What the application says about typing in it: any of
+        /// `completion`, `spellcheck`, `auto_capitalization`, `lowercase`,
+        /// `uppercase`, `titlecase`, `hidden_text`, `sensitive_data`,
+        /// `latin` and `multiline`.
+        hints: list<string>,
     }
 
     /// Something wrong in an effect, a rule or the configuration: what the

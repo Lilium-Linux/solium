@@ -171,11 +171,10 @@ pub(crate) fn surface_taking(
     on(&map, layer).find_map(|surface| {
         let geometry = map.layer_geometry(surface)?;
         let flat = lands(surface)?;
-        surface
-            .surface_under(
-                flat - geometry.loc.to_f64(),
-                smithay::desktop::WindowSurfaceType::ALL,
-            )
+        let within = flat - geometry.loc.to_f64();
+        // An input method's popup at a field of this surface is over it.
+        crate::input_method::popup_under(surface.wl_surface(), within, (0, 0).into())
+            .or_else(|| surface.surface_under(within, smithay::desktop::WindowSurfaceType::ALL))
             // The subsurface's offset is within the layer surface, so the
             // layer's own position has to be added back. Returning `point -
             // offset` here instead -- the surface-local point in place of the

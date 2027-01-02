@@ -767,7 +767,7 @@ the second column are the WIT's.
 | `sol.close`, `sol.toggle_fullscreen`, `sol.toggle_maximize` | `close`, `toggle-fullscreen`, `toggle-maximize` |
 | `sol.minimize`, `sol.unminimize`, `sol.show_minimized` | `minimize`, `unminimize`, `show-minimized` |
 | `sol.drag_hold`, `sol.drag_grip`, `sol.resize_hold` | `drag-hold`, `drag-grip`, `resize-hold` |
-| `sol.touch`, `sol.click`, `sol.press`, `sol.grab_input` | `touch`, `click`, `press`, `grab` |
+| `sol.touch`, `sol.click`, `sol.press`, `sol.type`, `sol.grab_input` | `touch`, `click`, `press`, `type-text`, `grab` |
 | `sol.release_pointer`, `sol.take_shortcuts_back` | `release-pointer`, `take-shortcuts-back` |
 | `sol.pane`, `sol.pane_values`, `sol.frame` | `decoration` for every window and `window-decoration` for one; `pane-values`; `frame-values` for one window |
 | `sol.surface` | `surface`, with its `properties`; `surface-gone` |

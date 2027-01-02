@@ -414,6 +414,62 @@ pub(crate) fn keycode_of(state: &mut Solium, keysym: Keysym) -> Option<Keycode> 
     })
 }
 
+/// How a character is typed on the live keymap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stroke {
+    /// The layout it is in, to be made the live one while it is pressed.
+    pub(crate) layout: Layout,
+    pub(crate) code: Keycode,
+    /// The modifier keys held for it, in the order they go down.
+    pub(crate) held: Vec<Keycode>,
+}
+
+/// The keys that type `keysym`, with the locks as they are: in the active
+/// layout when it can, else in another of the keymap's, and with as few of
+/// Shift and AltGr held as do. For `type-text` where there is no text field.
+/// `tests::what_is_typed_by_keys_is_found_with_its_modifiers_and_its_layout`.
+#[expect(unsafe_code, reason = "a state of smithay's xkb keymap to try keys on")]
+pub(crate) fn stroke_of(state: &mut Solium, keysym: Keysym) -> Option<Stroke> {
+    let shift = keycode_of(state, Keysym::Shift_L);
+    let level3 = keycode_of(state, Keysym::ISO_Level3_Shift);
+    let keyboard = state.seat.get_keyboard()?;
+    let locked = keyboard.modifier_state().serialized.locked;
+    keyboard.with_xkb_state(state, |context| {
+        let xkb = context.xkb().lock().ok()?;
+        // SAFETY: the keymap is borrowed under the lock, and the states made
+        // of it here are gone before it is.
+        let keymap = unsafe { xkb.keymap() };
+        let active = xkb.active_layout();
+        let mut layouts: Vec<Layout> = vec![active];
+        layouts.extend(xkb.layouts().filter(|layout| *layout != active));
+        let mut holds: Vec<Vec<Keycode>> = vec![Vec::new()];
+        holds.extend(shift.map(|shift| vec![shift]));
+        holds.extend(level3.map(|level3| vec![level3]));
+        holds.extend(shift.zip(level3).map(|(shift, level3)| vec![shift, level3]));
+        for layout in layouts {
+            for held in &holds {
+                let mut tried = smithay::input::keyboard::xkb::State::new(keymap);
+                tried.update_mask(0, 0, locked, 0, 0, layout.0);
+                for &code in held {
+                    tried.update_key(code, smithay::input::keyboard::xkb::KeyDirection::Down);
+                }
+                // The keys a keyboard has, which stop at KEY_MAX, 0x2ff.
+                if let Some(code) = (9..=0x2ff + 8)
+                    .map(Keycode::new)
+                    .find(|&code| tried.key_get_one_sym(code) == keysym)
+                {
+                    return Some(Stroke {
+                        layout,
+                        code,
+                        held: held.clone(),
+                    });
+                }
+            }
+        }
+        None
+    })
+}
+
 /// Each layout's short name, as xkb's own rules file gives it in its
 /// `shortDescription`, upper-cased: "EN", "RU".
 /// `tests::a_layouts_short_name_is_the_one_xkbs_rules_give_it`.

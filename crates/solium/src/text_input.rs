@@ -33,23 +33,22 @@
 //! is connected (`text_input_handle.rs`, "discarding text-input request
 //! without IME running"), sends `enter` only once there is one, and hands the
 //! cursor rectangle to the input method's popup and to nobody else. With no
-//! input method, which is Solium today, a client could never enable a field
-//! and its caret would never be known. So the protocol is answered here, from
-//! the generated bindings, and it is small: text-input focus follows the
-//! keyboard (`enter` and `leave`), and the rest is three double-buffered
-//! requests. No text is ever sent to a client: that needs an input method,
-//! which is #26's other half, and would be bridged to these same objects.
+//! input method, a client could never enable a field and its caret would never
+//! be known. So the protocol is answered here, from the generated bindings:
+//! text-input focus follows the keyboard (`enter` and `leave`), and the rest
+//! is double-buffered requests. An input method is bridged to these same
+//! objects by `crate::input_method`.
 
 use smithay::{
     desktop::{PopupManager, Window, find_popup_root_surface},
     reexports::{
         wayland_protocols::wp::text_input::zv3::server::{
             zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
-            zwp_text_input_v3::{self, ZwpTextInputV3},
+            zwp_text_input_v3::{self, ChangeCause, ContentHint, ContentPurpose, ZwpTextInputV3},
         },
         wayland_server::{
-            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
-            backend::{ClientId, GlobalId},
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+            backend::{ClientId, GlobalId, ObjectId},
             protocol::wl_surface::WlSurface,
         },
     },
@@ -95,6 +94,10 @@ pub(crate) struct TextInputs {
 pub(crate) enum Why {
     /// The field's caret moved, as its client says it.
     Caret,
+    /// There is no field any more: it was disabled, or its window lost the
+    /// keyboard. Never owed: [`Solium::settle_text_input`] finds it out.
+    /// `crate::input_method::tests::a_field_going_away_is_told_as_gone`.
+    Gone,
     /// The field's window started or stopped being drawn in a frame.
     Framed,
     /// A field was enabled, or enabled again on its window getting the
@@ -106,6 +109,7 @@ impl Why {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Caret => "caret",
+            Self::Gone => "gone",
             Self::Framed => "framed",
             Self::Field => "field",
         }
@@ -125,6 +129,102 @@ struct Instance {
     /// The surface it was sent `enter` for and not yet `leave`. Requests from
     /// an object that has none are ignored, as the protocol says.
     entered: Option<WlSurface>,
+    /// Every `commit` it has sent, which is the serial `done` answers with.
+    commits: u32,
+    /// How many of them enabled it: each is a field anew.
+    epoch: u32,
+    /// The text around the caret, with the caret's and the anchor's byte
+    /// offsets in it, when the client says.
+    surrounding: Option<(String, i32, i32)>,
+    cause: ChangeCause,
+    content: Content,
+}
+
+/// What kind of field a client says it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Content {
+    pub(crate) hints: ContentHint,
+    pub(crate) purpose: ContentPurpose,
+}
+
+impl Default for Content {
+    fn default() -> Self {
+        Self {
+            hints: ContentHint::empty(),
+            purpose: ContentPurpose::Normal,
+        }
+    }
+}
+
+impl Content {
+    /// The purpose's name, as the window manager is told it.
+    pub(crate) fn purpose_name(self) -> &'static str {
+        match self.purpose {
+            ContentPurpose::Alpha => "alpha",
+            ContentPurpose::Digits => "digits",
+            ContentPurpose::Number => "number",
+            ContentPurpose::Phone => "phone",
+            ContentPurpose::Url => "url",
+            ContentPurpose::Email => "email",
+            ContentPurpose::Name => "name",
+            ContentPurpose::Password => "password",
+            ContentPurpose::Pin => "pin",
+            ContentPurpose::Date => "date",
+            ContentPurpose::Time => "time",
+            ContentPurpose::Datetime => "datetime",
+            ContentPurpose::Terminal => "terminal",
+            _ => "normal",
+        }
+    }
+
+    /// The names of the hints set.
+    pub(crate) fn hint_names(self) -> impl Iterator<Item = &'static str> {
+        [
+            (ContentHint::Completion, "completion"),
+            (ContentHint::Spellcheck, "spellcheck"),
+            (ContentHint::AutoCapitalization, "auto_capitalization"),
+            (ContentHint::Lowercase, "lowercase"),
+            (ContentHint::Uppercase, "uppercase"),
+            (ContentHint::Titlecase, "titlecase"),
+            (ContentHint::HiddenText, "hidden_text"),
+            (ContentHint::SensitiveData, "sensitive_data"),
+            (ContentHint::Latin, "latin"),
+            (ContentHint::Multiline, "multiline"),
+        ]
+        .into_iter()
+        .filter(move |(hint, _)| self.hints.contains(*hint))
+        .map(|(_, name)| name)
+    }
+
+    /// Whether what is typed here is a secret: no input method is given its
+    /// keys or its text.
+    pub(crate) fn secret(self) -> bool {
+        matches!(self.purpose, ContentPurpose::Password | ContentPurpose::Pin)
+            || self
+                .hints
+                .intersects(ContentHint::HiddenText | ContentHint::SensitiveData)
+    }
+}
+
+/// The focused field as an input method is told of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MethodField {
+    pub(crate) id: ObjectId,
+    pub(crate) epoch: u32,
+    pub(crate) commits: u32,
+    /// Never a secret field's.
+    pub(crate) surrounding: Option<(String, i32, i32)>,
+    pub(crate) cause: ChangeCause,
+    pub(crate) content: Content,
+}
+
+/// What an input method, or `type-text`, does to the focused field at once.
+#[derive(Debug, Default)]
+pub(crate) struct Edit {
+    pub(crate) preedit: Option<(String, i32, i32)>,
+    pub(crate) commit: Option<String>,
+    /// Bytes before and after the caret.
+    pub(crate) delete: Option<(u32, u32)>,
 }
 
 /// Double-buffered state, applied on `commit`.
@@ -132,6 +232,9 @@ struct Instance {
 struct Pending {
     enable: Option<bool>,
     cursor: Option<Rectangle<i32, Logical>>,
+    surrounding: Option<(String, i32, i32)>,
+    cause: Option<ChangeCause>,
+    content: Option<Content>,
 }
 
 /// The focused text field, as the configuration is told it: the window it is
@@ -149,6 +252,8 @@ pub(crate) struct Field {
     /// so what draws at the caret from a pane asks this first.
     /// `tests::a_field_says_whether_its_window_is_framed`.
     pub(crate) framed: bool,
+    /// The kind of field, as its client says.
+    pub(crate) content: Content,
 }
 
 impl TextInputs {
@@ -173,6 +278,55 @@ impl TextInputs {
             .iter()
             .find(|instance| instance.enabled && instance.entered.as_ref() == Some(focus))
             .map(|instance| (instance, focus))
+    }
+
+    /// The focused field for an input method, and its surface.
+    pub(crate) fn method_field(&self) -> Option<(MethodField, &WlSurface)> {
+        let (instance, surface) = self.active()?;
+        let content = instance.content;
+        Some((
+            MethodField {
+                id: instance.object.id(),
+                epoch: instance.epoch,
+                commits: instance.commits,
+                surrounding: instance.surrounding.clone().filter(|_| !content.secret()),
+                cause: instance.cause,
+                content,
+            },
+            surface,
+        ))
+    }
+
+    /// The focused field's surface and its caret in that surface.
+    pub(crate) fn caret_on_surface(&self) -> Option<(&WlSurface, Option<Rectangle<i32, Logical>>)> {
+        let (instance, surface) = self.active()?;
+        Some((surface, instance.cursor))
+    }
+
+    /// Whether the focused field's text is a secret.
+    pub(crate) fn secret(&self) -> bool {
+        self.active()
+            .is_some_and(|(instance, _)| instance.content.secret())
+    }
+
+    /// Put `edit` into the focused field, and say `done`. Whether there was a
+    /// field to take it.
+    pub(crate) fn edit(&self, edit: Edit) -> bool {
+        let Some((instance, _)) = self.active() else {
+            return false;
+        };
+        let object = &instance.object;
+        if let Some((text, begin, end)) = edit.preedit {
+            object.preedit_string(Some(text), begin, end);
+        }
+        if let Some(text) = edit.commit {
+            object.commit_string(Some(text));
+        }
+        if let Some((before, after)) = edit.delete {
+            object.delete_surrounding_text(before, after);
+        }
+        object.done(instance.commits);
+        true
     }
 }
 
@@ -220,6 +374,11 @@ impl Dispatch<ZwpTextInputManagerV3, ()> for Solium {
             enabled: false,
             cursor: None,
             entered,
+            commits: 0,
+            epoch: 0,
+            surrounding: None,
+            cause: ChangeCause::InputMethod,
+            content: Content::default(),
         });
     }
 }
@@ -247,7 +406,7 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
             zwp_text_input_v3::Request::Enable => {
                 instance.pending = Pending {
                     enable: Some(true),
-                    cursor: None,
+                    ..Pending::default()
                 };
             }
             zwp_text_input_v3::Request::Disable => instance.pending.enable = Some(false),
@@ -260,7 +419,26 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
                 instance.pending.cursor =
                     Some(Rectangle::new((x, y).into(), (width, height).into()));
             }
+            zwp_text_input_v3::Request::SetSurroundingText {
+                text,
+                cursor,
+                anchor,
+            } => instance.pending.surrounding = Some((text, cursor, anchor)),
+            zwp_text_input_v3::Request::SetTextChangeCause { cause } => {
+                instance.pending.cause = cause.into_result().ok();
+            }
+            zwp_text_input_v3::Request::SetContentType { hint, purpose } => {
+                let hints = match hint {
+                    WEnum::Value(hints) => hints,
+                    WEnum::Unknown(bits) => ContentHint::from_bits_truncate(bits),
+                };
+                instance.pending.content = Some(Content {
+                    hints,
+                    purpose: purpose.into_result().unwrap_or(ContentPurpose::Normal),
+                });
+            }
             zwp_text_input_v3::Request::Commit => {
+                instance.commits = instance.commits.wrapping_add(1);
                 let pending = std::mem::take(&mut instance.pending);
                 // Not focused, nothing it says is applied.
                 // `tests::a_field_whose_window_loses_the_keyboard_is_gone`.
@@ -268,11 +446,18 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
                     return;
                 }
                 let was = (instance.enabled, instance.cursor);
-                match pending.enable {
-                    Some(true) => (instance.enabled, instance.cursor) = (true, None),
-                    Some(false) => (instance.enabled, instance.cursor) = (false, None),
-                    None => {}
+                let kind = instance.content;
+                if let Some(enable) = pending.enable {
+                    (instance.enabled, instance.cursor) = (enable, None);
+                    instance.surrounding = None;
+                    instance.content = Content::default();
+                    instance.epoch = instance.epoch.wrapping_add(u32::from(enable));
                 }
+                if pending.surrounding.is_some() {
+                    instance.surrounding = pending.surrounding;
+                }
+                instance.cause = pending.cause.unwrap_or(ChangeCause::InputMethod);
+                instance.content = pending.content.unwrap_or(instance.content);
                 if instance.enabled && pending.cursor.is_some() {
                     instance.cursor = pending.cursor;
                 }
@@ -282,7 +467,11 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
                     "a text field committed"
                 );
                 let changed = was != (instance.enabled, instance.cursor);
-                let why = if pending.enable == Some(true) && instance.enabled {
+                // A field of another kind is news of the field, as enabling
+                // one is.
+                let why = if instance.enabled
+                    && (pending.enable == Some(true) || instance.content != kind)
+                {
                     Some(Why::Field)
                 } else if instance.cursor.is_some() && instance.cursor != was.1 {
                     Some(Why::Caret)
@@ -290,9 +479,8 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
                     None
                 };
                 state.text_field_changed(changed, why);
+                state.settle_input_method();
             }
-            // The surrounding text, its change cause and the content type are
-            // an input method's to read, and there is none.
             _ => {}
         }
     }
@@ -306,6 +494,7 @@ impl Dispatch<ZwpTextInputV3, ()> for Solium {
         // `tests::a_field_whose_window_loses_the_keyboard_is_gone`.
         let gone = before && state.text_inputs.active().is_none();
         state.text_field_changed(gone, None);
+        state.settle_input_method();
     }
 }
 
@@ -339,6 +528,7 @@ impl Solium {
             }
         }
         self.text_field_changed(had, None);
+        self.settle_input_method();
     }
 
     /// What a text field changing means: a frame, so a decoration drawing
@@ -363,7 +553,10 @@ impl Solium {
     /// `tests::text_input_is_told_when_the_caret_moves_once_a_pass`,
     /// `tests::text_input_is_told_when_the_fields_window_is_framed_or_bare`.
     pub(crate) fn settle_text_input(&mut self) {
+        self.settle_input_method();
+        self.settle_input_popup();
         let framed = self.field_framed();
+        let gone = self.text_inputs.seen_framed.is_some() && framed.is_none();
         let reframed = matches!(
             (self.text_inputs.seen_framed, framed),
             (Some(was), Some(now)) if was.0 == now.0 && was.1 != now.1
@@ -374,7 +567,9 @@ impl Solium {
             .owed
             .take()
             .max(reframed.then_some(Why::Framed));
-        if let Some(why) = owed
+        if gone {
+            self.trigger_text_input(Why::Gone);
+        } else if let Some(why) = owed
             && framed.is_some()
         {
             self.trigger_text_input(why);
@@ -438,6 +633,7 @@ impl Solium {
             window: id.get(),
             caret,
             framed: framed(pane),
+            content: instance.content,
         })
     }
 
@@ -483,7 +679,10 @@ fn framed(pane: &crate::pane::Pane) -> bool {
 /// was opened from, as the renderer places them.
 /// `tests::a_caret_in_a_subsurface_is_where_the_subsurface_is`,
 /// `tests::a_caret_in_a_popup_is_where_the_popup_is`.
-fn surface_in_window(state: &Solium, surface: &WlSurface) -> Option<(Window, Point<i32, Logical>)> {
+pub(crate) fn surface_in_window(
+    state: &Solium,
+    surface: &WlSurface,
+) -> Option<(Window, Point<i32, Logical>)> {
     let mut offset = Point::<i32, Logical>::default();
     let mut root = surface.clone();
     while let Some(parent) = get_parent(&root) {

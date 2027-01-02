@@ -139,9 +139,6 @@ impl Solium {
     /// `keysyms` down in order and up in reverse on `window`, which is given
     /// the keyboard first if it does not have it.
     fn press_keys(&mut self, window: &Window, keysyms: &[Keysym], source: FocusSource) {
-        let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
-        };
         let mut codes = Vec::with_capacity(keysyms.len());
         for &keysym in keysyms {
             let Some(code) = crate::keymap::keycode_of(self, keysym) else {
@@ -165,6 +162,20 @@ impl Solium {
             tracing::debug!("a key for a window that did not take the keyboard was refused");
             return;
         }
+        self.tap(&codes);
+        // A combination xkb itself acts on, such as a layout switch, is
+        // told as one typed on the keyboard is.
+        self.keyboard_changed();
+    }
+}
+
+impl Solium {
+    /// `codes` down in order and up in reverse, to whatever has the keyboard,
+    /// past the bindings and any input method's grab.
+    fn tap(&mut self, codes: &[smithay::input::keyboard::Keycode]) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
         let time = u32::try_from(self.clock.now().as_millis()).unwrap_or(u32::MAX);
         let send = |state: &mut Self, code, key_state| {
             let serial = SERIAL_COUNTER.next_serial();
@@ -177,15 +188,76 @@ impl Solium {
                 key_state == KeyState::Pressed,
             );
         };
-        for &code in &codes {
+        for &code in codes {
             send(self, code, KeyState::Pressed);
         }
         for &code in codes.iter().rev() {
             send(self, code, KeyState::Released);
         }
-        // A combination xkb itself acts on, such as a layout switch, is
-        // told as one typed on the keyboard is.
-        self.keyboard_changed();
+    }
+
+    /// `type_text`: `text` into the focused text field, through text-input;
+    /// with no field -- an X11 window, or an application that has none to
+    /// speak of -- the keys that type each character in the live keymap. How
+    /// many no key types is said in the log, and never which: it is what the
+    /// user types. Nothing behind the lock.
+    /// `input_method::tests::type_text_commits_into_a_field_and_presses_keys_without_one`.
+    pub(crate) fn type_text(&mut self, text: &str) {
+        if self.lock.is_some() {
+            tracing::debug!("typing behind the lock was refused");
+            return;
+        }
+        if text.is_empty() {
+            return;
+        }
+        if self.first_seat_acts()
+            && self.text_inputs.edit(crate::text_input::Edit {
+                commit: Some(text.to_owned()),
+                ..crate::text_input::Edit::default()
+            })
+        {
+            return;
+        }
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        if keyboard.current_focus().is_none() || !self.keys_may_pass() {
+            tracing::info!("type-text: nothing has the keyboard, so nothing was typed");
+            return;
+        }
+        let mut missing = 0_usize;
+        let mut layout = None;
+        for each in text.chars() {
+            let keysym = match each {
+                '\n' => Keysym::Return,
+                '\t' => Keysym::Tab,
+                other => smithay::input::keyboard::xkb::utf32_to_keysym(u32::from(other)),
+            };
+            let Some(stroke) = crate::keymap::stroke_of(self, keysym) else {
+                missing += 1;
+                continue;
+            };
+            let was = keyboard.with_xkb_state(self, |mut context| {
+                let was = context.xkb().lock().ok().map(|xkb| xkb.active_layout());
+                if was != Some(stroke.layout) {
+                    context.set_layout(stroke.layout);
+                }
+                was
+            });
+            layout = layout.or(was);
+            let mut codes = stroke.held;
+            codes.push(stroke.code);
+            self.tap(&codes);
+        }
+        if let Some(layout) = layout {
+            keyboard.with_xkb_state(self, |mut context| context.set_layout(layout));
+        }
+        if missing > 0 {
+            tracing::warn!(
+                missing,
+                "type-text: no key in this keymap types some of it, which was left out"
+            );
+        }
     }
 }
 

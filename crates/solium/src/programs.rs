@@ -127,6 +127,9 @@ struct KeyboardHeld {
     keys: Vec<u32>,
     /// Whether it gave the seat a keymap, which goes with it.
     keymap: bool,
+    /// Whether what it holds was handed back by an input method, past the
+    /// seat, and so is let go the same way.
+    handed_back: bool,
 }
 
 fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -470,7 +473,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, Keyboard> for Solium {
     fn request(
         state: &mut Self,
         _client: &Client,
-        _resource: &ZwpVirtualKeyboardV1,
+        resource: &ZwpVirtualKeyboardV1,
         request: virtual_keyboard::Request,
         keyboard: &Keyboard,
         _display: &DisplayHandle,
@@ -481,7 +484,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, Keyboard> for Solium {
         match request {
             // The seat's own while this keyboard is there: one that types what
             // no layout has sends the symbols as a keymap of its own.
-            Request::Keymap { format, fd, size } if !locked => {
+            // Not an input method's that hands keys back: the keymap it sends
+            // is the one it was given with them.
+            Request::Keymap { format, fd, size } if !locked && !state.forwards_keys(resource) => {
                 if format != wl_keyboard::KeymapFormat::XkbV1 as u32 {
                     return;
                 }
@@ -521,6 +526,19 @@ impl Dispatch<ZwpVirtualKeyboardV1, Keyboard> for Solium {
                         held.retain(|each| *each != key);
                     }
                 }
+                // A key handed back goes to the application and no further:
+                // not to the bindings, the seat's modifiers or the grab.
+                // `input_method::tests::a_grab_takes_the_keys_and_what_it_hands_back_reaches_the_field_once`.
+                if state.forwards_keys(resource) {
+                    lock(&keyboard.held).handed_back = true;
+                    let way = if pressed {
+                        wl_keyboard::KeyState::Pressed
+                    } else {
+                        wl_keyboard::KeyState::Released
+                    };
+                    state.forward_key(key, way, time);
+                    return;
+                }
                 let way = if pressed {
                     KeyState::Pressed
                 } else {
@@ -532,8 +550,12 @@ impl Dispatch<ZwpVirtualKeyboardV1, Keyboard> for Solium {
                 mods_depressed,
                 mods_latched,
                 mods_locked,
-                group: _,
+                group,
             } if !locked => {
+                if state.forwards_keys(resource) {
+                    state.forward_modifiers(mods_depressed, mods_latched, mods_locked, group);
+                    return;
+                }
                 state.as_program(&keyboard.whose, |state| {
                     let Some(handle) = state.seat.get_keyboard() else {
                         return;
@@ -565,12 +587,20 @@ impl Dispatch<ZwpVirtualKeyboardV1, Keyboard> for Solium {
         keyboard: &Keyboard,
     ) {
         state.program_has(keyboard.pid, &keyboard.whose, false);
-        let (keys, keymap) = {
+        let (keys, keymap, handed_back) = {
             let mut held = lock(&keyboard.held);
-            (std::mem::take(&mut held.keys), held.keymap)
+            (
+                std::mem::take(&mut held.keys),
+                held.keymap,
+                held.handed_back,
+            )
         };
         let time = u32::try_from(state.clock.now().as_millis()).unwrap_or(u32::MAX);
         for key in keys {
+            if handed_back {
+                state.forward_key(key, wl_keyboard::KeyState::Released, time);
+                continue;
+            }
             state.program_event(
                 &keyboard.whose,
                 synth::key_event(key, KeyState::Released, time),

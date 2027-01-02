@@ -481,6 +481,10 @@ impl Solium {
     /// matching serial and gives the keyboard to the menu's window. Once the
     /// keyboard grab is gone there is nothing left for it to match.
     pub(crate) fn release_grabs(&mut self) {
+        // The input method goes quiet with the lock, its popup with it:
+        // `input_method::tests::nothing_of_an_input_method_works_behind_the_lock`.
+        self.settle_input_method();
+        self.settle_input_popup();
         // The window manager's own drag, and what it bound and is held: the
         // releases are the lock screen's.
         crate::input::operation::let_go(self);
