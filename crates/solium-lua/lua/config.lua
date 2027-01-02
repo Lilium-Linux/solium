@@ -994,6 +994,42 @@ local defaults = {
         load_ms = 10000,
     },
 
+    -- More than one person at this machine, or an agent working beside you:
+    -- a pointer and a keyboard each, with its own focus, in the one session.
+    -- Each row is one more of them, beside the first, which has every device no
+    -- row names:
+    --
+    --   seats = {
+    --       { name = "guest",
+    --         devices = { { name = "trackball" }, { name = "k380" } },
+    --         cursor = { theme = "Bibata-Modern-Amber", size = 32 } },
+    --       { name = "agent", programs = true, bindings = false },
+    --   },
+    --
+    --   name      what applications know it by. One of its own; a row without
+    --             is left out. A reload keeps what has the same name.
+    --   devices   its mice, touchpads and keyboards, named as in
+    --             `input.devices`: part of the `name`, `vendor`, `product`. A
+    --             touchscreen is always the first's.
+    --   cursor    its pointer: `theme`, `size` and `scene`, as in `cursor`.
+    --             What is left out is as `cursor` has it.
+    --   bindings  whether its keys and buttons run the bindings. true when
+    --             left out. They act on the window that seat has: `super+q`
+    --             closes the one its person is in.
+    --   programs  whether a program may move it, through the virtual pointer
+    --             and keyboard protocols (wtype, wlrctl, `solium-mcp`, a
+    --             remote desktop). false when left out.
+    --
+    -- And `programs = true` beside the rows lets a program move the first one:
+    -- your own pointer and keyboard. A program that names a seat it may not
+    -- move is given the first it may. Nothing a program does wakes a screen or
+    -- holds off the idle lock, and under the lock it does nothing; every
+    -- keyboard of a person's types the password there.
+    --
+    -- Some applications know one seat only and hear nobody else: Chromium and
+    -- what is built on it among them. An input method is the first's.
+    seats = { programs = false },
+
     -- libinput device settings: tap-to-click, scrolling, acceleration and the
     -- rest (#157). Applied to every device already connected and to each one
     -- added later, and reapplied on reload.

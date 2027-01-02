@@ -328,6 +328,9 @@ pub(crate) enum Command {
     /// How a window comes out of an item of a scene and goes back into it:
     /// `config.morph`.
     Morph(crate::flight::Settings),
+    /// The seats beside the session's first, and which of them a program may
+    /// move: `seats`, from `config.seats`. See `crate::seats`.
+    Seats(crate::seats::Asked),
     /// `answer-scene`: what a scene's `Solium.request` came to, as JSON text,
     /// or why it came to nothing.
     AnswerScene {

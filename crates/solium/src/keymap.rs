@@ -75,7 +75,7 @@ pub(crate) struct Keymap {
 }
 
 impl Keymap {
-    fn config(&self) -> XkbConfig<'_> {
+    pub(crate) fn config(&self) -> XkbConfig<'_> {
         XkbConfig {
             rules: &self.rules,
             model: &self.model,
@@ -151,6 +151,12 @@ pub(crate) fn apply(state: &mut Solium, request: &Request) -> bool {
             Ok(()) => {
                 state.keymap = Some(keymap.clone());
                 changed = true;
+                // And every other person's: it compiled.
+                state.each_other_seat(|state| {
+                    if let Some(keyboard) = state.seat.get_keyboard() {
+                        let _ = keyboard.set_xkb_config(state, keymap.config());
+                    }
+                });
             }
             // A keymap that will not compile is a typo in a configuration
             // file, and the session must survive one. The previous keymap is
@@ -171,6 +177,13 @@ pub(crate) fn apply(state: &mut Solium, request: &Request) -> bool {
         && (rate, delay) != (state.keyboard.repeat_rate, state.keyboard.repeat_delay)
     {
         keyboard.change_repeat_info(rate, delay);
+        state.each_other_seat(|state| {
+            if let Some(keyboard) = state.seat.get_keyboard() {
+                keyboard.change_repeat_info(rate, delay);
+            }
+            state.keyboard.repeat_rate = rate;
+            state.keyboard.repeat_delay = delay;
+        });
         // Written straight to the cache, because Smithay's keyboard has no
         // getter for it: what was last set is the only record there is, and
         // `describe` below reads this back out.

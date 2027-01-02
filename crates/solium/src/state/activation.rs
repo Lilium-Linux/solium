@@ -119,6 +119,13 @@ pub(crate) struct Activated {
     opening: Vec<ToplevelSurface>,
 }
 
+impl Activated {
+    /// Whether `toplevel` is the one with the keyboard.
+    pub(crate) fn is(&self, toplevel: &ToplevelSurface) -> bool {
+        self.told.as_ref() == Some(toplevel)
+    }
+}
+
 fn client_of(surface: Option<&WlSurface>) -> Option<ClientId> {
     surface.and_then(|surface| surface.client().map(|client| client.id()))
 }
@@ -237,7 +244,7 @@ impl Solium {
     /// nobody can see a window, and the one that had the keyboard gets it back.
     /// `state::tests::real_client::a_lock_and_an_unlock_leave_every_tiled_window_as_it_was`.
     /// `state::tests::real_client::reflow_on_close::keyboard_at_open::asking::the_activated_state_follows_the_keyboard`.
-    pub(super) fn settle_activated(&mut self) {
+    pub(crate) fn settle_activated(&mut self) {
         if self.lock.is_some() || self.refocus_on_release {
             return;
         }
@@ -245,7 +252,10 @@ impl Solium {
             .focused_window()
             .and_then(|window| window.toplevel().cloned());
         if self.activated.told != now {
-            if let Some(left) = self.activated.told.take() {
+            // Another person's window stays activated as this one leaves it.
+            if let Some(left) = self.activated.told.take()
+                && !self.seats.also_on(&left)
+            {
                 tell(&left, false);
             }
             if let Some(toplevel) = &now {

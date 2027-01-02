@@ -7373,6 +7373,21 @@ pub(crate) fn elements(
             screen.size,
             now,
         ));
+        // And every other person's, under the first's (`crate::seats`).
+        for at in state.pointers_of_others() {
+            let theirs = state.as_seat(at, |state| {
+                cursor(
+                    state,
+                    renderer,
+                    output_scale,
+                    scale,
+                    shift,
+                    screen.size,
+                    now,
+                )
+            });
+            elements.extend(theirs.into_iter().flatten());
+        }
     }
 
     // Solium's own lock has just ended: the session is unlocked, input is the

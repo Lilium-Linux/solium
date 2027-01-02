@@ -503,6 +503,12 @@ impl Solium {
         // `tests::real_client::reflow_on_close::hosted::focus_order_is_most_recent_first`,
         // `tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`,
         // `tests::real_client::reflow_on_close::keyboard_at_open::a_refused_activation_marks_the_window_urgent_until_it_is_focused`.
+        // What another person looks at is not where the session's keyboard was,
+        // and no layout follows it.
+        // `tests::real_client::lock_focus::seats::two_people_type_into_two_windows`.
+        if !self.first_seat_acts() {
+            return;
+        }
         let id = self.window_id(window);
         let panes = &self.panes;
         let open = |each: &u64| {

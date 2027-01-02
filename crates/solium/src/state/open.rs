@@ -839,6 +839,7 @@ impl Solium {
             pane.set_slot(client);
         }
         tracing::debug!(program = name, ?pid, "a window opened for an application");
+        self.launched_by_seat(id);
 
         // Told as an *open*, not as a relayout. A layout keeps its own
         // arrangement and adds to it when it hears a window opened; a relayout
@@ -1092,7 +1093,7 @@ impl Solium {
             self.arrival_drawn(pane, now);
             // Its place was decided at the launch, so the keyboard is decided
             // now: nothing was asked of a script on the way here.
-            self.offer_keyboard(window, pane);
+            self.as_launcher(pane, |state| state.offer_keyboard(window, pane));
             return;
         }
 
@@ -1121,7 +1122,7 @@ impl Solium {
         // dock-icon genie a script rather than a feature. The built-in is only
         // a fallback for when nothing has an opinion; a window popping into
         // existence with no animation at all is worse than a plain one.
-        let opened = self.trigger_open(pane);
+        let opened = self.as_launcher(pane, |state| state.trigger_open(pane));
         // The size its layout just gave it is its first: nothing of it was on
         // screen at another.
         // `tests::real_client::reflow_on_close::transitions::a_window_that_has_just_opened_is_not_crossfaded`.
@@ -1138,7 +1139,7 @@ impl Solium {
         // After `open`, which is where the layout says where the window goes,
         // and only if no script said where the keyboard goes.
         if !opened.focused {
-            self.offer_keyboard(window, pane);
+            self.as_launcher(pane, |state| state.offer_keyboard(window, pane));
         }
     }
 

@@ -1048,6 +1048,7 @@ impl Solium {
                         self.redraw = true;
                     }
                 }
+                    self.seats.cursor_configured(&configured);
                 Command::Drag(settings) => self.apply_drag_settings(settings),
                 Command::Effects { rules, settings } => self.apply_effects_set(rules, settings),
                 Command::Startup(first_frame) => self.apply_startup(first_frame),
@@ -1085,6 +1086,7 @@ impl Solium {
                     }
                 }
                 // A window that is not there has no frame to tell (#417).
+                Command::Seats(asked) => self.declare_seats(asked),
                 Command::FrameValues { id, fields } => {
                     let pane = self.panes.by_script_id(id).map(Pane::id);
                     if let Some(pane) = pane.and_then(|pane| self.panes.get_mut(pane))
@@ -1399,8 +1401,6 @@ impl Solium {
         // The stores saved now, whatever the new configuration turns out to
         // be, so a reload never loses what a restart would keep (#473).
         crate::files::save_stores_at_last(self);
-        // The window manager reloads itself, carrying what it kept; one
-        // that fails to load leaves the running configuration as it was.
         // What waits for its window is the old configuration's to keep: the
         // new one says again what it wants ready.
         self.windowed.kept.clear();
@@ -1411,6 +1411,8 @@ impl Solium {
             // shipped one goes on if it will not load.
             // And when `wm.toml` names another program than the one
             // running, the reload is that program started, the one running
+        // The window manager reloads itself, carrying what it kept; one
+        // that fails to load leaves the running configuration as it was.
             // going on if it will not.
             Some(scripts) if scripts.safe() || scripts.chosen_another() => {
                 match Scripts::load(which) {

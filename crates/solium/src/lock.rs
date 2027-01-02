@@ -1048,6 +1048,7 @@ fn blind(state: &mut Solium) {
     crate::input::touch::cancel(state);
     state.release_grabs();
     state.give_keyboard(None, SERIAL_COUNTER.next_serial());
+    state.quiet_other_seats();
 
     // The pointer does not re-ask what is under it until it moves, so a button
     // press with a still mouse would go to whatever it was over before. Sending

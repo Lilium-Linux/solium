@@ -1078,6 +1078,35 @@ fn sol_x11_parses_hidden_as_a_list_of_strings() {
 }
 
 #[test]
+fn sol_seats_hands_its_section_over() {
+    let directory = std::env::temp_dir().join("solium-script-test-seats");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let config = directory.join("init.lua");
+    std::fs::write(
+        &config,
+        r#"sol.seats({ programs = true, { name = "agent", programs = true, bindings = false } })"#,
+    )
+    .expect("writing the test script");
+    let mut scripts = Scripts::load(&config).expect("loading the test script");
+    let asked = scripts
+        .startup()
+        .commands
+        .into_iter()
+        .find_map(|command| match command {
+            Command::Seats(asked) => Some(asked),
+            _ => None,
+        })
+        .expect("one Command::Seats");
+    assert!(asked.programs);
+    let [agent] = asked.others.as_slice() else {
+        panic!("one seat: {asked:?}");
+    };
+    assert_eq!(agent.name, "agent");
+    assert!(agent.programs && !agent.bindings);
+}
+
+#[test]
 fn sol_toplevels_reads_each_protocol_as_a_flag() {
     use crate::toplevels::{Settings, WindowCapture};
     let directory = std::env::temp_dir().join("solium-script-test-toplevels");

@@ -29,6 +29,7 @@ pub(crate) const FILES: &[(&str, &str)] = &[
     ("settings/session.rs", include_str!("settings/session.rs")),
     ("settings/files.rs", include_str!("settings/files.rs")),
     ("settings/morph.rs", include_str!("settings/morph.rs")),
+    ("settings/seats.rs", include_str!("settings/seats.rs")),
     (
         "settings/clipboard.rs",
         include_str!("settings/clipboard.rs"),

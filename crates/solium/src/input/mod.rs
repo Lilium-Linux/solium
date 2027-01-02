@@ -23,7 +23,7 @@ pub(crate) mod warp;
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice, Event as _,
         GestureBeginEvent as _, GesturePinchUpdateEvent as _, InputBackend, InputEvent, KeyState,
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchDownEvent,
         TouchMotionEvent as TouchMotionEventTrait, TouchUpEvent,
@@ -117,6 +117,96 @@ pub(crate) fn handle<B: InputBackend>(
         state.wake_screens();
     }
 
+    match person(state, &event) {
+        Some(at) => {
+            if matches!(
+                event,
+                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            ) {
+                state.seat_moved(at);
+            }
+            state.as_seat(at, |state| deliver(state, region, event));
+        }
+        None => deliver(state, region, event),
+    }
+}
+
+/// A key or a button, for who holds it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Down {
+    Key(Keycode),
+    Button(u32),
+}
+
+impl Down {
+    /// Whether it is down on `seat`, whose buttons down are `buttons`.
+    pub(crate) fn held_by(
+        self,
+        seat: &smithay::input::Seat<Solium>,
+        buttons: &std::collections::HashSet<u32>,
+    ) -> bool {
+        match self {
+            Self::Key(code) => seat
+                .get_keyboard()
+                .is_some_and(|keyboard| keyboard.pressed_keys().contains(&code)),
+            Self::Button(button) => buttons.contains(&button),
+        }
+    }
+}
+
+/// Which of the other seats an event is for (`crate::seats`); none, the
+/// first's, as every device nobody names is.
+///
+/// A press at the lock is the first seat's whoever's keyboard it is, so
+/// anybody can type the password. And a release goes where its press did: a
+/// key held as the session locked or unlocked comes up on the seat it went
+/// down on.
+/// `state::tests::real_client::lock_focus::seats::any_keyboard_types_at_the_lock`.
+fn person<B: InputBackend>(state: &Solium, event: &InputEvent<B>) -> Option<usize> {
+    if state.seats.is_empty() {
+        return None;
+    }
+    let (device, released) = match event {
+        InputEvent::Keyboard { event } => (
+            devices::DeviceInfo::of(&event.device()),
+            (event.state() == KeyState::Released).then(|| Down::Key(event.key_code())),
+        ),
+        InputEvent::PointerButton { event } => (
+            devices::DeviceInfo::of(&event.device()),
+            (event.state() == ButtonState::Released).then(|| Down::Button(event.button_code())),
+        ),
+        InputEvent::PointerMotion { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::PointerMotionAbsolute { event } => {
+            (devices::DeviceInfo::of(&event.device()), None)
+        }
+        InputEvent::PointerAxis { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::GesturePinchBegin { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::GesturePinchUpdate { event } => {
+            (devices::DeviceInfo::of(&event.device()), None)
+        }
+        InputEvent::GesturePinchEnd { event } => (devices::DeviceInfo::of(&event.device()), None),
+        _ => return None,
+    };
+    let owner = state.seats.owner(&device)?;
+    if let Some(down) = released {
+        if state.seats.holds(owner, down) {
+            return Some(owner);
+        }
+        if down.held_by(&state.seat, &state.buttons_down) {
+            return None;
+        }
+    }
+    state.lock.is_none().then_some(owner)
+}
+
+/// One event, on the seat that acts: everything it does. Apart from
+/// [`handle`], which is what somebody being here does, and a program's event
+/// is nobody's (`crate::programs`).
+pub(crate) fn deliver<B: InputBackend>(
+    state: &mut Solium,
+    region: Rectangle<i32, Logical>,
+    event: InputEvent<B>,
+) {
     match event {
         InputEvent::Keyboard { event } => keyboard(state, event),
         InputEvent::PointerMotion { event } => pointer_relative(state, event),
@@ -208,7 +298,7 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
     // Before the filter, so a binding that turns the screens off is pressed
     // with them on and leaves them off. See [`wakes`], and
     // `a_binding_that_turns_the_screens_off_leaves_them_off_when_it_is_let_go`.
-    if pressed {
+    if pressed && !state.seats.program {
         state.wake_screens();
     }
 
@@ -350,6 +440,11 @@ fn typed_key(
     crate::lock_auth::edit_for(modifiers, handle).filter(|edit| typed.takes(edit))
 }
 
+/// The window manager's bindings, for a seat that runs them.
+fn bindings(state: &Solium) -> Option<&crate::wm::Scripts> {
+    state.scripts.as_ref().filter(|_| state.seats.binds())
+}
+
 /// What the keyboard filter answers for a press.
 ///
 /// Split out of [`key`] so that its caller can see the answer: a press it
@@ -366,7 +461,12 @@ fn press(
     // the only keys that must work when everything else is broken:
     // without them a compositor that mishandles input is a machine you
     // can only recover with the power button.
-    if let Some(request) = escape(modifiers, handle.modified_sym(), locked) {
+    //
+    // Anybody's hand, and no program's: one that types must not be one that
+    // ends the session.
+    if !state.seats.program
+        && let Some(request) = escape(modifiers, handle.modified_sym(), locked)
+    {
         return FilterResult::Intercept(Some(Action::Backend(request)));
     }
 
@@ -471,7 +571,7 @@ fn press(
                 .any(|claim| script::normalise_combo(claim) == *combo)
         });
         let bound = || {
-            state.scripts.as_ref().and_then(|scripts| {
+            bindings(state).and_then(|scripts| {
                 combos
                     .iter()
                     .find(|combo| scripts.has_binding(combo))
@@ -515,7 +615,7 @@ fn press(
             handle.modified_sym(),
             handle.raw_latin_sym_or_raw_current_sym(),
         );
-        let bound = state.scripts.as_ref().and_then(|scripts| {
+        let bound = bindings(state).and_then(|scripts| {
             combos
                 .iter()
                 .find(|combo| scripts.has_binding(combo))
@@ -537,7 +637,7 @@ fn press(
     // shipped `super+Escape` does to take them back. Both of `combos_for`'s
     // names, as at the lock, so it is the same key on Russian.
     // `state::tests::real_client::lock_focus::shortcuts_inhibit`.
-    if !state.script_grab && state.inhibitors.active() {
+    if !state.script_grab && state.first_seat_acts() && state.inhibitors.active() {
         let combos = combos_for(
             modifiers,
             handle.modified_sym(),
@@ -567,7 +667,7 @@ fn press(
     // smithay does not hold while this filter runs.
     let raw = handle.raw_latin_sym_or_raw_current_sym();
     let combos = combos_for(modifiers, handle.modified_sym(), raw);
-    let claimed = state.scripts.as_ref().and_then(|scripts| {
+    let claimed = bindings(state).and_then(|scripts| {
         combos
             .iter()
             .find(|combo| scripts.has_binding(combo))
@@ -704,7 +804,7 @@ fn allowed_by(
     handle: &smithay::input::keyboard::KeysymHandle<'_>,
     asked: impl Fn(&script::BindingOptions) -> bool,
 ) -> Option<String> {
-    let scripts = state.scripts.as_ref()?;
+    let scripts = bindings(state)?;
     let combo = combos_for(
         modifiers,
         handle.modified_sym(),
@@ -803,8 +903,9 @@ fn button_binding(state: &mut Solium, button: u32) -> Option<String> {
     state.refresh_inhibitors();
     let modifiers = state.seat.get_keyboard()?.modifier_state();
     let combo = combo_of(&modifiers, &solium_wm_protocol::combo::button(button));
-    let asked = state.scripts.as_ref()?.binding_options(&combo)?;
-    (state.script_grab || !state.inhibitors.active() || asked.inhibited).then_some(combo)
+    let asked = bindings(state)?.binding_options(&combo)?;
+    let inhibited = state.first_seat_acts() && state.inhibitors.active();
+    (state.script_grab || !inhibited || asked.inhibited).then_some(combo)
 }
 
 /// Every name a key press answers to, in the order bindings are tried.
@@ -1921,7 +2022,7 @@ fn pointer_axis<B: InputBackend>(state: &mut Solium, event: impl PointerAxisEven
     // `state::tests::real_client::reflow_on_close::hosted::pointer_axis_does_not_flip_a_device_whose_natural_scroll_libinput_already_set`
     // and the case right after it, where nothing is registered and the old
     // flip still has to run.
-    let direction = if state.input.handled(&event.device().id()) {
+    let direction = if state.seats.program || state.input.handled(&event.device().id()) {
         1.0
     } else if state.profile.natural_scroll {
         -1.0

@@ -452,9 +452,15 @@ impl XdgShellHandler for Solium {
     /// return below happens before `set_grab` is called, except the one that
     /// has already called `ungrab` to undo what `grab_popup` recorded.
     fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
             return;
         };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| state.grab(surface, asked, serial));
+            return;
+        }
         let popup = PopupKind::Xdg(surface);
 
         // The root is computed here rather than left to `grab_popup`, and this
@@ -660,9 +666,15 @@ impl XdgShellHandler for Solium {
     /// A client asking to be dragged — what client-side decorations send when
     /// their own titlebar is grabbed.
     fn move_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial) {
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
             return;
         };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| state.move_request(surface, asked, serial));
+            return;
+        }
         let Some(start_data) = self.drag_start_data(&seat, surface.wl_surface(), serial) else {
             return;
         };
@@ -699,9 +711,17 @@ impl XdgShellHandler for Solium {
         let Some(name) = crate::input::touch::edge_name(edges) else {
             return;
         };
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
             return;
         };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| {
+                state.resize_request(surface, asked, serial, edges)
+            });
+            return;
+        }
         let Some(start_data) = self.drag_start_data(&seat, surface.wl_surface(), serial) else {
             return;
         };
@@ -1485,17 +1505,24 @@ impl SeatHandler for Solium {
     /// picture genuinely did not change. It is now the main visible path of the
     /// whole feature, and a feature that only works while the mouse is moving
     /// reads as a broken one.
-    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.pointer.show(image);
+    ///
+    /// On the seat it names: another person's pointer has a picture of its
+    /// own (`crate::seats`).
+    fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
+        self.on_seat(seat, |state| state.pointer.show(image));
         self.redraw = true;
     }
     /// Text-input focus follows the keyboard's:
     /// `text_input::tests::a_field_whose_window_loses_the_keyboard_is_gone`.
     /// So do the shortcuts a window asked for (#58): see `shortcuts_inhibit`.
-    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        self.remember_layer_focus(focused);
-        self.text_input_focus(focused);
-        self.settle_inhibitors(focused);
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.on_seat(seat, |state| {
+            state.remember_layer_focus(focused);
+            if state.first_seat_acts() {
+                state.text_input_focus(focused);
+                state.settle_inhibitors(focused);
+            }
+        });
     }
 }
 

@@ -22,7 +22,7 @@ fn ms(count: u64) -> Duration {
     Duration::from_millis(count)
 }
 
-fn key(session: &mut Session, code: u32, pressed: bool) {
+pub(super) fn key(session: &mut Session, code: u32, pressed: bool) {
     let state = if pressed {
         KeyState::Pressed
     } else {
@@ -59,7 +59,7 @@ fn timing(session: &Session) -> (Duration, Duration) {
 
 /// `script` on `us,ru` with Russian active, and two windows with
 /// the second focused.
-fn two_windows(tag: &str, script: &str) -> (Session, Window, Window) {
+pub(super) fn two_windows(tag: &str, script: &str) -> (Session, Window, Window) {
     let mut session = Session::new();
     set_us_ru(&mut session.state, 1);
     configured(&mut session.state, tag, script);

@@ -421,8 +421,12 @@ impl Solium {
             // `text_input::tests::a_field_whose_window_leaves_the_keyboard_on_nothing_is_gone`.
             let focused = keyboard.current_focus();
             self.remember_layer_focus(focused.as_ref());
-            self.text_input_focus(focused.as_ref());
-            self.settle_inhibitors(focused.as_ref());
+            // An input method and a window's own shortcuts are the first
+            // seat's.
+            if self.first_seat_acts() {
+                self.text_input_focus(focused.as_ref());
+                self.settle_inhibitors(focused.as_ref());
+            }
         }
         let client = surface.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
         set_data_device_focus(&self.display_handle, &self.seat, client.clone());

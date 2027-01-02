@@ -64,6 +64,10 @@ impl Solium {
     /// `tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`,
     /// `tests::sol_keyboard_active_is_told_as_a_layout_change`.
     pub(crate) fn keyboard_changed(&mut self) {
+        // What a scene shows of the keyboard is the first seat's.
+        if !self.first_seat_acts() {
+            return;
+        }
         let now = crate::keymap::live(self);
         (self.keyboard.active, self.keyboard.caps, self.keyboard.num) = now;
         let Some(was) = self.keyboard_told.last.replace(now) else {

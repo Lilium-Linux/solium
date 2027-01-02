@@ -172,6 +172,16 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // The seats beside the session's first, one a person, and which a program
+    // may move: `config.seats`, handed over by `init.lua`.
+    // `tests::sol_seats_hands_its_section_over`.
+    sol.set(
+        "seats",
+        lua.create_function(|lua, options: Option<mlua::Table>| {
+            configure(lua, "seats", convert::wire_section(options)?)
+        })?,
+    )?;
+
     // Which `WM_CLASS` names are refused a tile, decoration or bar entry
     // outright (#221): `config.x11`, handed over by `init.lua`. `hidden` is a
     // list of strings, matched case-insensitively against either `WM_CLASS`

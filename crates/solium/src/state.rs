@@ -132,10 +132,12 @@ pub(crate) mod window_state;
 mod workspaces;
 mod x11;
 
+pub(crate) use activation::Activated;
 pub(crate) use bends::{Turned, unbendable};
 pub(crate) use detail::Detail;
 #[cfg(test)]
 use handlers::{may_grab, popup_target};
+pub(crate) use held::HeldBinding;
 pub(crate) use hit_test::{Chrome, owns};
 #[cfg(test)]
 use hit_test::{
@@ -372,7 +374,7 @@ pub(crate) struct Solium {
     pub(crate) private: std::collections::HashSet<u64>,
 
     /// Which toplevels are told they are activated. See `activation`.
-    activated: activation::Activated,
+    pub(crate) activated: activation::Activated,
 
     /// The workspaces Lua last declared with `workspaces`, less what the
     /// compositor does not have; until then `None`, with no `Workspaces`
@@ -578,6 +580,8 @@ pub(crate) struct Solium {
     /// `Solium::release_grabs` in `focus.rs`.
     pub(crate) popup_grab: Option<PopupGrab<Self>>,
     pub(crate) seat: Seat<Self>,
+    /// The seats beside it, one a person. See `seats`.
+    pub(crate) seats: crate::seats::Seats,
 
     /// The one animation clock. Ticked by the render loop, read by everything.
     pub(crate) clock: Clock,
@@ -1737,6 +1741,7 @@ impl Solium {
             popups: PopupManager::default(),
             popup_grab: None,
             seat,
+            seats: crate::seats::Seats::new(&display_handle),
             clock: Clock::new(),
             profile: Profile::from_env(),
             input: crate::input::devices::Registry::default(),

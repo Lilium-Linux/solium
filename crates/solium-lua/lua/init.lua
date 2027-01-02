@@ -79,6 +79,9 @@ sol.wm(config.wm)
 -- rest, by device type and by device, applied now and again on every
 -- reload. See `config.lua`.
 sol.input(config.input)
+-- A pointer and a keyboard of their own for more people, and for programs.
+-- See `config.lua`.
+sol.seats(config.seats)
 
 -- logind's `Lock` and sleep requests: the locker to run, and whether to hold
 -- sleep for it. See `config.lua`.

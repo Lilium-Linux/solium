@@ -489,6 +489,19 @@
 ---@field switch? sol.InputDeviceOptions
 ---@field devices? sol.InputDeviceMatch[]
 
+---One more pointer and keyboard in the session: a row of `config.seats`.
+---@class sol.Seat
+---@field name string What applications know it by, and what a reload keeps it by.
+---@field devices? sol.InputDeviceMatch[] Its own mice, touchpads and keyboards.
+---@field cursor? sol.CursorOptions Its pointer; what is left out is as `config.cursor` has it.
+---@field bindings? boolean Whether its keys run the bindings. Default true.
+---@field programs? boolean Whether a program may move it. Default false.
+
+---`config.lua`'s `seats` section: a list of the seats beside the first.
+---@class sol.SeatsOptions
+---@field programs? boolean Whether a program may move the first person's own pointer and keyboard. Default false.
+---@field [integer] sol.Seat
+
 ---Shortcut policy for focused Wayland inhibitors and XWayland keyboard grabs.
 ---@class sol.ShortcutsInhibitOptions
 ---@field allow? boolean|"fullscreen" true allows requests, false refuses them, "fullscreen" allows only fullscreen windows. Default true.
@@ -1481,6 +1494,13 @@ function sol.auto_reload(options) end
 function sol.input(options) end
 
 ---logind's `Lock` and sleep requests: `config.lock`, which the shipped
+---A pointer and a keyboard of their own for more people, and for programs:
+---`config.seats`, which the shipped `init.lua` hands over. One it still names
+---after a reload keeps its window.
+---@param options? sol.SeatsOptions
+---@return nil
+function sol.seats(options) end
+
 ---`init.lua` hands over.
 ---@param options? sol.LockOptions
 ---@return nil

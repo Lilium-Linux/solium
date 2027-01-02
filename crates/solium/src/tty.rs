@@ -1016,6 +1016,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // And a held binding that asked to repeat, on the same check
             // (#224). `input::tests::held`.
             state.solium.repeat_binding(now);
+            // And what every other person's hands are in the middle of.
+            state.solium.settle_other_seats(now);
             // A screen that is off has no vblank to pace its windows, so they
             // are told here instead, throttled. See `power.rs`.
             state.solium.send_dark_frames(wall_clock());

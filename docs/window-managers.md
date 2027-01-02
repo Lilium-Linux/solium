@@ -789,7 +789,7 @@ the second column are the WIT's.
 | `sol.reload`, `sol.quit` | `reload`, `quit` |
 | `sol.effects` | `configure` with `effects`: the settings, `on`, which is what plays on a window as it opens, closes, moves and changes size, and the rules with their params |
 | `sol.monitors{}`, `sol.workspaces`, `sol.workspaces_offered`, `sol.output_management` | `configure` with `monitors` (a virtual monitor is a row with `virtual` in it), `workspaces`, `workspaces_offered`, `output_management` |
-| `sol.input`, `sol.clipboard`, `sol.idle`, `sol.lock`, `sol.layer_shell`, `sol.frames`, `sol.toplevels`, `sol.x11`, `sol.focus_mode`, `sol.pane_build`, `sol.pane_change`, `sol.loading`, `sol.client_sizes`, `sol.resize`, `sol.fullscreen`, `sol.cursor_theme`, `sol.startup`, `sol.auto_reload`, `sol.files`, `sol.wm`, `sol.qml`, `sol.session` | `configure` with the section of that name |
+| `sol.input`, `sol.seats`, `sol.clipboard`, `sol.idle`, `sol.lock`, `sol.layer_shell`, `sol.frames`, `sol.toplevels`, `sol.x11`, `sol.focus_mode`, `sol.pane_build`, `sol.pane_change`, `sol.loading`, `sol.client_sizes`, `sol.resize`, `sol.fullscreen`, `sol.cursor_theme`, `sol.startup`, `sol.auto_reload`, `sol.files`, `sol.wm`, `sol.qml`, `sol.session` | `configure` with the section of that name |
 | `sol.keyboard{}`, `sol.notifications{}`, `sol.audio{}`, `sol.tray{}`, `sol.media{}`, `sol.night_light{}` | `configure` with the section of that name |
 | `sol.drag_and_drop` | `configure` with `drag`, and the event `drag-and-drop` |
 | `sol.debug_mode` | `debug`, in `hello` |

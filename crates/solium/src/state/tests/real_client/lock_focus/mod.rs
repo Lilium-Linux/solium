@@ -2903,3 +2903,5 @@ fn nothing_sol_press_asks_reaches_a_window_behind_the_lock() {
 mod shortcuts_inhibit;
 
 mod held;
+
+mod seats;

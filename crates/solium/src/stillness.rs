@@ -94,6 +94,7 @@ impl Solium {
         self.held_binding.is_some()
             || self.scene_repeat.is_some()
             || !self.buttons_down.is_empty()
+            || self.seats.busy()
             || !self.runs.is_idle()
             || self.lock_scenes.in_motion()
             || self.lock_auth.waiting()

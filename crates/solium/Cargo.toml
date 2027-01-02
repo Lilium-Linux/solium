@@ -11,6 +11,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# The two protocols a program moves a pointer and presses keys through
+# (`programs.rs`), at the versions smithay already brings.
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-protocols-misc = { version = "0.3", features = ["server"] }
 # Where the shipped files are, as every program of Solium's finds them.
 solium-paths = { path = "../paths" }
 # The server code of river's window management protocols (`src/river/`),

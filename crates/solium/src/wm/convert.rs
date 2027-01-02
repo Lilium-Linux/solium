@@ -624,6 +624,7 @@ fn configure(
         "workspaces" => vec![Command::Workspaces(settings::workspaces::parse(options)?)],
         "output_management" => vec![Command::OutputManagement(flag(options)?)],
         "morph" => vec![Command::Morph(settings::morph::settings(options))],
+        "seats" => vec![Command::Seats(settings::seats::parse(options)?)],
         "clipboard" => vec![Command::ClipboardMax(settings::clipboard::max_text(
             options,
         ))],
@@ -849,9 +850,9 @@ fn scene_window(window: wire::SceneWindow) -> Result<crate::window_scene::Declar
         size: (side(window.width), side(window.height)).into(),
         properties: object(&window.properties)?,
         morph: window.morph,
-    })
         keep: window.keep || window.wait,
         wait: window.wait,
+    })
 }
 
 /// A motion's timing, or why it is none: a duration that is not a number

@@ -23,6 +23,7 @@ pub(crate) mod qml;
 pub(crate) mod read;
 pub(crate) mod reload;
 pub(crate) mod resize;
+pub(crate) mod seats;
 pub(crate) mod services;
 pub(crate) mod session;
 pub(crate) mod toplevels;

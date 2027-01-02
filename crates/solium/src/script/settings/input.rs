@@ -30,21 +30,21 @@ pub(crate) fn parse(
             if !matches!(row, Doc::Table(_)) {
                 return Err(read::not_a(row, "table"));
             }
-            let name_contains = read::text(row, "name")?;
-            let vendor = usb_id(row, "vendor");
-            let product = usb_id(row, "product");
+            let device = device_match(row)?;
             let settings = device_settings(row, "devices");
-            config.push_override(
-                DeviceMatch {
-                    name_contains,
-                    vendor,
-                    product,
-                },
-                settings,
-            );
+            config.push_override(device, settings);
         }
     }
     Ok((config, shortcuts_policy))
+}
+
+/// The device a row names, by part of its name and by its USB ids.
+pub(crate) fn device_match(row: &Doc) -> Result<DeviceMatch, String> {
+    Ok(DeviceMatch {
+        name_contains: read::text(row, "name")?,
+        vendor: usb_id(row, "vendor"),
+        product: usb_id(row, "product"),
+    })
 }
 
 /// Validate protocol policy before emitting any commands from `input`.

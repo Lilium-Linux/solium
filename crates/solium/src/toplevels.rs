@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use smithay::{
+    input::Seat,
     output::Output,
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
@@ -628,6 +629,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for Solium {
             // already on its way is nobody's.
             return;
         };
+        // Somebody other than the first person's taskbar or agent: theirs to
+        // type into, and nothing the first is using moves.
+        // `state::tests::real_client::lock_focus::seats::a_window_is_activated_for_the_seat_that_asks`.
+        if let Request::Activate { seat } = &request
+            && let Some(seat) = Seat::<Self>::from_resource(seat)
+            && state.activated_by_another(&seat, id)
+        {
+            return;
+        }
         // The vocabulary's toggles, sent only when they change something: a
         // client asking to maximise a maximised window asks for nothing.
         let action = match request {

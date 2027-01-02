@@ -1447,6 +1447,8 @@ pub(crate) fn run() -> Result<()> {
         // And a held binding that asked to repeat, on the same check (#224).
         // `input::tests::held`.
         state.repeat_binding(now);
+        // And what every other person's hands are in the middle of.
+        state.settle_other_seats(now);
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!(?err, "flushing clients failed");
         }
