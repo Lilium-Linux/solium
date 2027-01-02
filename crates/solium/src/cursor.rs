@@ -120,7 +120,7 @@ use smithay::{
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus},
-    reexports::wayland_server::backend::ClientId,
+    reexports::wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface},
     utils::{IsAlive as _, Logical, Point, Rectangle, Size, Transform},
 };
 
@@ -733,6 +733,15 @@ pub(crate) struct Pointer {
     /// The pointer's motion, which its velocity is read from.
     /// `scene::tests::velocity_is_the_motion_since_it_was_last_read`.
     motion: scene::Motion,
+    /// What the seat was used with last, once it has been used at all. See
+    /// [`Pointer::hidden`].
+    last: Option<Used>,
+    /// A touchscreen is there and no pointer device: nothing points until
+    /// something moves this.
+    unpointed: bool,
+    /// The client's surface the pointer was taken off as it was hidden, and
+    /// what it was showing there, which is what comes back over that surface.
+    left: Option<(WlSurface, CursorImageStatus)>,
     /// Whether uploading a *themed* cursor has failed and said so.
     ///
     /// Separate from `Cursor::uploading` next door for the reason that one is
@@ -740,6 +749,15 @@ pub(crate) struct Pointer {
     /// two different causes, and a shared latch means whichever happens second
     /// is the one nobody ever hears about.
     theming: Said,
+}
+
+/// What a seat was used with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Used {
+    /// A finger, on a touchscreen.
+    Touch,
+    /// A pointer device, a program's virtual pointer included.
+    Device,
 }
 
 impl Default for Pointer {
@@ -762,6 +780,9 @@ impl Default for Pointer {
             unavailable: false,
             hosted: Hosted::Unbuilt,
             motion: scene::Motion::default(),
+            last: None,
+            unpointed: false,
+            left: None,
             theming: Said::default(),
         }
     }
@@ -866,6 +887,16 @@ impl Pointer {
     /// fixture than this one line has earned -- but it is a cost, not an
     /// impossibility, and the distinction matters to whoever reads this next.
     pub(crate) fn showing(&mut self) -> CursorImageStatus {
+        // A frame drawn with a touchscreen and nothing to point with settles
+        // it: a device plugged in from here on shows the pointer when it
+        // moves, not when it arrives. At start-up every device is told of
+        // before the first such frame.
+        if self.unpointed {
+            self.last.get_or_insert(Used::Touch);
+        }
+        if self.hidden() {
+            return CursorImageStatus::Hidden;
+        }
         // The compositor's own chrome answers before anything a client said,
         // and deliberately does not disturb it: `status` is still whatever the
         // client set, waiting for the pointer to move back over it. Checked
@@ -889,6 +920,61 @@ impl Pointer {
             return CursorImageStatus::Named(icon);
         }
         self.status.clone()
+    }
+
+    /// Whether nothing is drawn for this pointer because touch is what is
+    /// being used: a finger went down since a pointer device last did
+    /// anything, or nothing has been used yet and there is a touchscreen with
+    /// no pointer device. Never with `cursor.hide_on_touch` off.
+    ///
+    /// Apart from what the three sources said, which is kept as it is said.
+    /// `state::tests::real_client::follow::touch`.
+    pub(crate) fn hidden(&self) -> bool {
+        self.settings.hide_on_touch
+            && match self.last {
+                Some(used) => used == Used::Touch,
+                None => self.unpointed,
+            }
+    }
+
+    /// Whether a picture is drawn: not hidden by touch, and not by a client.
+    pub(crate) fn shown(&self) -> bool {
+        !self.hidden() && (self.chrome.is_some() || self.status != CursorImageStatus::Hidden)
+    }
+
+    /// A finger went down on this pointer's seat.
+    pub(crate) fn touched(&mut self) {
+        self.last = Some(Used::Touch);
+    }
+
+    /// A pointer device of this seat moved, clicked or scrolled.
+    pub(crate) fn used(&mut self) {
+        self.last = Some(Used::Device);
+    }
+
+    /// The devices there are now. Losing the last pointer device beside a
+    /// touchscreen leaves nothing to point with.
+    pub(crate) fn devices(&mut self, touchscreen: bool, pointer: bool) {
+        let unpointed = touchscreen && !pointer;
+        if unpointed && !self.unpointed && self.last.is_some() {
+            self.last = Some(Used::Touch);
+        }
+        self.unpointed = unpointed;
+    }
+
+    /// The pointer is being taken off `surface` to hide it.
+    pub(crate) fn leaving(&mut self, surface: WlSurface) {
+        self.left = Some((surface, self.status.clone()));
+    }
+
+    /// Back on `surface`: what it showed there when the pointer was taken off
+    /// it, if it is the one it was taken off.
+    pub(crate) fn returned(&mut self, surface: Option<&WlSurface>) {
+        if let Some((left, said)) = self.left.take()
+            && surface == Some(&left)
+        {
+            self.status = said;
+        }
     }
 
     /// What the client sources and the compositor's own last said, without
@@ -1491,6 +1577,7 @@ mod tests {
                 theme: Some(theme::NOT_INSTALLED.to_owned()),
                 size: Some(24),
                 scene: None,
+                hide_on_touch: None,
             },
             &theme::Environment::default(),
         );
@@ -1533,6 +1620,7 @@ mod tests {
                 theme: Some(theme::NOT_INSTALLED.to_owned()),
                 size: Some(32),
                 scene: None,
+                hide_on_touch: None,
             },
             &theme::Environment::default(),
         );
@@ -1586,6 +1674,7 @@ mod tests {
                 theme: None,
                 size: Some(32),
                 scene: None,
+                hide_on_touch: None,
             },
             &theme::Environment::default(),
         );
@@ -1615,6 +1704,7 @@ mod tests {
             theme: None,
             size: Some(32),
             scene: None,
+            hide_on_touch: None,
         };
         pointer.configure(&configured, &environment);
         assert!(
@@ -1627,6 +1717,7 @@ mod tests {
                     theme: None,
                     size: Some(48),
                     scene: None,
+                    hide_on_touch: None,
                 },
                 &environment
             ),
@@ -1652,6 +1743,7 @@ mod tests {
             theme: Some(theme::NOT_INSTALLED.to_owned()),
             size: Some(24),
             scene: None,
+            hide_on_touch: None,
         };
         pointer.configure(&configured, &environment);
         assert!(pointer.ready(CursorIcon::Default, 24).is_none());

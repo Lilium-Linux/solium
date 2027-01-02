@@ -2455,6 +2455,30 @@ fn the_scene_hears_the_pointer_leave_when_it_moves_off_its_items() {
     assert_eq!(left, Some(1));
 }
 
+/// **A finger hides the pointer from a scene too**: the scene it hovered
+/// hears it leave, and hears it again when the mouse moves.
+#[test]
+fn a_finger_takes_the_hidden_pointer_off_the_scene_it_hovered() {
+    let (mut desk, _, shell) = window_under_a_scene(button_over_the_window);
+    move_pointer(&mut desk.state, (630.0, 520.0), 10);
+    let heard = |desk: &Desk| {
+        desk.state
+            .surfaces
+            .get(shell)
+            .and_then(crate::scripted::Surface::stand)
+            .map(|stand| stand.left)
+    };
+    let region = region(&desk);
+    crate::synth::touch_down(&mut desk.state, region, 0, (100.0, 100.0), 11);
+    assert_eq!(heard(&desk), Some(1), "the scene kept its hover");
+    assert!(desk.state.scene_hovered.is_none());
+    move_pointer(&mut desk.state, (630.0, 521.0), 12);
+    assert!(
+        desk.state.scene_hovered.is_some(),
+        "the mouse moved and the scene was not hovered again"
+    );
+}
+
 /// **A window's frame is kept from the pointer only where a shell
 /// takes a press over it, or holds one** (Ruling 8): on a shell
 /// button over the window and while a press the shell took is

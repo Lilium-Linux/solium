@@ -85,10 +85,15 @@ fn values(state: &mut Solium, previous: &Published) -> (BTreeMap<String, Json>, 
         .lock
         .as_ref()
         .is_some_and(crate::lock::Lock::is_native);
-    let (pressed, velocity, flight) = if blind {
-        (false, smithay::utils::Point::default(), None)
+    let (pressed, velocity, flight, shown) = if blind {
+        (false, smithay::utils::Point::default(), None, true)
     } else {
-        (state.pointer_buttons != 0, velocity, flight)
+        (
+            state.pointer_buttons != 0,
+            velocity,
+            flight,
+            state.pointer.shown(),
+        )
     };
     let point = |at: smithay::utils::Point<f64, smithay::utils::Logical>| {
         Json::Object(BTreeMap::from([
@@ -112,6 +117,7 @@ fn values(state: &mut Solium, previous: &Published) -> (BTreeMap<String, Json>, 
         .map_or(1.0, |output| output.current_scale().fractional_scale());
     let values = BTreeMap::from([
         ("shape".to_owned(), shape),
+        ("shown".to_owned(), Json::Bool(shown)),
         ("pressed".to_owned(), Json::Bool(pressed)),
         (
             "velocity".to_owned(),
@@ -490,6 +496,31 @@ pub(crate) mod tests {
             [true, false, false],
             "frames asked for after the pointer stopped, with velocities {velocities:?}"
         );
+    }
+
+    /// **`Solium.cursor.shown` is false while nothing is drawn**: touch hides
+    /// the pointer, or a client does.
+    #[test]
+    fn a_hidden_pointer_is_published_as_not_shown() {
+        let display = smithay::reexports::wayland_server::Display::<Solium>::new()
+            .expect("creating a test wayland display");
+        let mut state = Solium::new(display.handle());
+        with_a_scene(&mut state, 24);
+        let mut last = Published::default();
+        let mut shown = |state: &mut Solium| {
+            publish(state, &mut last, taken);
+            match sent().pop() {
+                Some(Json::Object(values)) => values.get("shown").cloned(),
+                _ => None,
+            }
+        };
+        assert_eq!(shown(&mut state), Some(Json::Bool(true)));
+        state.pointer.touched();
+        assert_eq!(shown(&mut state), Some(Json::Bool(false)), "a finger");
+        state.pointer.used();
+        assert_eq!(shown(&mut state), Some(Json::Bool(true)), "the mouse");
+        state.pointer.show(CursorImageStatus::Hidden);
+        assert_eq!(shown(&mut state), Some(Json::Bool(false)), "a client");
     }
 
     /// **A named shape reaches `Solium.cursor.shape`**, by its CSS name: the

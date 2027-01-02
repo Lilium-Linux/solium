@@ -273,6 +273,7 @@ fn of_its_own(own: &theme::Configured, session: &theme::Configured) -> theme::Co
             .scene
             .clone()
             .or_else(|| session.scene.clone().filter(|_| own.theme.is_none())),
+        hide_on_touch: own.hide_on_touch.or(session.hide_on_touch),
     }
 }
 
@@ -378,6 +379,8 @@ impl Solium {
         for other in held {
             self.retire_seat(other);
         }
+        // Which pointer devices are the first seat's may have changed.
+        self.pointer_devices_changed();
         self.redraw = true;
     }
 
@@ -598,6 +601,7 @@ mod tests {
             theme: Some("plain".to_owned()),
             size: Some(24),
             scene: Some("glass.qml".to_owned()),
+            hide_on_touch: Some(false),
         };
         let bigger = theme::Configured {
             size: Some(48),

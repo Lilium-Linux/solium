@@ -107,6 +107,8 @@ pub(crate) struct Configured {
     /// `cursor.scene`: the pointer's own QML scene, as written, before it is
     /// looked for. See [`Settings::resolve`].
     pub(crate) scene: Option<String>,
+    /// `cursor.hide_on_touch`.
+    pub(crate) hide_on_touch: Option<bool>,
 }
 
 /// `XCURSOR_THEME` and `XCURSOR_SIZE` as this process sees them.
@@ -153,6 +155,9 @@ pub(crate) struct Settings {
     /// The pointer's scene, found, or `None` for the theme and then Solium's
     /// own QML pointer. `tests::a_configured_scene_is_found_as_the_shells_is`.
     pub(crate) scene: Option<PathBuf>,
+    /// Whether nothing is drawn for a pointer while touch is what is being
+    /// used; true unless the configuration says. `Pointer::hidden`.
+    pub(crate) hide_on_touch: bool,
 }
 
 impl Default for Settings {
@@ -161,6 +166,7 @@ impl Default for Settings {
             theme: None,
             size: SIZE,
             scene: None,
+            hide_on_touch: true,
         }
     }
 }
@@ -240,7 +246,12 @@ impl Settings {
                 found
             });
 
-        Self { theme, size, scene }
+        Self {
+            theme,
+            size,
+            scene,
+            hide_on_touch: configured.hide_on_touch.unwrap_or(true),
+        }
     }
 }
 
@@ -566,6 +577,7 @@ mod tests {
             theme: theme.map(str::to_owned),
             size,
             scene: None,
+            hide_on_touch: None,
         }
     }
 

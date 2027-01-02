@@ -322,6 +322,14 @@ impl Solium {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        // No client is given a pointer touch has hidden, unless a grab or a
+        // client's lock holds it.
+        // `state::tests::real_client::follow::touch::nothing_else_gives_a_hidden_pointer_to_a_window`.
+        let focus = focus.filter(|_| {
+            !self.pointer.hidden()
+                || pointer.is_grabbed()
+                || crate::input::warp::held_by_a_client(&pointer)
+        });
         let location = pointer.current_location();
         let time = u32::try_from(self.clock.now().as_millis()).unwrap_or(u32::MAX);
         let over = focus.as_ref().map(|(surface, _)| surface.clone());

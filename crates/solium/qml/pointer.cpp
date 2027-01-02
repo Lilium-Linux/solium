@@ -11,6 +11,7 @@
 void SoliumPointerState::publish(const QJsonObject &next)
 {
     const QString shape = next.value(QStringLiteral("shape")).toString(m_shape);
+    const bool shown = next.value(QStringLiteral("shown")).toBool(m_shown);
     const bool pressed = next.value(QStringLiteral("pressed")).toBool(m_pressed);
     const QJsonObject moving = next.value(QStringLiteral("velocity")).toObject();
     const QPointF velocity(moving.value(QStringLiteral("x")).toDouble(m_velocity.x()),
@@ -26,6 +27,7 @@ void SoliumPointerState::publish(const QJsonObject &next)
                      went.value(QStringLiteral("y")).toDouble(m_to.y()));
 
     const bool shape_moved = shape != m_shape;
+    const bool shown_moved = shown != m_shown;
     const bool pressed_moved = pressed != m_pressed;
     const bool velocity_moved = velocity != m_velocity;
     const bool scale_moved = scale != m_scale;
@@ -34,6 +36,7 @@ void SoliumPointerState::publish(const QJsonObject &next)
     const bool from_moved = from != m_from;
     const bool to_moved = to != m_to;
     m_shape = shape;
+    m_shown = shown;
     m_pressed = pressed;
     m_velocity = velocity;
     m_scale = scale;
@@ -44,6 +47,9 @@ void SoliumPointerState::publish(const QJsonObject &next)
 
     if (shape_moved) {
         emit shapeChanged();
+    }
+    if (shown_moved) {
+        emit shownChanged();
     }
     if (pressed_moved) {
         emit pressedChanged();
@@ -82,6 +88,7 @@ SoliumCursor::SoliumCursor(QObject *parent) : QObject(parent)
 {
     SoliumPointerState *state = solium_pointer_state();
     QObject::connect(state, &SoliumPointerState::shapeChanged, this, &SoliumCursor::shapeChanged);
+    QObject::connect(state, &SoliumPointerState::shownChanged, this, &SoliumCursor::shownChanged);
     QObject::connect(state, &SoliumPointerState::pressedChanged, this,
                      &SoliumCursor::pressedChanged);
     QObject::connect(state, &SoliumPointerState::velocityChanged, this,

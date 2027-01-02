@@ -1,4 +1,4 @@
-//! `cursor`: the pointer's theme, size and scene.
+//! `cursor`: the pointer's theme, size and scene, and whether touch hides it.
 
 use crate::script::doc::Doc;
 
@@ -42,6 +42,14 @@ pub(crate) fn parse(options: &Doc) -> crate::cursor::theme::Configured {
         value => tracing::warn!(
             scene = ?value,
             "cursor scene is not a file name; ignoring it"
+        ),
+    }
+    match options.get("hide_on_touch") {
+        Doc::Nil => {}
+        Doc::Bool(hide) => configured.hide_on_touch = Some(*hide),
+        value => tracing::warn!(
+            hide_on_touch = ?value,
+            "cursor hide_on_touch is not true or false; ignoring it"
         ),
     }
     configured

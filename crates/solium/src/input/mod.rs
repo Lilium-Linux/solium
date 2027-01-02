@@ -207,6 +207,18 @@ pub(crate) fn deliver<B: InputBackend>(
     region: Rectangle<i32, Logical>,
     event: InputEvent<B>,
 ) {
+    // Before the event is acted on: a button has to find the pointer back
+    // where it is, on what is under it. A program's virtual pointer comes
+    // through here as a device does; what the compositor does with the
+    // pointer itself, a warp or a repoint, does not.
+    match &event {
+        InputEvent::PointerMotion { .. }
+        | InputEvent::PointerMotionAbsolute { .. }
+        | InputEvent::PointerButton { .. }
+        | InputEvent::PointerAxis { .. } => state.pointer_used(),
+        InputEvent::TouchDown { .. } => state.finger_down(),
+        _ => {}
+    }
     match event {
         InputEvent::Keyboard { event } => keyboard(state, event),
         InputEvent::PointerMotion { event } => pointer_relative(state, event),

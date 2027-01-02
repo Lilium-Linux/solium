@@ -525,6 +525,19 @@ impl Registry {
         self.known.retain(|(existing, _)| existing.id != id);
     }
 
+    /// Whether there is a touchscreen, and whether there is a pointer device
+    /// among those `mine` counts.
+    pub(crate) fn touch_and_pointer(&self, mine: impl Fn(&DeviceInfo) -> bool) -> (bool, bool) {
+        let touch = self
+            .known
+            .iter()
+            .any(|(info, _)| info.kind == DeviceKind::Touchscreen);
+        let pointer = self.known.iter().any(|(info, _)| {
+            matches!(info.kind, DeviceKind::Mouse | DeviceKind::Touchpad) && mine(info)
+        });
+        (touch, pointer)
+    }
+
     /// Test-only: nothing reads the list back yet (`input_devices` is
     /// the deliberate cut the PR this lands in names), but `device_gone`
     /// removing the right entry needs some way to look.

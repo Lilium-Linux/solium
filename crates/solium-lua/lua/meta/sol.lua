@@ -629,6 +629,7 @@
 ---@field theme? string The name of an XCursor theme.
 ---@field size? integer Logical pixels, from 8 to 256.
 ---@field scene? string A QML scene to draw the pointer with, for every shape and ahead of the theme: a path, `~` expanded, or a name looked for in `~/.config/solium/qml` and then the shipped QML. `SOLIUM_QML_CURSOR` overrides it for one run.
+---@field hide_on_touch? boolean On unless `false`: a touch hides the pointer, and a pointer device that moves, clicks or scrolls shows it again. With a touchscreen and no pointer device there is none until one moves.
 
 ---How QML is rendered. Read once, before Qt starts.
 ---@class sol.QmlOptions

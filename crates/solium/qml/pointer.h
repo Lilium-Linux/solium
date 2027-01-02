@@ -34,6 +34,7 @@ class SoliumPointerState : public QObject
 public:
     using QObject::QObject;
     QString shape() const { return m_shape; }
+    bool shown() const { return m_shown; }
     bool pressed() const { return m_pressed; }
     QPointF velocity() const { return m_velocity; }
     double scale() const { return m_scale; }
@@ -50,6 +51,7 @@ public:
 
 signals:
     void shapeChanged();
+    void shownChanged();
     void pressedChanged();
     void velocityChanged();
     void scaleChanged();
@@ -60,6 +62,7 @@ signals:
 
 private:
     QString m_shape = QStringLiteral("default");
+    bool m_shown = true;
     bool m_pressed = false;
     QPointF m_velocity;
     double m_scale = 1.0;
@@ -82,6 +85,9 @@ class SoliumCursor : public QObject
     /* The named shape, as its CSS cursor name: "default", "text",
      * "pointer", "ew-resize" and so on. */
     Q_PROPERTY(QString shape READ shape NOTIFY shapeChanged)
+    /* Whether a picture is drawn for the pointer: false while touch hides
+     * it, and while a client hides it. */
+    Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
     /* Whether a mouse button is held. */
     Q_PROPERTY(bool pressed READ pressed NOTIFY pressedChanged)
     /* How fast the pointer moved over the last frame, in logical pixels a
@@ -104,6 +110,7 @@ class SoliumCursor : public QObject
 public:
     explicit SoliumCursor(QObject *parent);
     QString shape() const { return solium_pointer_state()->shape(); }
+    bool shown() const { return solium_pointer_state()->shown(); }
     bool pressed() const { return solium_pointer_state()->pressed(); }
     QPointF velocity() const { return solium_pointer_state()->velocity(); }
     double scale() const { return solium_pointer_state()->scale(); }
@@ -116,6 +123,7 @@ public:
 
 signals:
     void shapeChanged();
+    void shownChanged();
     void pressedChanged();
     void velocityChanged();
     void scaleChanged();

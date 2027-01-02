@@ -2822,6 +2822,24 @@ applications, open windows and a few compositor commands; the matching is
 `search.lua`, and `search.key` there changes the key. With no `shell.scene`
 at all, no shell is hosted and the desktop is the wallpaper and windows.
 
+### The pointer and touch
+
+While fingers are what is being used, no pointer is drawn. A touch hides it,
+and a mouse or touchpad that moves, clicks or scrolls shows it again where it
+is, as does a program's virtual pointer; each seat has its own. With a
+touchscreen and no pointer device there is none from the start, and one
+plugged in shows it when it first moves. A hidden pointer is on nothing, so no
+window, frame or bar under it keeps a hover look, and it comes back with the
+cursor the window under it had asked for; a drag, a menu or a game holding it
+keeps it. A pen changes nothing, and with no touchscreen none of this happens
+(`state::tests::real_client::follow::touch::a_finger_hides_the_pointer_and_the_mouse_brings_it_back`,
+`state::tests::real_client::follow::touch::a_touchscreen_with_no_pointer_device_has_no_pointer`).
+To keep the pointer drawn all the time:
+
+```lua
+return { cursor = { hide_on_touch = false } }
+```
+
 ### Your own pointer
 
 The pointer can be a QML scene of yours, named the way a shell is:
@@ -2856,6 +2874,9 @@ It reads `Solium.cursor`. `shape` is the shape asked for, by its CSS cursor
 name: `default` over a titlebar, `text` over a text field, `ew-resize` on a
 window's left or right edge, and so on
 (`models::pointer::tests::a_named_shape_reaches_solium_cursor_shape`).
+`shown` is false while nothing is drawn for the pointer, because touch or a
+window has hidden it
+(`models::pointer::tests::a_hidden_pointer_is_published_as_not_shown`).
 `pressed` is whether a button is held, `velocity` how fast the pointer
 moved over the last frame in logical pixels a second along `x` and `y`,
 zero once it stops, `scale` the scale of the monitor it is on and `size` the
@@ -2958,7 +2979,7 @@ refresh, and while it is not (a window hiding it or drawing its own, or the
 screens off) the breath is still stepped a frame apart, every 16 ms
 (`qml::wake::tests::a_timer_beside_an_undrawn_animation_fires_with_no_frame_drawn`).
 To let it rest, bind the animation's `running:` to something the scene can
-see, such as `Solium.cursor.pressed`, the shape, or the velocity.
+see, such as `Solium.cursor.shown`, `pressed`, the shape, or the velocity.
 
 `MultiEffect` and `ShaderEffect` draw on the GPU path, which a session on the
 hardware uses by default (`dev/wirecheck`'s case 11 draws a pointer scene's
