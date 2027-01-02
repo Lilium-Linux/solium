@@ -332,6 +332,16 @@ struct TransitionSeen
     qint64 since_ms = 0;
 };
 
+/* Where a property the compositor reads by name was found. */
+struct Found
+{
+    const QMetaObject *of = nullptr;
+    QMetaProperty property;
+    /* For a path of two names, the second, on the object the first holds. */
+    const QMetaObject *inside = nullptr;
+    QMetaProperty nested;
+};
+
 struct SoliumQmlScene
 {
     QQuickRenderControl *control = nullptr;
@@ -398,6 +408,8 @@ struct SoliumQmlScene
     /* Each Transition a census found running, and when on the compositor's
      * clock it was first found so: see `transition_moving`. */
     mutable QHash<const QObject *, TransitionSeen> transitions;
+    /* Each property read by name, and where it was found: see `read_named`. */
+    mutable QHash<QByteArray, Found> found;
     /* Backing store for the last value handed out by take_string. */
     QByteArray taken;
     /* The last press, as Qt keeps it to make a double-click of the next one:
@@ -3615,12 +3627,70 @@ extern "C" int solium_qml_scene_set_json(SoliumQmlScene *scene, const char *path
  * through the same call: a dotted path is not a special case here, it is what
  * this constructor already handles, and a flat name is the one-segment case of
  * it. */
+/* How many times a name has been looked for, for the test that it is looked
+ * for once. */
+static unsigned long long g_property_lookups = 0;
+
+extern "C" unsigned long long solium_qml_property_lookups(void)
+{
+    return g_property_lookups;
+}
+
+/* One property of a scene's root by name, or by the name of a group and of a
+ * property in it. Invalid when there is none.
+ *
+ * The compositor asks each window frame for the same few on every pass, and a
+ * QQmlProperty made for each question looks the name up again each time (#216).
+ * So where a name was found is kept, and never what it held: every read is of
+ * the property as it is now. A group is read each time too, since the object in
+ * it may be another one, and what was found holds only for the class it was
+ * found on.
+ *
+ * Anything else -- a deeper path, a group that is no object, a name the root
+ * does not have -- is asked of QQmlProperty as before, which is what decides
+ * what such a path means. A name a root does not have is kept as not there: a
+ * class does not gain a property.
+ * `qml::wake::tests::a_property_is_looked_for_once_and_read_every_time`. */
+static QVariant read_named(const SoliumQmlScene *scene, const char *name)
+{
+    QObject *object = scene->object;
+    const QMetaObject *meta = object->metaObject();
+    const QByteArray asked = QByteArray::fromRawData(name, qsizetype(qstrlen(name)));
+    auto at = scene->found.find(asked);
+    if (at == scene->found.end() || at->of != meta) {
+        ++g_property_lookups;
+        const qsizetype dot = asked.indexOf('.');
+        const QByteArray first = dot < 0 ? asked : asked.left(dot);
+        Found found;
+        found.of = meta;
+        found.property = meta->property(meta->indexOfProperty(first.toStdString().c_str()));
+        /* A copy of the name: `asked` is the caller's bytes. */
+        at = scene->found.insert(QByteArray(name), found);
+    }
+    const qsizetype dot = asked.indexOf('.');
+    if (dot < 0) {
+        return at->property.isValid() ? at->property.read(object) : QVariant();
+    }
+    if (at->property.isValid() && asked.indexOf('.', dot + 1) < 0) {
+        const QObject *group = at->property.read(object).value<QObject *>();
+        if (group != nullptr) {
+            if (at->inside != group->metaObject()) {
+                ++g_property_lookups;
+                at->inside = group->metaObject();
+                at->nested = at->inside->property(at->inside->indexOfProperty(name + dot + 1));
+            }
+            return at->nested.isValid() ? at->nested.read(group) : QVariant();
+        }
+    }
+    return QQmlProperty(object, QString::fromUtf8(name)).read();
+}
+
 extern "C" int solium_qml_scene_get_int(const SoliumQmlScene *scene, const char *name)
 {
     if (scene == nullptr || scene->object == nullptr || name == nullptr) {
         return 0;
     }
-    return QQmlProperty(scene->object, QString::fromUtf8(name)).read().toInt();
+    return read_named(scene, name).toInt();
 }
 
 extern "C" int solium_qml_scene_get_bool(const SoliumQmlScene *scene, const char *name)
@@ -3628,7 +3698,7 @@ extern "C" int solium_qml_scene_get_bool(const SoliumQmlScene *scene, const char
     if (scene == nullptr || scene->object == nullptr || name == nullptr) {
         return 0;
     }
-    return QQmlProperty(scene->object, QString::fromUtf8(name)).read().toBool() ? 1 : 0;
+    return read_named(scene, name).toBool() ? 1 : 0;
 }
 
 extern "C" double solium_qml_scene_get_real(const SoliumQmlScene *scene, const char *name,
@@ -3637,12 +3707,9 @@ extern "C" double solium_qml_scene_get_real(const SoliumQmlScene *scene, const c
     if (scene == nullptr || scene->object == nullptr || name == nullptr) {
         return fallback;
     }
-    const QQmlProperty property(scene->object, QString::fromUtf8(name));
-    if (!property.isValid()) {
-        return fallback;
-    }
+    /* Not there reads as no number, and so as `fallback`. */
     bool ok = false;
-    const double value = property.read().toDouble(&ok);
+    const double value = read_named(scene, name).toDouble(&ok);
     return ok ? value : fallback;
 }
 

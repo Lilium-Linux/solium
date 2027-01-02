@@ -1,7 +1,7 @@
 //! The windows, for a shell that is its own program (#50): a dock, a task
 //! switcher, a panel's window list.
 //!
-//! Two protocols, both views of one list, `Solium::window_infos`, the same
+//! Two protocols, both views of one list, `Solium::seen_windows`, the same
 //! windows a layout and the `window` rows see:
 //!
 //! * `ext-foreign-toplevel-list-v1`: each window's identity, title and
@@ -54,7 +54,7 @@ use smithay::{
 };
 
 use crate::json::Json;
-use crate::state::Solium;
+use crate::state::{SeenWindow, Solium};
 
 /// The surface name a client's request reaches Lua's `surface` listeners
 /// with: `surface-action end)` hears
@@ -271,10 +271,9 @@ impl Toplevels {
 
 /// A window's facts now, by id: the windows a script is told of, and what
 /// each client of either protocol may know of it.
-fn facts_now(state: &Solium) -> BTreeMap<u64, Facts> {
-    state
-        .window_infos()
-        .into_iter()
+fn facts_now(state: &Solium, windows: &[SeenWindow]) -> BTreeMap<u64, Facts> {
+    windows
+        .iter()
         .filter(|info| !info.leaving)
         .filter_map(|info| {
             let pane = state.panes.by_script_id(info.id)?;
@@ -307,12 +306,19 @@ impl Solium {
     /// pass, beside the models, and as cheap when nothing changed: one walk
     /// of the windows and a comparison each.
     pub(crate) fn publish_toplevels(&mut self) {
+        let windows = self.seen_windows();
+        self.publish_toplevels_from(&windows);
+    }
+
+    /// The same, from the windows the pass has already walked, which the
+    /// models are built from too (#216).
+    pub(crate) fn publish_toplevels_from(&mut self, windows: &[SeenWindow]) {
         self.follow_window_captures();
         if !self.toplevels.settings.list && self.toplevels.managers.is_empty() {
             self.toplevels.listed.clear();
             return;
         }
-        let now = facts_now(self);
+        let now = facts_now(self, windows);
         let gone: Vec<u64> = self
             .toplevels
             .listed
@@ -444,7 +450,9 @@ impl Solium {
             return;
         };
         manager.toplevel(&handle);
-        let facts = facts_now(self).remove(&id).unwrap_or_default();
+        let facts = facts_now(self, &self.seen_windows())
+            .remove(&id)
+            .unwrap_or_default();
         let outputs = self.outputs_named(&[&facts.monitor]);
         let parent = facts.parent.and_then(|parent| {
             self.toplevels

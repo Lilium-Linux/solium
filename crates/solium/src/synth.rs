@@ -114,6 +114,27 @@ impl PointerButtonEvent<Synthetic> for Button {
     }
 }
 
+/// A mouse moved and a button pressed, for the test of which events ask for a
+/// frame: `crate::tty::tests::a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does`.
+#[cfg(test)]
+pub(crate) fn events_for_test() -> [InputEvent<Synthetic>; 2] {
+    [
+        InputEvent::PointerMotion {
+            event: Motion {
+                delta: (1.0, 0.0).into(),
+                time: 0,
+            },
+        },
+        InputEvent::PointerButton {
+            event: Button {
+                button: 0x110,
+                state: ButtonState::Pressed,
+                time: 0,
+            },
+        },
+    ]
+}
+
 /// One key going down or up, by xkb keycode, the shape both real backends
 /// report.
 #[derive(Debug)]

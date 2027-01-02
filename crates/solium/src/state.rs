@@ -155,7 +155,7 @@ pub(crate) use placement::Standing;
 use placement::{Change, outer_of};
 #[cfg(test)]
 use snapshot::to_rect;
-pub(crate) use snapshot::{Limits, limits_of};
+pub(crate) use snapshot::{Limits, SeenWindow, limits_of};
 pub(crate) use transitions::unplayable;
 pub(crate) use window_state::{States, states as window_states};
 use workspaces::nothing_on_stage;

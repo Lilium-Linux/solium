@@ -5506,3 +5506,48 @@ fn a_pinch_over_a_popout_of_a_popout_is_the_inner_ones() {
     assert_eq!(pinches(submenu.0), [Pinch::Begin, Pinch::End]);
     assert_eq!(pinches(menu), []);
 }
+
+/// **A pass with no change makes no window rows**, and one with a
+/// change makes them once: a title its client set, a window made
+/// urgent, a workspace declared. Each pass still says what is
+/// true, since what the rows would be made from is read anew
+/// (#216).
+#[test]
+fn a_pass_with_no_change_makes_no_window_rows() {
+    // With Qt running, since rows it did not take are made again.
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        let (mut desk, opened, _) = window_under_a_scene(button_over_the_window);
+        let id = opened.pane.get();
+        let made = |desk: &mut Desk| {
+            let before = crate::models::windows::MADE.get();
+            desk.state.publish_models();
+            desk.state.publish_models();
+            crate::models::windows::MADE.get() - before
+        };
+        desk.state.publish_models();
+        let still = made(&mut desk);
+
+        opened.toplevel.set_title("another title".to_owned());
+        opened.surface.commit();
+        desk.pump();
+        let titled = made(&mut desk);
+        let title = window_row(&desk, id).remove("title");
+
+        desk.state.urgent.insert(id);
+        let urgent = made(&mut desk);
+
+        desk.state.workspaces = Some(crate::models::workspaces::Declared::default());
+        let declared = made(&mut desk);
+        desk.state.unpublish_session_for_test();
+        assert_eq!(
+            (still, titled, urgent, declared),
+            (0, 1, 1, 1),
+            "rows made in two passes: nothing changed, a new title, urgent, workspaces"
+        );
+        assert_eq!(
+            title,
+            Some(crate::json::Json::Text("another title".to_owned()))
+        );
+    });
+}

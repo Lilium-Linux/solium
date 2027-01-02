@@ -197,6 +197,11 @@ pub(crate) trait Painted {
     /// a real Qt, by reading the animated value out of the object tree.
     fn animation_in_flight(&self) -> bool;
 
+    /// The next frame is owed already, so [`Self::animation_in_flight`] is not
+    /// asked of this one, and what earlier answers remembered is let go of.
+    /// `qml::wake::tests::a_transition_not_asked_about_is_forgotten`.
+    fn animation_unasked(&self) {}
+
     /// The scene as `SOLIUM_PACING` names it, for the trace's `moving`.
     fn pacing(&self) -> crate::pacing::SceneId {
         crate::pacing::SceneId::NONE
@@ -246,6 +251,30 @@ impl Drawn {
         painted: &mut P,
         draw: impl FnOnce(&mut P) -> Option<Element>,
     ) -> Self {
+        Self::drawing_owed(painted, false, draw)
+    }
+
+    /// [`Self::drawing`] in a pass that may already owe the next frame, which
+    /// is all the answer is for: owed, the scene is not walked and the answer
+    /// is that there is more to come (#216). One moving scene is otherwise
+    /// what walks every scene drawn after it.
+    ///
+    /// Not while `SOLIUM_PACING` or a trace is on, whose count of moving
+    /// scenes is this answer, so a trace's `census_us` is what the walks cost
+    /// before this.
+    /// `tests::a_pass_that_owes_the_next_frame_walks_no_more_scenes`.
+    pub(crate) fn drawing_owed<P: Painted>(
+        painted: &mut P,
+        owed: bool,
+        draw: impl FnOnce(&mut P) -> Option<Element>,
+    ) -> Self {
+        if owed && !crate::pacing::enabled() {
+            painted.animation_unasked();
+            return Self {
+                element: draw(painted),
+                animating: true,
+            };
+        }
         // Before, and it has to stay before. See [`Painted`].
         //
         // Both questions, because neither one is the whole answer. The flag
@@ -6739,6 +6768,7 @@ fn chrome(
             }
             place_around(&mut around, &mut mark, into, index, before);
         };
+        let owed = state.redraw;
         // The one on top first, as everything here is listed.
         let mut leaving = leaving
             .zip(changing)
@@ -6757,12 +6787,20 @@ fn chrome(
                 .as_mut()
                 .filter(|(_, drawing, on_top)| *on_top == beneath && drawing.alpha > 0.0)
                 .is_some_and(|(frame, drawing, _)| {
-                    frame.layer_elements(renderer, depth, &look, *drawing, into, &mut |_, _, _| {})
+                    frame.layer_elements(
+                        renderer,
+                        depth,
+                        &look,
+                        *drawing,
+                        owed,
+                        into,
+                        &mut |_, _, _| {},
+                    )
                 })
         };
         animating |= draw_leaving(renderer, elements, false);
         animating |=
-            decoration.layer_elements(renderer, depth, &look, drawing, elements, &mut hook);
+            decoration.layer_elements(renderer, depth, &look, drawing, owed, elements, &mut hook);
         animating |= draw_leaving(renderer, elements, true);
     }
     // Ask for another frame while the decoration is still moving. The client
@@ -6844,7 +6882,8 @@ pub(crate) fn one_layer(
     };
     let mut animating = false;
     let element = only_layer(index, |into, hook| {
-        animating = decoration.layer_elements(renderer, depth, &look, drawing, into, hook);
+        animating =
+            decoration.layer_elements(renderer, depth, &look, drawing, state.redraw, into, hook);
     });
     // As `chrome` asks: the decoration has damaged nothing, so a frame not
     // asked for here never comes and its animation stops where it stood.
@@ -13561,6 +13600,9 @@ pub(crate) mod tests {
         dirty: bool,
         steps: std::collections::VecDeque<bool>,
         draws: u32,
+        /// How often it was asked whether it moves, and told it was not asked.
+        walks: std::cell::Cell<u32>,
+        unasked: std::cell::Cell<u32>,
     }
 
     impl Scene {
@@ -13571,6 +13613,8 @@ pub(crate) mod tests {
                 dirty: false,
                 steps: steps.iter().copied().collect(),
                 draws: 0,
+                walks: std::cell::Cell::default(),
+                unasked: std::cell::Cell::default(),
             }
         }
 
@@ -13606,7 +13650,12 @@ pub(crate) mod tests {
         }
 
         fn animation_in_flight(&self) -> bool {
+            self.walks.set(self.walks.get() + 1);
             !self.steps.is_empty()
+        }
+
+        fn animation_unasked(&self) {
+            self.unasked.set(self.unasked.get() + 1);
         }
     }
 
@@ -13625,6 +13674,36 @@ pub(crate) mod tests {
             None
         })
         .animating
+    }
+
+    /// **A pass that owes the next frame walks no more scenes**: the walk
+    /// answers only whether a frame is owed, so a scene drawn after that is
+    /// known is not asked, is told so, and is drawn as ever.
+    #[test]
+    fn a_pass_that_owes_the_next_frame_walks_no_more_scenes() {
+        let draw = |scene: &mut Scene, owed| {
+            Drawn::drawing_owed(scene, owed, |scene| {
+                scene.draw();
+                None
+            })
+            .animating
+        };
+        let mut settled = Scene::animating(&[]);
+        let owed = (
+            draw(&mut settled, true),
+            settled.walks.get(),
+            settled.unasked.get(),
+        );
+        let not = (
+            draw(&mut settled, false),
+            settled.walks.get(),
+            settled.unasked.get(),
+        );
+        assert_eq!(
+            (owed, not, settled.draws),
+            ((true, 0, 1), (false, 1, 1), 2),
+            "((more to come, walks, told it was not asked) with the frame owed, then not, draws)"
+        );
     }
 
     /// Run the compositor's loop until it goes idle, or give up.

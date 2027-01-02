@@ -1159,7 +1159,17 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else
     // happened to want a frame -- which on a still screen is never.
-    state.redraw = true;
+    //
+    // A locked pointer does not move, so the mouse moving under it changes
+    // nothing here: the client that locked it hears the raw movement and
+    // commits a frame of its own when it has one. Asked for anyway, a game
+    // turning its camera had an empty pass at every refresh, and a monitor
+    // that a pass found nothing to draw for rests until its next vblank
+    // (`cadence.rs`), so the game's own frame waited it out.
+    // `state::tests::real_client::follow::a_mouse_moving_under_a_locked_pointer_asks_for_no_frame`.
+    if !locked {
+        state.redraw = true;
+    }
 }
 
 /// Where the pointer may go, once the window under it has had its say.

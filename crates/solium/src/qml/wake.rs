@@ -1315,6 +1315,131 @@ pub(super) mod tests {
         });
     }
 
+    /// **A Transition not asked about is forgotten**: one that ended while
+    /// the pass owed its next frame anyway, and nobody looked, does not have
+    /// its next run judged by the old one's start and called stuck.
+    ///
+    /// The 100 ms transition is seen running once, ends unseen, and is run
+    /// again long after its length; asked then, the scene must say it moves.
+    #[test]
+    fn a_transition_not_asked_about_is_forgotten() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = build(
+                "solium-qml-test-wake-transition-unasked",
+                r"
+                import QtQuick
+
+                Item {
+                    id: root
+                    property bool go: false
+                    property real value: 0
+                    states: State {
+                        name: 'there'
+                        when: root.go
+                        PropertyChanges {
+                            target: root
+                            value: 1
+                        }
+                    }
+                    transitions: Transition {
+                        NumberAnimation {
+                            property: 'value'
+                            duration: 100
+                        }
+                    }
+                }
+                ",
+            );
+            let frames = |count: u32| {
+                for _ in 0..count {
+                    std::thread::sleep(Duration::from_millis(16));
+                    crate::qml::tick(now());
+                }
+            };
+
+            scene.set_bool("go", true);
+            let first = scene.animation_in_flight();
+            frames(30);
+            scene.animation_unasked();
+            scene.set_bool("go", false);
+            let second = scene.animation_in_flight();
+
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(
+                (first, second),
+                (true, true),
+                "(the transition seen moving, and its next run after one that ended unseen)"
+            );
+        });
+    }
+
+    /// **A property is looked for once and read every time**: the names a
+    /// frame's layers are asked for on every pass cost one search each, and
+    /// what they answer is what the scene holds now, a group's too when the
+    /// object in it is replaced. A name the scene does not have answers the
+    /// caller's fallback, however often it is asked (#216).
+    #[test]
+    fn a_property_is_looked_for_once_and_read_every_time() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = build(
+                "solium-qml-test-wake-property-found",
+                r"
+                import QtQuick
+
+                Item {
+                    id: root
+                    property bool other: false
+                    property int grown: 1
+                    readonly property bool dormant: root.grown > 2
+                    property real layerOpacity: root.grown / 4
+                    property QtObject one: QtObject { property int radius: 5 }
+                    property QtObject two: QtObject { property string name; property int radius: 9 }
+                    property QtObject client: root.other ? root.two : root.one
+                }
+                ",
+            );
+            let read = |scene: &mut crate::qml::Scene| {
+                (
+                    scene.get_bool("dormant"),
+                    scene.get_real("layerOpacity", 1.0),
+                    scene.get_real("growTop", 7.0),
+                    scene.get_int("client.radius"),
+                    scene.get_int("client.nothing"),
+                )
+            };
+
+            let before = crate::qml::Scene::property_lookups_for_test();
+            let first = read(&mut scene);
+            let looked = crate::qml::Scene::property_lookups_for_test();
+            scene.set_int("grown", 3);
+            let grown = read(&mut scene);
+            for _ in 0..50 {
+                let _ = read(&mut scene);
+            }
+            let again = crate::qml::Scene::property_lookups_for_test();
+            scene.set_bool("other", true);
+            let other = read(&mut scene);
+
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(
+                (first, grown, other),
+                (
+                    (false, 0.25, 7.0, 5, 0),
+                    (true, 0.75, 7.0, 5, 0),
+                    (true, 0.75, 7.0, 9, 0)
+                ),
+                "what was read at first, after a change, and with another object in the group"
+            );
+            assert!(
+                looked > before,
+                "the premise: the first read looks the names up"
+            );
+            assert_eq!(again, looked, "a name already found was looked for again");
+        });
+    }
+
     /// **A `Timer` keeps firing beside a flick that is never drawn, and the
     /// flick moves.**
     ///

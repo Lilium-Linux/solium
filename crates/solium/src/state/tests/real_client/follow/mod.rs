@@ -1618,3 +1618,30 @@ mod press {
         );
     }
 }
+
+/// **A mouse moving under a locked pointer asks for no frame**: the
+/// pointer stands where it is and nothing here is drawn, so the game
+/// that holds it asks with its own commit. Let go of, the pointer
+/// moves, and the movement is drawn.
+#[test]
+fn a_mouse_moving_under_a_locked_pointer_asks_for_no_frame() {
+    let mut desk = Desk::new(1);
+    let (_left, right, _locked) = a_game_holding_the_pointer(&mut desk);
+    let at = desk.at();
+    desk.state.redraw = false;
+    desk.nudge((10.0, 0.0));
+    let held = (desk.at() == at, desk.state.redraw);
+
+    desk.state.focus_window(
+        &right.window,
+        SERIAL_COUNTER.next_serial(),
+        FocusSource::Script,
+    );
+    desk.state.redraw = false;
+    desk.nudge((10.0, 0.0));
+    assert_eq!(
+        (held, (desk.at() == at, desk.state.redraw)),
+        ((true, false), (false, true)),
+        "(the pointer stood still, a frame was asked for), locked and then let go"
+    );
+}

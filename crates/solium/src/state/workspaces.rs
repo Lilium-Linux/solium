@@ -269,7 +269,7 @@ impl Solium {
     /// Far enough ahead that every transform running now has landed. One
     /// function, so the two focus readers cannot drift apart on it again: see
     /// [`SETTLED`] for the rule and the tests that pin it.
-    pub(super) fn settling(&self) -> Duration {
+    pub(crate) fn settling(&self) -> Duration {
         self.clock.now().saturating_add(SETTLED)
     }
 
@@ -333,7 +333,7 @@ impl Solium {
     /// ([`Self::stood_in_for`]): a launched window comes out of its icon, and
     /// has the keyboard as any other that opens does.
     /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_may_have_the_keyboard`.
-    pub(super) fn on_stage(
+    pub(crate) fn on_stage(
         &self,
         pane: &Pane,
         screens: &[Rectangle<i32, Logical>],
