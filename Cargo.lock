@@ -2401,6 +2401,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "solium-mcp"
+version = "0.0.0"
+dependencies = [
+ "png",
+ "solium-json",
+ "wayland-client",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "solium-paths"
 version = "0.0.0"
 

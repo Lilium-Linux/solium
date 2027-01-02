@@ -161,8 +161,9 @@ cp "$root/dev/pam/solium" "$fake_root/dev/pam/solium"
 printf '#!/bin/sh\nexit 1\n' >"$fake_root/target/install/release/solium"
 cp "$fake_root/target/install/release/solium" "$fake_root/target/install/release/solium-auth"
 cp "$fake_root/target/install/release/solium" "$fake_root/target/install/release/solium-lua"
+cp "$fake_root/target/install/release/solium" "$fake_root/target/install/release/solium-mcp"
 chmod +x "$fake_root/target/install/release/solium" "$fake_root/target/install/release/solium-auth" \
-    "$fake_root/target/install/release/solium-lua"
+    "$fake_root/target/install/release/solium-lua" "$fake_root/target/install/release/solium-mcp"
 mkdir -p "$(dirname "$work/link-c$prefix")"
 ln -s "$fake_root/inside" "$work/link-c$prefix"
 refuses_through_link link-c "a prefix that resolves into the checkout" "$work/link-c" \
@@ -193,6 +194,8 @@ check "libexec/solium-auth is executable" [ -x "$dest/libexec/solium-auth" ]
 check "  and the release build" cmp -s "$dest/libexec/solium-auth" "$root/target/install/release/solium-auth"
 check "libexec/solium-lua is executable" [ -x "$dest/libexec/solium-lua" ]
 check "  and the release build" cmp -s "$dest/libexec/solium-lua" "$root/target/install/release/solium-lua"
+check "bin/solium-mcp is executable" [ -x "$dest/bin/solium-mcp" ]
+check "  and the release build" cmp -s "$dest/bin/solium-mcp" "$root/target/install/release/solium-mcp"
 check "share/solium/solium.pam is a copy of dev/pam/solium" cmp -s "$share/solium.pam" "$root/dev/pam/solium"
 check "  mode 644" [ "$(stat -c %a "$share/solium.pam" 2>/dev/null)" = 644 ]
 check "share/solium/qml is a copy of crates/solium/qml" diff -r "$root/crates/solium/qml" "$share/qml"
@@ -204,13 +207,13 @@ check "share/solium/default-config is a copy of crates/solium/default-config" \
 check "  and, with no configuration there yet, so is the user's" \
     diff -r "$root/crates/solium/default-config" "$destdir$config_home/solium"
 check "nothing staged is a symlink" [ -z "$(find "$destdir" -type l)" ]
-# The binary, solium-session, the helper, the window manager, the session
+# The binary, solium-session, solium-mcp, the helper, the window manager, the session
 # file, the PAM file, four configuration files and the record of them.
 # The default configuration twice: beside the shipped QML, and copied into a
 # configuration directory that had none.
 expected_files=$(($(count_files "$root/crates/solium/qml" "$root/crates/solium-lua/lua" "$root/crates/solium/effects") \
-    + 2 * $(count_files "$root/crates/solium/default-config") + 11))
-check "exactly those files, solium-session, the helper, the window manager, the session and PAM files, the units, the portal choice and their record ($expected_files)" \
+    + 2 * $(count_files "$root/crates/solium/default-config") + 12))
+check "exactly those files, solium-session, solium-mcp, the helper, the window manager, the session and PAM files, the units, the portal choice and their record ($expected_files)" \
     [ "$(count_files "$destdir")" -eq "$expected_files" ]
 for entry in "${config_files[@]}"; do
     name="${entry%%:*}"
@@ -402,8 +405,9 @@ cp -R "$root/crates/solium-lua/lua" "$nc_root/crates/solium-lua/"
 printf '#!/bin/sh\nexit 1\n' >"$nc_root/target/install/release/solium"
 cp "$nc_root/target/install/release/solium" "$nc_root/target/install/release/solium-auth"
 cp "$nc_root/target/install/release/solium" "$nc_root/target/install/release/solium-lua"
+cp "$nc_root/target/install/release/solium" "$nc_root/target/install/release/solium-mcp"
 chmod +x "$nc_root/target/install/release/solium" "$nc_root/target/install/release/solium-auth" \
-    "$nc_root/target/install/release/solium-lua"
+    "$nc_root/target/install/release/solium-lua" "$nc_root/target/install/release/solium-mcp"
 DESTDIR="$work/no-check" "$nc_root/dev/install.sh" --no-build --no-check --prefix /usr \
     >"$work/no-check.log" 2>&1
 check "install exits 0 without running the binary" [ $? -eq 0 -a -x "$work/no-check/usr/bin/solium" ]
@@ -465,6 +469,7 @@ check "bin/solium and bin/solium-session are in /usr/bin" \
     [ -x "$sys/usr/bin/solium" -a -x "$sys/usr/bin/solium-session" ]
 check "solium-auth is in /usr/libexec" [ -x "$sys/usr/libexec/solium-auth" ]
 check "solium-lua is in /usr/libexec" [ -x "$sys/usr/libexec/solium-lua" ]
+check "solium-mcp is in /usr/bin" [ -x "$sys/usr/bin/solium-mcp" ]
 check "the PAM service file is /etc/pam.d/solium, a copy of dev/pam/solium" \
     cmp -s "$root/dev/pam/solium" "$sys/etc/pam.d/solium"
 check "  mode 644" [ "$(stat -c %a "$sys/etc/pam.d/solium" 2>/dev/null)" = 644 ]
@@ -489,7 +494,7 @@ check "nothing went into XDG_CONFIG_HOME" [ ! -e "$sys$broken" ]
 check "share/solium has no session file, no PAM file and no checksums" \
     [ ! -e "$sys_share/solium.desktop" -a ! -e "$sys_share/solium.pam" -a ! -e "$sys_share/config.sha256" ]
 sys_expected=$(($(count_files "$root/crates/solium/qml" "$root/crates/solium-lua/lua" "$root/crates/solium/effects" \
-    "$root/crates/solium/default-config") + 10))
+    "$root/crates/solium/default-config") + 11))
 check "exactly those files ($sys_expected)" [ "$(count_files "$sys")" -eq "$sys_expected" ]
 check "no sudo line is printed" [ -z "$(grep -E '^  sudo ' "$work/system.log")" ]
 check "--check passed, using the staged /usr/share/solium" \

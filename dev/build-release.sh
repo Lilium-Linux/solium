@@ -60,6 +60,7 @@ mount="/solium-src"
 built="$root/target/install/release/solium"
 built_helper="$root/target/install/release/solium-auth"
 built_wm="$root/target/install/release/solium-lua"
+built_mcp="$root/target/install/release/solium-mcp"
 
 command -v podman >/dev/null || die "podman is not installed, and the build runs in a container"
 podman image exists "$image" \
@@ -75,7 +76,7 @@ flock "$lock" podman run --rm --memory="$memory" --memory-swap="$memory" \
     -e CARGO_TARGET_DIR="$mount/target/install" \
     -e PATH="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" \
     -w "$mount" "$image" \
-    sh -c "nice -n 19 ionice -c 3 cargo build --release -j$jobs -p solium -p solium-auth -p solium-lua" \
+    sh -c "nice -n 19 ionice -c 3 cargo build --release -j$jobs -p solium -p solium-auth -p solium-lua -p solium-mcp" \
     || status=$?
 if [[ $status -eq 137 ]]; then
     die "the build container was killed (exit 137: out of its $memory). Re-run with --jobs 1"
@@ -85,3 +86,4 @@ fi
 [[ -x "$built" ]] || die "the build finished and left no binary at $built"
 [[ -x "$built_helper" ]] || die "the build finished and left no binary at $built_helper"
 [[ -x "$built_wm" ]] || die "the build finished and left no binary at $built_wm"
+[[ -x "$built_mcp" ]] || die "the build finished and left no binary at $built_mcp"

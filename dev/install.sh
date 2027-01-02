@@ -161,6 +161,8 @@ wrapper="$dest/bin/solium-session"
 helper="$dest/libexec/solium-auth"
 # The window manager it starts, found the same way (assets.rs's `helpers`).
 wm="$dest/libexec/solium-lua"
+# The desktop for an agent, which the agent's own program starts.
+mcp="$dest/bin/solium-mcp"
 share="$dest/share/solium"
 session_file="$session_dir/solium.desktop"
 # PAM's service file, which PAM reads only from /etc/pam.d (or the
@@ -239,6 +241,7 @@ esac
 built="$root/target/install/release/solium"
 built_helper="$root/target/install/release/solium-auth"
 built_wm="$root/target/install/release/solium-lua"
+built_mcp="$root/target/install/release/solium-mcp"
 
 # Processes of this user running the binary at $1. /proc/<pid>/exe is how
 # fuser answers the same question; a binary replaced while it runs reads
@@ -284,7 +287,7 @@ if [[ $uninstall -eq 1 ]]; then
         rm -f "$manifest"
         removed+=("$manifest")
     fi
-    for path in "$bin" "$wrapper" "$helper" "$wm"; do
+    for path in "$bin" "$wrapper" "$helper" "$wm" "$mcp"; do
         if [[ -e "$path" ]]; then
             rm -f "$path"
             removed+=("$path")
@@ -354,6 +357,7 @@ fi
 [[ -x "$built" ]] || die "no release build at $built; run without --no-build"
 [[ -x "$built_helper" ]] || die "no release build at $built_helper; run without --no-build"
 [[ -x "$built_wm" ]] || die "no release build at $built_wm; run without --no-build"
+[[ -x "$built_mcp" ]] || die "no release build at $built_mcp; run without --no-build"
 
 # Again, now that the build is over: a session may have started from the old
 # install while it ran. dev/install-check.sh starts one from inside a stand-in
@@ -367,6 +371,7 @@ install -m755 "$built" "$bin"
 install -m755 "$source_wrapper" "$wrapper"
 install -m755 "$built_helper" "$helper"
 install -m755 "$built_wm" "$wm"
+install -m755 "$built_mcp" "$mcp"
 # Copied, not linked, so a later `git checkout` cannot change a running
 # session. dev/install-check.sh diffs the copy against the checkout and asserts
 # there are no symlinks in it.
@@ -612,6 +617,7 @@ Installed Solium into $dest
   started by    $wrapper
   lock helper   $helper
   window manager $wm
+  for agents    $mcp
   PAM service   $staged_pam
   QML, Lua and effects   $share/qml, $share/lua, $share/effects
   default configuration  $share/default-config${config_note_user:+

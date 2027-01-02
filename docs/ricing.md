@@ -1387,6 +1387,77 @@ focus-follows-mouse and the drag modifier (#159).
 Nested, none of this reaches anything: there is no libinput device in a
 window inside another compositor, only the host's own pointer and keyboard.
 
+### Two people, or you and an agent
+
+One session can have several pointers and keyboards at once, each with a focus
+of its own: two people on one machine, or an agent that works in its window
+while you work in yours. Say which devices are whose:
+
+```lua
+seats = {
+    { name = "guest",
+      devices = { { name = "trackball" }, { name = "k380" } },
+      cursor = { theme = "Bibata-Modern-Amber", size = 32 } },
+    { name = "agent", programs = true, bindings = false },
+},
+```
+
+Every device no row names stays the first person's. Each seat points, clicks,
+drags and types by itself, its bindings act on the window it is in, and what it
+launches is given its own keyboard. Both windows draw themselves as focused. The
+windows, the workspaces and the clipboard are shared: it is one desktop.
+
+`programs = true` lets a program move that seat through the virtual pointer and
+keyboard protocols, which tools such as `wtype` and `wlrctl` speak. The protocols
+are offered only while some seat allows it. Beside the rows, `programs = true`
+is about the first seat: a program may then move your own pointer.
+
+What such a program starts is its seat's too: the window opens with that seat's
+keyboard, and yours stays where you are typing.
+
+Under the lock the other seats hold nothing and programs do nothing, while any
+person's keyboard can type the password.
+
+An application has to know what a second seat is. GTK and Qt ones do; Chromium
+and the applications built on it listen to one seat only, so a second person's
+clicks do nothing in them. An input method, a touchscreen and a window that
+holds the compositor's shortcuts are the first seat's.
+
+### An agent at your desktop
+
+`solium-mcp` gives an agent the desktop: it takes screenshots, lists the
+windows, points, clicks, drags, scrolls and types. It is an MCP server on its
+standard input and output, so whatever speaks MCP can start it: Claude, ChatGPT's
+desktop applications, an editor, a program of yours. Most read a JSON file:
+
+```json
+{ "mcpServers": { "desktop": { "command": "solium-mcp", "args": ["--seat", "agent"] } } }
+```
+
+With the `agent` seat above it has a cursor and a focus of its own, and you go on
+working in another window. Its actions have the names and the arguments of
+computer-use tools (`screenshot`, `left_click`, `type`, `key`, `scroll`, `zoom`),
+with `windows`, `focus_window` and `launch` beside them; `solium-mcp --tools`
+lists them all. A coordinate is a pixel of the last screenshot, whatever it was
+scaled to.
+
+```sh
+solium-mcp --seat agent --max-edge 1280 --without launch,key
+```
+
+`--max-edge` is the longest side of a screenshot, `--settle-ms` how long after an
+action one is taken, `--key-ms` the pause between typed keys, and `--without`
+leaves actions out.
+
+An agent sees your whole screen and can do in it what you can, so nothing of this
+is on until you write `programs = true`, and an agent acts only where its seat is.
+For Chromium and what is built on it, which listen to the first seat alone, let it
+move your own pointer: `seats = { programs = true }` and no `--seat`.
+
+It needs nothing of Solium's but four protocols (`wlr-screencopy`,
+`wlr-virtual-pointer`, `virtual-keyboard` and `wlr-foreign-toplevel-management`),
+so it works in any compositor that has them.
+
 ### Locking and sleep
 
 Solium locks the session with a lock screen of its own (the next section),

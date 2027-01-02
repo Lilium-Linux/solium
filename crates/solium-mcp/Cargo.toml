@@ -1,0 +1,21 @@
+[package]
+name = "solium-mcp"
+description = "The desktop for an agent: an MCP server that looks at the screen and moves a pointer and a keyboard of its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# A Wayland client and nothing of the compositor's: what it does goes through
+# protocols other compositors speak too.
+[dependencies]
+png = "0.18"
+solium-json = { path = "../json" }
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
