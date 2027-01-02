@@ -541,6 +541,9 @@ pub(crate) enum Command {
     /// One of the machine's own services is read from here on, so it is
     /// followed (#167): `network()`, or a listener of its event.
     Follow(crate::services::system::Which),
+    /// `sensors{ ... }`: how often the lean is read. See
+    /// `crate::services::system::sensors`.
+    Sensors(crate::services::system::sensors::Settings),
     /// `night_light{ ... }` (#69). See `crate::gamma::night`.
     NightLight(crate::gamma::night::Settings),
     /// How Solium's own lock checks a password: `lock`'s `lockout`,

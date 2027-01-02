@@ -39,6 +39,7 @@ const HEARD: &[(&str, &str)] = &[
     ("brightness", "service"),
     ("session", "service"),
     ("night_light", "service"),
+    ("sensors", "service"),
     ("minimize", "minimized"),
     ("unminimize", "unminimized"),
     ("monitors", "monitors-changed"),

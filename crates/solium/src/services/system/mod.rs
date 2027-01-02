@@ -1,7 +1,8 @@
 //! The machine's own services, for scenes and scripts (#167): the network
 //! (NetworkManager), Bluetooth (BlueZ), batteries and power profiles
 //! (UPower, power-profiles-daemon), the panel's backlight and the session
-//! (logind), and the night light, which is Solium's own (`crate::gamma`).
+//! (logind), the sensors of how it is held (iio-sensor-proxy and the kernel),
+//! and the night light, which is Solium's own (`crate::gamma`).
 //!
 //! **Each starts when it is first asked for**: a scene reading a property of
 //! its singleton, or a script calling its function or listening to its event
@@ -11,8 +12,8 @@
 //!
 //! **Never another desktop's machine.** As the session the real system bus is
 //! used; a nested run or a manual `--tty` reaches only the bus
-//! `SOLIUM_SYSTEM_BUS` names and the folder `SOLIUM_BACKLIGHT` names, and with
-//! neither these services are not there
+//! `SOLIUM_SYSTEM_BUS` names and the folders `SOLIUM_BACKLIGHT` and `SOLIUM_IIO`
+//! name, and with none these services are not there
 //! (`tests::a_nested_run_reaches_no_system_bus_unless_it_is_given_one`).
 //!
 //! Every view is the same shape, values and lists of rows ([`View`]), made on
@@ -27,6 +28,7 @@ pub(crate) mod bus;
 pub(crate) mod login;
 pub(crate) mod network;
 pub(crate) mod power;
+pub(crate) mod sensors;
 pub(crate) mod tree;
 pub(crate) mod typed;
 
@@ -144,16 +146,18 @@ pub(crate) enum Which {
     Brightness,
     Session,
     NightLight,
+    Sensors,
 }
 
 impl Which {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Network,
         Self::Bluetooth,
         Self::Power,
         Self::Brightness,
         Self::Session,
         Self::NightLight,
+        Self::Sensors,
     ];
 
     /// Its name in Lua, in an event, and before the dot of its actions.
@@ -165,6 +169,7 @@ impl Which {
             Self::Brightness => "brightness",
             Self::Session => "session",
             Self::NightLight => "night_light",
+            Self::Sensors => "sensors",
         }
     }
 
@@ -182,7 +187,7 @@ impl Which {
             Self::Power => &["batteries"],
             Self::Brightness => &["panels"],
             Self::Session => &["inhibitors"],
-            Self::NightLight => &[],
+            Self::NightLight | Self::Sensors => &[],
         }
     }
 
@@ -215,13 +220,14 @@ impl Which {
             Self::Brightness => &["set"],
             Self::Session => &["suspend", "hibernate", "restart", "power_off", "log_out"],
             Self::NightLight => &["set"],
+            Self::Sensors => &[],
         }
     }
 }
 
 /// Every service's view: what a snapshot carries, cheap to copy.
 #[derive(Clone, Debug)]
-pub(crate) struct Views([Rc<View>; 6]);
+pub(crate) struct Views([Rc<View>; 7]);
 
 impl Default for Views {
     fn default() -> Self {
@@ -247,6 +253,8 @@ struct Reach {
     backlight: Option<PathBuf>,
     /// A backlight folder of the kernel's own, which udev speaks of.
     real: bool,
+    /// Where the accelerometer is.
+    iio: Option<PathBuf>,
 }
 
 /// The followers and what they last said. `Solium`'s own, in
@@ -261,8 +269,13 @@ pub(crate) struct Service {
     profiles: [Option<Follower>; 2],
     login: Option<Follower>,
     backlight: Option<brightness::Backlight>,
+    held: Option<Follower>,
+    motion: Option<sensors::Motion>,
+    sensing: sensors::Settings,
     /// UPower's view and the profiles' two, which `power` is made of.
     parts: [View; 3],
+    /// The proxy's view and the lean's, which `sensors` is made of.
+    felt: [View; 2],
     views: Views,
     /// For the service's event, in order, drained each settle.
     events: Vec<(Which, Json)>,
@@ -276,12 +289,19 @@ const FACTS_PER_SETTLE: usize = 64;
 
 impl Service {
     /// The backend has started: what it may reach.
-    pub(crate) fn permit(&mut self, place: Place, bus: Option<String>, backlight: Option<PathBuf>) {
+    pub(crate) fn permit(
+        &mut self,
+        place: Place,
+        bus: Option<String>,
+        backlight: Option<PathBuf>,
+        iio: Option<PathBuf>,
+    ) {
         let session = place == Place::Session;
         self.reach = Some(Reach {
             bus: crate::session::speaks(place, bus.as_deref()).then_some(bus),
             real: session && backlight.is_none(),
             backlight: backlight.or_else(|| session.then(|| PathBuf::from("/sys/class/backlight"))),
+            iio: iio.or_else(|| session.then(|| PathBuf::from("/sys/bus/iio/devices"))),
         });
         for which in std::mem::take(&mut self.wanted) {
             self.want(which);
@@ -307,6 +327,9 @@ impl Service {
             });
             return;
         }
+        if which == Which::Sensors {
+            self.move_with(reach.iio.as_deref());
+        }
         let Some(bus) = reach.bus else {
             return;
         };
@@ -323,8 +346,42 @@ impl Service {
                     [false, true].map(|old| Follower::start(bus.clone(), power::Profiles { old }));
             }
             Which::Session => self.login = Follower::start(bus, login::Login),
+            Which::Sensors => self.held = Follower::start(bus, sensors::Proxy::default()),
             Which::Brightness | Which::NightLight => {}
         }
+    }
+
+    /// The lean, read at the configuration's rate from now on.
+    fn move_with(&mut self, folder: Option<&std::path::Path>) {
+        self.motion = folder.and_then(|folder| sensors::Motion::start(folder, self.sensing));
+        if self.motion.is_none() {
+            self.felt[1] = View::default();
+        }
+    }
+
+    /// `sensors`, of the configuration. One that says the same again leaves
+    /// what runs as it is.
+    /// `tests::the_lean_starts_and_stops_with_the_configuration`.
+    pub(crate) fn sense(&mut self, settings: sensors::Settings) {
+        if std::mem::replace(&mut self.sensing, settings) == settings {
+            return;
+        }
+        if self.wanted.contains(&Which::Sensors)
+            && let Some(reach) = self.reach.clone()
+        {
+            self.move_with(reach.iio.as_deref());
+            let view = self.sensed();
+            self.show(Which::Sensors, view);
+        }
+    }
+
+    /// `sensors`, of the proxy and of the lean.
+    fn sensed(&self) -> View {
+        let [held, lean] = &self.felt;
+        let mut view = held.clone();
+        view.available |= lean.available;
+        view.values.extend(lean.values.clone());
+        view
     }
 
     fn facts(&mut self) -> Vec<(Which, Option<usize>, Fact)> {
@@ -336,6 +393,7 @@ impl Service {
             (Which::Power, Some(0), &self.upower),
             (Which::Power, Some(1), &self.profiles[0]),
             (Which::Power, Some(2), &self.profiles[1]),
+            (Which::Sensors, Some(0), &self.held),
         ];
         for (which, part, follower) in followers {
             if let Some(follower) = follower {
@@ -357,6 +415,16 @@ impl Service {
                     .map(|fact| (Which::Brightness, None, fact)),
             );
         }
+        if let Some(motion) = &self.motion {
+            // Only the newest: where it was between two frames is nobody's.
+            facts.extend(
+                motion
+                    .facts
+                    .try_iter()
+                    .last()
+                    .map(|fact| (Which::Sensors, Some(1), fact)),
+            );
+        }
         facts
     }
 
@@ -365,6 +433,10 @@ impl Service {
             match fact {
                 Fact::View(view) => {
                     let view = match part {
+                        Some(part) if which == Which::Sensors => {
+                            self.felt[part] = *view;
+                            self.sensed()
+                        }
                         Some(part) => {
                             self.parts[part] = *view;
                             self.power()
@@ -419,7 +491,15 @@ impl Service {
         if *before == view {
             return;
         }
-        let changed = view.changed_from(&before);
+        let mut changed = view.changed_from(&before);
+        // A hand never holds still: a scene reads how it leans, and no event
+        // wakes the configuration for it.
+        changed.retain(|name| {
+            which != Which::Sensors
+                || !name
+                    .as_str()
+                    .is_some_and(|name| sensors::MOVING.contains(&name))
+        });
         let question = |view: &View| {
             view.values
                 .get("asking")
@@ -432,13 +512,15 @@ impl Service {
         }
         self.views.0[which as usize] = Rc::new(view);
         self.moved |= 1 << which as i32;
-        self.events.push((
-            which,
-            Json::Object(BTreeMap::from([
-                ("what".to_owned(), Json::Text("changed".to_owned())),
-                ("changed".to_owned(), Json::List(changed)),
-            ])),
-        ));
+        if !changed.is_empty() {
+            self.events.push((
+                which,
+                Json::Object(BTreeMap::from([
+                    ("what".to_owned(), Json::Text("changed".to_owned())),
+                    ("changed".to_owned(), Json::List(changed)),
+                ])),
+            ));
+        }
         if let Some(asking) = asked {
             self.events.push((
                 which,
@@ -472,7 +554,7 @@ impl Service {
                 let backlight = self.backlight.as_ref().ok_or("unavailable")?;
                 return backlight.set(data);
             }
-            Which::NightLight => return Err("unknown-action"),
+            Which::NightLight | Which::Sensors => return Err("unknown-action"),
         };
         let follower = follower.as_ref().ok_or("unavailable")?;
         let secret = (action == "network.answer").then(|| self.typed.take());

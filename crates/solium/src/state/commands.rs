@@ -908,6 +908,7 @@ impl Solium {
                 Command::Tray(config) => self.services.tray.configure(config),
                 Command::Media(config) => self.services.media.configure(config),
                 Command::Follow(which) => self.services.system.want(which),
+                Command::Sensors(settings) => self.services.system.sense(settings),
                 Command::NightLight(settings) => {
                     self.gamma.night.configure(settings);
                     self.gamma.touch();

@@ -242,6 +242,7 @@ fn run(
                 "brightness" => call_listeners(lua, "brightness", event),
                 "session" => call_listeners(lua, "session", event),
                 "night_light" => call_listeners(lua, "night_light", event),
+                "sensors" => call_listeners(lua, "sensors", event),
                 // A newer compositor's, which this one has no listener for.
                 _ => Ok(false),
             }

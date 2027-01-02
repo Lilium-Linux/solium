@@ -878,6 +878,21 @@ local defaults = {
         patience_ms = 60000,
     },
 
+    -- How the machine is held, for a tablet or a laptop that folds: `Sensors`
+    -- in a scene and `sol.sensors()` here, with `sol.on("sensors", fn)` when
+    -- the orientation, the light or what is close to it is another. Those are
+    -- iio-sensor-proxy's, and a machine without it has none.
+    --
+    -- The lean itself (`Sensors.tiltX`, `tiltY`, `tiltZ`, `acceleration`,
+    -- `rotation`) is read many times a second, and only when it has a rate.
+    sensors = {
+        motion_hz = 0,          -- 60 for a parallax that follows a hand
+        smooth_ms = 120,        -- how long the lean takes to follow one
+        still = 0.004,          -- how far it moves, of 1, before a scene is told
+        -- The monitor that turns as the machine is turned, such as "eDP-1".
+        -- rotate = "eDP-1",
+    },
+
     -- Audio (#347): Solium reads PipeWire itself, so a shell's slider is
     -- live and a volume key's change is known to be the key's.
     audio = {
@@ -1554,6 +1569,12 @@ local defaults = {
         -- `the_same_signal_twice_ends_a_process_that_cannot_stop` and
         -- `the_same_signal_twice_at_once_is_one_request`.
         stop_timeout = 5000,
+        -- The graphics card that runs the desktop, in a machine with several:
+        -- its device ("/dev/dri/card1", or one of the names in
+        -- /dev/dri/by-path, which stay the same) or its driver ("nvidia").
+        -- Left out, the one the machine started on. Monitors in another card
+        -- stay dark; `solium --probe` lists the cards and what is in them.
+        -- gpu = "amdgpu",
     },
 
     -- How every window is framed.
@@ -1569,12 +1590,6 @@ local defaults = {
     --                dark liquid glass, the bar along the bottom with the
     --                buttons at its left, the title after them and the
     --                application's icon at its right; a thin dark shade just
-        -- The graphics card that runs the desktop, in a machine with several:
-        -- its device ("/dev/dri/card1", or one of the names in
-        -- /dev/dri/by-path, which stay the same) or its driver ("nvidia").
-        -- Left out, the one the machine started on. Monitors in another card
-        -- stay dark; `solium --probe` lists the cards and what is in them.
-        -- gpu = "amdgpu",
     --                inside the window's rounded edge while it does not have
     --                the keyboard
     --   "top"        a titlebar above the window, opaque and square: the

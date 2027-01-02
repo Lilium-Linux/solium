@@ -16,7 +16,7 @@
 
 namespace {
 
-constexpr int SERVICES = 6;
+constexpr int SERVICES = 7;
 
 /* The services something has read, as bits. */
 int wanted = 0;
@@ -257,6 +257,9 @@ SoliumServiceState *solium_service(SoliumService service, bool redacted)
         case SoliumService::NightLight:
             one = new SoliumNightLight(redacted);
             break;
+        case SoliumService::Sensors:
+            one = new SoliumSensors(redacted);
+            break;
         }
         QQmlEngine::setObjectOwnership(one, QQmlEngine::CppOwnership);
     }
@@ -271,6 +274,7 @@ void solium_register_services()
     qmlRegisterAnonymousType<SoliumBrightness>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumSession>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumNightLight>(SOLIUM_NATIVE_URI, 1);
+    qmlRegisterAnonymousType<SoliumSensors>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumNetworkDevice>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumAccessPoint>(SOLIUM_NATIVE_URI, 1);
     qmlRegisterAnonymousType<SoliumVpn>(SOLIUM_NATIVE_URI, 1);
@@ -289,6 +293,7 @@ void solium_name_services(QQmlContext *context, bool redacted)
         {"Brightness", SoliumService::Brightness},
         {"Session", SoliumService::Session},
         {"NightLight", SoliumService::NightLight},
+        {"Sensors", SoliumService::Sensors},
     }};
     for (const auto &[name, service] : names) {
         context->setContextProperty(QString::fromLatin1(name), solium_service(service, redacted));

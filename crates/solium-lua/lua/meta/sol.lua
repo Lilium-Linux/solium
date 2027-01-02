@@ -672,6 +672,7 @@
 ---| "brightness" # In the panel's backlight: `(event)`, a `sol.ServiceEvent`.
 ---| "session" # In what may be done to the session, or who holds it off: `(event)`, a `sol.ServiceEvent`.
 ---| "night_light" # In the night light: `(event)`, a `sol.ServiceEvent`.
+---| "sensors" # In how the machine is held: `(event)`, a `sol.ServiceEvent`. Not for each movement, which only a scene follows.
 ---| "fullscreen" # A window went fullscreen, or left it: `(id, entering)`. Told once the change is made: its client has been sent its new size and it lives at its new rectangle. Once every listener has run, the compositor moves its picture there from where it is drawn, as a layout's glide does, with the timing a listener set with `sol.animate`, and at once if none set one. Until the client answers at its new size the window is held there and its last picture fitted into it as `resize.fill` says (`sol.resize`), for a quarter of a second past the landing at most; the transform is released when the glide lands. With no timing the change puts no transform on the window and holds nothing. A window a mode is presenting is left where the mode draws it. A change a listener makes is made at once and not told.
 ---| "maximize" # A window was maximised, or restored: `(id, entering)`. Told and answered as `"fullscreen"` is, and on its own, so the two can move differently.
 ---| "drag" # A window is being moved by the pointer, a finger, or its own client's move request: `(id, phase, x, y)`, `phase` being `"begin"`, `"move"` or `"end"` and `x, y` the pointer. `"begin"` is told before the first motion can move the window, so a listener can hold it (`sol.drag_hold`); `"move"` once a frame at most, wherever the pointer got to; `"end"` before the `"drop"`, and also when a drag ends with no drop (the window went fullscreen, a finger was cancelled).
@@ -1258,7 +1259,7 @@ function sol.tray(options) end
 function sol.media(options) end
 
 ---An event of one of the machine's services: `network`, `bluetooth`, `power`,
----`brightness`, `session` and `night_light`. Ask the function of its name for
+---`brightness`, `session`, `night_light` and `sensors`. Ask the function of its name for
 ---what it is now.
 ---@class sol.ServiceEvent
 ---@field what "changed"|"failed"|"asked" `failed` is an action the service refused after `sol.act` had sent it; `asked` a question of the service's, a network's password or a pairing's code.
@@ -1440,6 +1441,32 @@ function sol.brightness() end
 ---@param options sol.NightLightOptions
 ---@return nil
 function sol.night_light(options) end
+
+---@class sol.SensorsState
+---@field available boolean Whether there is any sensor here.
+---@field orientation? "normal"|"left-up"|"right-up"|"bottom-up" The edge of the screen that is at the top. Nil until the sensor has said, as with no accelerometer.
+---@field light? number How bright the room is, in `lightUnit`.
+---@field lightUnit? "lux"|"percent"
+---@field near? boolean Something is close to the screen.
+---@field tiltX? number Which way down is, of 1, on the screen's own axes: 1 with the right edge down. This and the rest only with a `motion_hz`.
+---@field tiltY? number 1 with the bottom edge down.
+---@field tiltZ? number 1 lying on its back.
+---@field acceleration? { x: number, y: number, z: number } Metres a second squared, gravity in it.
+---@field rotation? { x: number, y: number, z: number } Radians a second, with a gyroscope.
+
+---@class sol.SensorsOptions
+---@field motion_hz? number How often the lean is read, 0 to 1000. 0, never, by default.
+---@field smooth_ms? number How long the lean takes to follow a hand. 120 by default.
+---@field still? number How far it moves, of 1, before a scene is told. 0.004 by default.
+---@field rotate? string The monitor the shipped `rotate.lua` turns as the machine is turned.
+
+---How the machine is held: with a table, `config.sensors`, which the shipped
+---`init.lua` hands over; with none, what the sensors say now, followed from
+---the first call as `sol.network` is.
+---@overload fun(): sol.SensorsState
+---@param options sol.SensorsOptions
+---@return nil
+function sol.sensors(options) end
 
 ---@class sol.Inhibitor
 ---@field id string

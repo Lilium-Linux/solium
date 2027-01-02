@@ -611,6 +611,7 @@ fn configure(
         "tray" => vec![Command::Tray(settings::services::tray(options))],
         "media" => vec![Command::Media(settings::services::media(options))],
         "follow" => vec![Command::Follow(settings::services::follow(options)?)],
+        "sensors" => vec![Command::Sensors(settings::services::sensors(options))],
         "night_light" => vec![Command::NightLight(settings::services::night_light(
             options,
         ))],

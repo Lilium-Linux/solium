@@ -294,6 +294,7 @@ reads one that file does not list.
 | `SOLIUM_LOGIND_BUS=<address>` | The D-Bus bus to hear logind's `Lock` and sleep signals on (Solium's own lock or `lock.command`, and `lock.before_sleep`), instead of the system bus. A nested run, or `solium --tty` without `--session`, hears neither without it. | |
 | `SOLIUM_SYSTEM_BUS=<address>` | The D-Bus bus to find NetworkManager, BlueZ, UPower, power-profiles-daemon and logind on, for `sol.network` and its siblings, instead of the system bus. A nested run, or `solium --tty` without `--session`, reaches none of them without it: give it a private bus with stand-ins, never the real one, which would switch the real Wi-Fi off. | |
 | `SOLIUM_BACKLIGHT=<directory>` | The directory to find panels in, as `/sys/class/backlight` is laid out. Nested there is none without it. | |
+| `SOLIUM_IIO=<directory>` | The directory to find the accelerometer in, as `/sys/bus/iio/devices` is laid out. Nested there is none without it. | |
 | `RUST_LOG=<filter>` | Log levels, `info` by default. `solium::qml` carries Qt's own messages. | |
 
 On the hardware there is no `SOLIUM_CAPTURE`. A screenshot there is a

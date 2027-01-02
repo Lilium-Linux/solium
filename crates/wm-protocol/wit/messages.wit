@@ -58,8 +58,8 @@ interface messages {
     }
 
     /// What happened in one of the machine's own services, by its name
-    /// (`network`, `bluetooth`, `power`, `brightness`, `session` or
-    /// `night_light`), as JSON text.
+    /// (`network`, `bluetooth`, `power`, `brightness`, `session`,
+    /// `night_light` or `sensors`), as JSON text.
     record service-event {
         name: string,
         event: string,
@@ -97,7 +97,8 @@ interface messages {
         /// `notifications`, `audio`, `tray`, `media` and `apps`, each a
         /// document of the rows the service has; and, from when the window
         /// manager first follows one, of the machine's own: `network`,
-        /// `bluetooth`, `power`, `brightness`, `session` and `night_light`.
+        /// `bluetooth`, `power`, `brightness`, `session`, `night_light` and
+        /// `sensors`.
         service(service-view),
         /// The window the pointer is over, by its id; none over the desk, a
         /// bar or a panel, and at the lock screen.

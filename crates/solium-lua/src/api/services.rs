@@ -5,13 +5,14 @@ use mlua::{Lua, Table, Value};
 use crate::*;
 
 /// The machine's own services, each with an event of its name.
-pub(crate) const MACHINE: [&str; 6] = [
+pub(crate) const MACHINE: [&str; 7] = [
     "network",
     "bluetooth",
     "power",
     "brightness",
     "session",
     "night_light",
+    "sensors",
 ];
 
 /// The services this configuration has asked the compositor to follow.
@@ -166,6 +167,20 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 return machine_service(lua, "night_light");
             };
             super::settings::configure(lua, "night_light", convert::wire_section(Some(options))?)?;
+            Ok(Value::Nil)
+        })?,
+    )?;
+
+    // The sensors. `sol.sensors{ motion_hz = 60 }` sets how often the lean is
+    // read; with no table, `sol.sensors()` answers what they say now.
+    // `tests::sol_sensors_reads_its_rate_and_keeps_the_default_of_a_wrong_one`.
+    sol.set(
+        "sensors",
+        lua.create_function(|lua, options: Option<mlua::Table>| -> mlua::Result<Value> {
+            let Some(options) = options else {
+                return machine_service(lua, "sensors");
+            };
+            super::settings::configure(lua, "sensors", convert::wire_section(Some(options))?)?;
             Ok(Value::Nil)
         })?,
     )?;

@@ -64,6 +64,10 @@ sol.tray(config.tray or { serve = true })
 sol.media(config.media or { watch = true })
 -- The night light: how warm the screens are, and when. See `config.lua`.
 sol.night_light(config.night_light or {})
+-- The sensors of how the machine is held, and a screen that turns with it.
+-- See `config.lua` and `rotate.lua`.
+sol.sensors(config.sensors or {})
+require("rotate")
 -- Audio: the volume keys below, and `Audio` for a shell's slider. See
 -- `config.lua`.
 sol.audio(config.audio or {})

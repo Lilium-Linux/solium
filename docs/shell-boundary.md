@@ -1167,7 +1167,8 @@ with `origin = "scene"`. The lock's scenes read a `Tray` with no items.
 on the session bus: `players`, a row model in the order they appeared,
 `active` (the player the media keys reach: the one playing, else the last
 that played; a facade that is never null and reads `present: false` with no
-player), `available` and `positionInterval`. A player has `id`, `service`,
+player), `available` and `positionInterval`. A player has `id`, `windows` (the
+ids of its windows, as `Windows` has them), `service`,
 `identity`, `desktopEntry`, `icon`, `status`, `playing`, `active`, `title`,
 `artist`, `album`, `art` (`image://solium/media/<id>/<revision>`: a local
 file or `data:` URI the player named, read, decoded and capped by Solium),
@@ -1224,6 +1225,13 @@ what that name means there.
   gammastep holds. `setOn(on)`, `followSchedule()`, `setTemperature(kelvins)`.
   `available` is false where no monitor has a gamma table: a nested run, a
   virtual monitor.
+- `Sensors` (iio-sensor-proxy, and the kernel's own files): `orientation`
+  (`normal`, `left-up`, `right-up` or `bottom-up`, the edge that is at the
+  top), `light` in `lightUnit` and `near`, each `null` with no such sensor; and
+  how it leans, `tiltX`, `tiltY` and `tiltZ` from -1 to 1, with `acceleration`
+  and `rotation` as `{ x, y, z }`, when `sensors.motion_hz` gives it a rate
+  (`moving`). The axes are the screen's own: `tiltX` is 1 with its right edge
+  down, `tiltY` with its bottom one.
 
 **A network's password never reaches the scene.** A new network puts up
 `Network.asking` (`ssid`, and `wrong` after a wrong one), and the scene shows

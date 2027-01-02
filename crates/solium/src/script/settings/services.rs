@@ -141,6 +141,39 @@ pub(crate) fn follow(options: &Doc) -> Result<crate::services::system::Which, St
         .ok_or_else(|| format!("no service called `{name}`"))
 }
 
+/// `sensors`: how often the lean is read and how it is steadied.
+/// `tests::sol_sensors_reads_its_rate_and_keeps_the_default_of_a_wrong_one`.
+pub(crate) fn sensors(options: &Doc) -> crate::services::system::sensors::Settings {
+    let mut settings = crate::services::system::sensors::Settings::default();
+    let read = |key: &str, most: f64| match options.get(key) {
+        Doc::Nil => None,
+        value => {
+            let number = value
+                .number()
+                .filter(|number| (0.0..=most).contains(number));
+            if number.is_none() {
+                tracing::warn!(
+                    key,
+                    value = describe(value),
+                    most,
+                    "sensors: a number from 0 to the most; keeping the default"
+                );
+            }
+            number
+        }
+    };
+    if let Some(rate) = read("motion_hz", 1000.0) {
+        settings.rate = rate;
+    }
+    if let Some(smooth) = read("smooth_ms", 10_000.0) {
+        settings.smooth = Duration::from_secs_f64(smooth / 1000.0);
+    }
+    if let Some(still) = read("still", 1.0) {
+        settings.still = still;
+    }
+    settings
+}
+
 /// `night_light`: how warm the screens are, when, and how slowly they get
 /// there (#69). `tests::sol_night_light_reads_its_hours_and_names_a_wrong_one`.
 pub(crate) fn night_light(options: &Doc) -> crate::gamma::night::Settings {

@@ -406,6 +406,14 @@ pub(crate) fn backlight() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
+/// The folder to find the accelerometer in instead of the kernel's own, by the
+/// same rule: `SOLIUM_IIO`.
+pub(crate) fn iio() -> Option<std::path::PathBuf> {
+    std::env::var_os("SOLIUM_IIO")
+        .filter(|folder| !folder.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 fn millis(name: &str) -> Option<Duration> {
     let raw = std::env::var(name).ok()?;
     match raw.trim().parse::<u64>() {

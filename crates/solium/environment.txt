@@ -176,6 +176,12 @@ SOLIUM_BACKLIGHT=<directory>
     `/sys/class/backlight` is, for `sol.brightness`. Nested, or `solium --tty`
     without `--session`, there is none without it. Blank counts as unset.
 
+SOLIUM_IIO=<directory>
+    The directory to find the machine's accelerometer and gyroscope in, laid
+    out as `/sys/bus/iio/devices` is, for `sol.sensors` and `Sensors`. Nested,
+    or `solium --tty` without `--session`, there is none without it. Blank
+    counts as unset.
+
 ## Hosting a shell
 
 A shell is loaded as configuration, with `shell = { scene = ... }`; see

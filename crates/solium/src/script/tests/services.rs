@@ -334,3 +334,36 @@ fn sol_notify_queues_one_of_the_shells_own_with_its_actions() {
     assert_eq!(again.status, None);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// The configuration's `sensors`, and the shipped turning of a screen, which
+/// follows nothing unless a monitor is named.
+#[test]
+fn sol_sensors_reads_its_rate_and_keeps_the_default_of_a_wrong_one() {
+    use crate::services::system::sensors::Settings;
+    let settings = |script: &str| {
+        let (directory, mut scripts) = loaded("solium-script-test-sensors", script);
+        let _ = std::fs::remove_dir_all(&directory);
+        scripts
+            .startup()
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::Sensors(settings) => Some(settings),
+                _ => None,
+            })
+            .expect("the sensors' settings")
+    };
+    assert_eq!(settings("sol.sensors({})"), Settings::default());
+    assert_eq!(
+        settings("sol.sensors({ motion_hz = 60, smooth_ms = 0, still = 0.01 })"),
+        Settings {
+            rate: 60.0,
+            smooth: std::time::Duration::ZERO,
+            still: 0.01,
+        }
+    );
+    assert_eq!(
+        settings("sol.sensors({ motion_hz = -1, smooth_ms = 'slow', still = 2 })"),
+        Settings::default()
+    );
+}

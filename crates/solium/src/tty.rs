@@ -424,10 +424,12 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         .services
         .media
         .permit(place, crate::dev::session_bus());
-    solium
-        .services
-        .system
-        .permit(place, crate::dev::system_bus(), crate::dev::backlight());
+    solium.services.system.permit(
+        place,
+        crate::dev::system_bus(),
+        crate::dev::backlight(),
+        crate::dev::iio(),
+    );
 
     let qt = crate::qml::wake::Wake::insert(
         &event_loop.handle(),
@@ -1868,8 +1870,6 @@ impl State {
         let primary: PathBuf = udev::primary_gpu(seat)
             .context("asking udev for the primary GPU")?
             .ok_or_else(|| anyhow!("no GPU on seat {seat}"))?;
-        let node = DrmNode::from_path(&path).context("reading the DRM node")?;
-        // The primary node is the one that can modeset; falling back to the
         let cards = udev::all_gpus(seat).unwrap_or_default();
         let cards = cards::all(&cards, std::path::Path::new("/sys/class/drm"));
         let path = cards::choose(&cards, primary, asked);
@@ -1882,6 +1882,8 @@ impl State {
                  the desktop, and session.gpu says which"
             );
         }
+        let node = DrmNode::from_path(&path).context("reading the DRM node")?;
+        // The primary node is the one that can modeset; falling back to the
         // node we opened is right for a card that has only one.
         let node = node
             .node_with_type(NodeType::Primary)

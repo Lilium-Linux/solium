@@ -14,7 +14,7 @@ use crate::{
 /// What Qt last took, by `Which`'s number.
 #[derive(Debug, Default)]
 pub(crate) struct Published {
-    views: [Option<Rc<View>>; 6],
+    views: [Option<Rc<View>>; 7],
     lists: [Vec<diff::Row>; 7],
     typed: Option<(usize, bool, bool)>,
 }

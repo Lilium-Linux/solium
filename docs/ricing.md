@@ -2342,6 +2342,39 @@ and `brightnessctl` where it did not. Nested, the services are followed only
 on the bus `SOLIUM_SYSTEM_BUS` names, so trying a shell in a window never
 switches the real Wi-Fi off.
 
+### How the machine is held
+
+A tablet, or a laptop that folds, says which way up it is, how bright the room
+is and how it leans: `Sensors` in a scene, `sol.sensors()` in Lua.
+
+```lua
+-- config.lua
+sensors = {
+    rotate = "eDP-1",   -- this screen turns with the machine
+    motion_hz = 60,     -- and its lean is read, for what follows a hand
+},
+```
+
+A wallpaper with some depth in it:
+
+```qml
+Image {
+    source: "hills.jpg"
+    anchors.centerIn: parent
+    anchors.horizontalCenterOffset: -24 * Sensors.tiltX
+    anchors.verticalCenterOffset: -24 * Sensors.tiltY
+    width: parent.width + 48; height: parent.height + 48
+}
+```
+
+The orientation and the light are iio-sensor-proxy's, which has to be
+installed, and cost nothing while they stay the same. The lean is read from the
+kernel `motion_hz` times a second once a scene reads `Sensors`, and never at 0,
+the default. `smooth_ms` is how long it takes to follow a hand, and `still` how
+far it moves before anything is drawn for it. What a configuration may do with
+the orientation instead of turning the screen is its own: `sol.on("sensors",
+fn)` hears of it.
+
 ### A night light
 
 ```lua

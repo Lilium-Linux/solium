@@ -404,6 +404,8 @@ impl<L: Logic> Worker<L> {
         }
         self.owner = owner_of(&connection, self.spec.service);
         self.read_all(&connection);
+        let calls = self.logic.looked(&self.tree);
+        self.make(&connection, "", calls);
         self.show();
         while let Ok(first) = hear.recv() {
             // Everything that is waiting is taken before anything is shown,

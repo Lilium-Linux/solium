@@ -3005,6 +3005,8 @@ pub(crate) mod tests {
                     readonly property string name: look ? Network.name : ""
                     readonly property int points: look ? Network.accessPoints.count : 0
                     readonly property string asked: look && Network.asking ? Network.asking.ssid : ""
+                    readonly property int leans: look ? Math.round(Sensors.tiltX * 100) : 0
+                    readonly property string held: look ? Sensors.orientation + " " + Sensors.near : ""
                     property var point: null
                     property string heard: ""
                     property int go: 0
@@ -3056,6 +3058,13 @@ pub(crate) mod tests {
             assert_eq!(scene.get_int("points"), 1);
             assert_eq!(scene.get_string_for_test("name"), "Home");
             assert_eq!(scene.get_string_for_test("asked"), "Home");
+
+            assert!(super::set_service(
+                Which::Sensors as u8,
+                r#"{"available":true,"orientation":"left-up","near":null,"tiltX":0.25}"#
+            ));
+            assert_eq!(scene.get_int("leans"), 25);
+            assert_eq!(scene.get_string_for_test("held"), "left-up null");
 
             scene.set_int("go", 1);
             let mut calls = Vec::new();

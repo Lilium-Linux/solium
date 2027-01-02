@@ -1,6 +1,7 @@
 /*
  * The machine's services for scenes (#167): `Network`, `Bluetooth`, `Power`,
- * `Brightness`, `Session` and `NightLight`.
+ * `Brightness`, `Session`, `NightLight` and
+ * `Sensors`.
  *
  * Each is its own values, sent by Rust whole when one of them changed, and
  * lists of rows, which are keyed row models like every other. Nothing here
@@ -28,7 +29,7 @@
 #include <QtCore/QVariant>
 
 /* The services, by their numbers in `services::system::Which`. */
-enum class SoliumService { Network, Bluetooth, Power, Brightness, Session, NightLight };
+enum class SoliumService { Network, Bluetooth, Power, Brightness, Session, NightLight, Sensors };
 
 /* One service's own values. */
 class SoliumServiceState : public QObject
@@ -428,6 +429,41 @@ public:
     /* The schedule's again. */
     Q_INVOKABLE void followSchedule();
     Q_INVOKABLE void setTemperature(double kelvins);
+};
+
+/* How the machine is held, and where: null for what it has no sensor for.
+ * `tilt` is which way down is, of 1, on the screen's own axes: `tiltX` is 1
+ * with the right edge down, `tiltY` with the bottom one, `tiltZ` lying on its
+ * back. It and the two vectors under it are read at `sensors.motion_hz`. */
+class SoliumSensors : public SoliumServiceState
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariant orientation READ orientation NOTIFY stateChanged)
+    Q_PROPERTY(QVariant light READ light NOTIFY stateChanged)
+    Q_PROPERTY(QString lightUnit READ lightUnit NOTIFY stateChanged)
+    Q_PROPERTY(QVariant near READ near NOTIFY stateChanged)
+    Q_PROPERTY(bool moving READ moving NOTIFY stateChanged)
+    Q_PROPERTY(double tiltX READ tiltX NOTIFY stateChanged)
+    Q_PROPERTY(double tiltY READ tiltY NOTIFY stateChanged)
+    Q_PROPERTY(double tiltZ READ tiltZ NOTIFY stateChanged)
+    Q_PROPERTY(QVariant acceleration READ acceleration NOTIFY stateChanged)
+    Q_PROPERTY(QVariant rotation READ rotation NOTIFY stateChanged)
+public:
+    explicit SoliumSensors(bool redacted)
+        : SoliumServiceState(SoliumService::Sensors, redacted)
+    {
+    }
+    QVariant orientation() const { return value("orientation"); }
+    QVariant light() const { return value("light"); }
+    QString lightUnit() const { return value("lightUnit").toString(); }
+    QVariant near() const { return value("near"); }
+    /* Whether the lean is read here at all. */
+    bool moving() const { return value("tiltX").isValid(); }
+    double tiltX() const { return value("tiltX").toDouble(); }
+    double tiltY() const { return value("tiltY").toDouble(); }
+    double tiltZ() const { return value("tiltZ").toDouble(); }
+    QVariant acceleration() const { return value("acceleration"); }
+    QVariant rotation() const { return value("rotation"); }
 };
 
 /* The singleton a scene names: the session's, or, `redacted`, the lock's. */

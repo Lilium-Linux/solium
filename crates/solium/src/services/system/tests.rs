@@ -57,7 +57,7 @@ fn until(service: &mut Service, mut done: impl FnMut(&Service) -> bool) {
 fn nothing_is_followed_until_it_is_asked_for() {
     let stand = logind();
     let mut service = Service::default();
-    service.permit(Place::Nested, Some(stand.address.clone()), None);
+    service.permit(Place::Nested, Some(stand.address.clone()), None, None);
     assert!(service.login.is_none() && service.network.is_none());
     assert!(service.upower.is_none() && service.bluetooth.is_none());
     service.want(Which::Session);
@@ -71,7 +71,7 @@ fn nothing_is_followed_until_it_is_asked_for() {
     let mut early = Service::default();
     early.want(Which::Session);
     assert!(early.login.is_none());
-    early.permit(Place::Nested, Some(stand.address.clone()), None);
+    early.permit(Place::Nested, Some(stand.address.clone()), None, None);
     assert!(early.login.is_some());
 }
 
@@ -81,7 +81,7 @@ fn nothing_is_followed_until_it_is_asked_for() {
 fn a_nested_run_reaches_no_system_bus_unless_it_is_given_one() {
     for place in [Place::Nested, Place::Console] {
         let mut service = Service::default();
-        service.permit(place, None, None);
+        service.permit(place, None, None, None);
         for which in Which::ALL {
             service.want(which);
         }
@@ -210,7 +210,7 @@ fn at_the_lock_only_the_machine_itself_is_reached() {
     state
         .services
         .system
-        .permit(Place::Nested, Some(stand.address.clone()), None);
+        .permit(Place::Nested, Some(stand.address.clone()), None, None);
     state.lock_natively();
     for (which, action) in [
         (Which::Network, "network.connect"),
@@ -327,4 +327,39 @@ fn a_change_names_what_changed_and_a_question_is_asked_once() {
         service.events.first().map(|(_, json)| json.clone()),
         Some(json(r#"{"what":"changed","changed":["asking","signal"]}"#))
     );
+}
+
+/// A rate given to a running session starts the lean, and a rate of 0 ends
+/// it and leaves nothing of it behind.
+#[test]
+fn the_lean_starts_and_stops_with_the_configuration() {
+    let folder = std::env::temp_dir().join(format!("solium-iio-set-{}", std::process::id()));
+    let device = folder.join("iio:device0");
+    std::fs::create_dir_all(&device).expect("a device");
+    for (file, value) in [("x", "0"), ("y", "-981"), ("z", "0")] {
+        std::fs::write(device.join(format!("in_accel_{file}_raw")), value).expect("written");
+    }
+    let mut service = Service::default();
+    service.permit(Place::Nested, None, None, Some(folder.clone()));
+    service.want(Which::Sensors);
+    service.settle();
+    assert!(!service.views.get(Which::Sensors).available);
+    let rate = |rate| sensors::Settings {
+        rate,
+        ..Default::default()
+    };
+    service.sense(rate(250.0));
+    until(&mut service, |service| {
+        service.views.get(Which::Sensors).values.get("tiltY") == Some(&Json::Number(1.0))
+    });
+    let told: Vec<Json> = service.events.drain(..).map(|(_, json)| json).collect();
+    assert_eq!(
+        told,
+        [json(r#"{"what":"changed","changed":["available"]}"#)],
+        "and no word of each movement"
+    );
+    service.sense(rate(0.0));
+    assert!(service.motion.is_none());
+    assert_eq!(*service.views.get(Which::Sensors).as_ref(), View::default());
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -528,6 +528,7 @@ pub(crate) fn run() -> Result<()> {
         crate::session::Place::Nested,
         dev::system_bus(),
         dev::backlight(),
+        dev::iio(),
     );
 
     // The screens exist and the scripts have loaded: whichever came second,
