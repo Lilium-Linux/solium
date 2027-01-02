@@ -1328,6 +1328,11 @@ message SceneWindow {
   string properties = 7;
   // The thing it is an end of, as `window-morph` names one.
   optional string morph = 8;
+  // Its scene stays loaded and drawn once it has closed, for the next
+  // time: it opens in the frame it is asked for.
+  bool keep = 9;
+  // Only make the scene ready, and open nothing. With `keep`.
+  bool wait = 10;
 }
 
 // The thing a window is an end of.

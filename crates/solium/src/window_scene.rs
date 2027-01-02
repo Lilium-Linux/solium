@@ -65,6 +65,22 @@ pub(crate) struct Declared {
     /// The name of the thing the window is an end of, as an item's
     /// `Solium.morph.name` is one; none for a window that opens as any.
     pub(crate) morph: Option<String>,
+    /// Its scene is kept for the next time once it has closed.
+    pub(crate) keep: bool,
+    /// Only make the scene ready.
+    pub(crate) wait: bool,
+}
+
+/// A scene that waits for its window: loaded, and drawn once at the size it
+/// opens at, which is most of what opening one costs.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    pub(crate) scene: Box<ShellSurface>,
+    pub(crate) file: PathBuf,
+    pub(crate) size: Size<i32, Logical>,
+    pub(crate) properties: BTreeMap<String, Json>,
+    /// Not drawn yet.
+    pub(crate) fresh: bool,
 }
 
 /// What a window's client heard, for its scene.
@@ -105,6 +121,10 @@ pub(crate) struct Windowed {
 #[derive(Debug, Default)]
 pub(crate) struct Windows {
     pub(crate) open: BTreeMap<String, Windowed>,
+    /// The scenes that wait, by their window's name.
+    pub(crate) kept: BTreeMap<String, Kept>,
+    /// The panes whose scene is to be kept, and what it was declared as.
+    pub(crate) returning: BTreeMap<crate::pane::PaneId, Declared>,
     /// The watches of the windows that have gone, taken off by [`settle`]:
     /// each holds its connection open until then.
     gone: Vec<RegistrationToken>,
@@ -125,7 +145,7 @@ impl Windowed {
     pub(crate) fn open(
         state: &mut Solium,
         declared: Declared,
-        scene: Option<ShellSurface>,
+        scene: Option<Box<ShellSurface>>,
     ) -> Result<Self> {
         let (theirs, ours) = UnixStream::pair().context("a connection to ourselves")?;
         for end in [&theirs, &ours] {
@@ -146,7 +166,7 @@ impl Windowed {
         Ok(Self {
             declared,
             client,
-            scene: scene.map(Box::new),
+            scene,
             pane: None,
             at: Point::default(),
             buttons: 0,

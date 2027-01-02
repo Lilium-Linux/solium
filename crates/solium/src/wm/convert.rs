@@ -850,6 +850,8 @@ fn scene_window(window: wire::SceneWindow) -> Result<crate::window_scene::Declar
         properties: object(&window.properties)?,
         morph: window.morph,
     })
+        keep: window.keep || window.wait,
+        wait: window.wait,
 }
 
 /// A motion's timing, or why it is none: a duration that is not a number

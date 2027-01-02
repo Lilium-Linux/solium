@@ -1881,6 +1881,9 @@ pub(crate) struct Panes {
     /// report. A change that happened before it started is invisible to that
     /// comparison, and a frame whose pane went that way would be kept forever.
     changed: bool,
+    /// The scenes of the windows of ours that have gone, until
+    /// [`Self::take_scenes`]: one that is kept opens again.
+    scenes: Vec<(PaneId, Box<crate::surface::ShellSurface>)>,
 }
 
 impl Panes {
@@ -1943,11 +1946,35 @@ impl Panes {
 
     /// Forget a pane. Everything keyed by it goes at the next `sync`.
     pub(crate) fn remove(&mut self, id: PaneId) -> bool {
-        let before = self.panes.len();
-        self.panes.retain(|pane| pane.id != id);
-        let removed = before != self.panes.len();
-        self.changed |= removed;
-        removed
+        let Some(at) = self.panes.iter().position(|pane| pane.id == id) else {
+            return false;
+        };
+        let pane = self.panes.remove(at);
+        self.retire(pane);
+        self.changed = true;
+        true
+    }
+
+    /// Let a pane go, and hold on to its scene if it was one.
+    fn retire(&mut self, pane: Pane) {
+        if !pane.hosts {
+            return;
+        }
+        let id = pane.id;
+        let scene = match pane.content {
+            Content::Client { scene, .. } => scene,
+            Content::Leaving(left) => match left.remains {
+                Remains::Scene(scene) => Some(scene),
+                Remains::Picture(_) | Remains::Lost => None,
+            },
+            _ => None,
+        };
+        self.scenes.extend(scene.map(|scene| (id, scene)));
+    }
+
+    /// The scenes of the windows of ours that have gone since this was asked.
+    pub(crate) fn take_scenes(&mut self) -> Vec<(PaneId, Box<crate::surface::ShellSurface>)> {
+        std::mem::take(&mut self.scenes)
     }
 
     /// Say the window list changed, for a change `sync` cannot see by itself.
@@ -2052,11 +2079,11 @@ impl Panes {
         // it would take an X11 window whose Xwayland went away without an
         // unmap. `syncing_retires_a_pane_that_has_finished_leaving` pins the
         // ghost half.
-        for pane in held
-            .into_iter()
-            .flatten()
-            .filter(|pane| pane.client().is_none() && !pane.faded_out(now))
-        {
+        for pane in held.into_iter().flatten() {
+            if pane.client().is_some() || pane.faded_out(now) {
+                self.retire(pane);
+                continue;
+            }
             let Some(left) = pane.left() else {
                 ordered.push(pane);
                 continue;

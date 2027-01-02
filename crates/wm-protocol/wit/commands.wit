@@ -999,6 +999,11 @@ interface commands {
         properties: string,
         /// The thing it is an end of, as `window-morph` names one.
         morph: option<string>,
+        /// Its scene stays loaded and drawn once it has closed, for the next
+        /// time: it opens in the frame it is asked for.
+        keep: bool,
+        /// Only make the scene ready, and open nothing. With `keep`.
+        wait: bool,
     }
 
     /// The thing a window is an end of.

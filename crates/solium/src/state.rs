@@ -2561,7 +2561,9 @@ impl Solium {
                 Some((window.clone(), rect))
             })
             .collect();
-        if !self.panes.sync(&stack, self.clock.now()) {
+        let changed = self.panes.sync(&stack, self.clock.now());
+        self.keep_scenes();
+        if !changed {
             return false;
         }
 
@@ -2763,7 +2765,9 @@ impl Solium {
     /// `tests::real_client::the_first_frame_waits_for_its_xray`,
     /// `tests::an_injected_wait_holds_the_first_frame_for_its_passes`.
     pub(crate) fn first_frame_ready(&self) -> bool {
-        self.effects_ready() && self.warm.injected_passes_over()
+        self.effects_ready()
+            && self.warm.injected_passes_over()
+            && !self.windowed.kept.values().any(|kept| kept.fresh)
     }
 
     /// What `memory_report` counts that the compositor holds itself: the

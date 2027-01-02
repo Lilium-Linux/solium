@@ -2821,6 +2821,7 @@ impl Phases for Gpu<'_> {
             }
         }
         let now = pass_now(state);
+        state.draw_waiting_scene(renderer);
         let warps = &self.warps;
         self.bodies = state.bodies(renderer, now, |pane| {
             let warped = warps.iter().find(|warped| warped.pane == pane)?;

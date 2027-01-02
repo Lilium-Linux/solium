@@ -595,6 +595,8 @@
 ---it (#128).
 ---@class sol.FocusModeOptions
 ---@field click? boolean Whether a press focuses the window it lands on.
+---@field keep? boolean Its scene stays loaded and drawn once it has closed, and opens again in the frame it is asked for. What it costs is the memory of its picture. Off when left out.
+---@field open? boolean `false` only makes the scene ready, as `keep` would leave it, and opens nothing: said as the configuration loads, the first opening is as quick as the rest. On when left out.
 ---@field follow? boolean Whether moving the pointer over a window focuses it.
 ---@field after_close? sol.AfterClose|sol.AfterClose[] Where the keyboard goes when the window that has it closes, tried in order until one finds a window on screen; `{}` leaves it on nothing. Left out: `{ "pointer", "topmost" }`. An unknown word is logged and skipped.
 ---@field clear_on_empty_click? boolean Whether a press on empty desktop or the wallpaper clears keyboard focus. A press on an external layer-shell bar or panel is outside this flag; if it declines keyboard focus, the previous window stays focused.

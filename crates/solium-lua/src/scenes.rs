@@ -89,6 +89,8 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 height: side("h", 480)?,
                 properties,
                 morph: options.get("morph")?,
+                keep: options.get::<Option<bool>>("keep")?.unwrap_or(false),
+                wait: !options.get::<Option<bool>>("open")?.unwrap_or(true),
                 name,
             };
             with_pending(lua, |pending| {

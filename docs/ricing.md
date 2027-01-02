@@ -2350,6 +2350,17 @@ sol.run({ "nmcli", "-t", "-f", "WIFI", "radio" }, {
             sol.log("nmcli failed: " .. (r.error or r.stderr))
         end
     end,
+Loading a scene and drawing it for the first time takes longer than a frame.
+With `keep = true` a scene's window keeps its scene when it closes, so the next
+time it opens in the frame it is asked for. Said once more with `open = false`
+as your configuration loads, the first time is as quick:
+
+```lua
+local player = { scene = "Player.qml", w = 320, h = 460, morph = "player", keep = true }
+sol.window("player", player)                       -- opens it
+player.open = false; sol.window("player", player)  -- only makes it ready
+```
+
 })
 ```
 

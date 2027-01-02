@@ -1,4 +1,5 @@
 use super::*;
+use crate::surface::ShellSurface;
 
 /// A player: a colour all over, and what it is sent for a key and a press.
 pub(super) const PLAYER: &str = r##"import QtQuick
@@ -42,6 +43,8 @@ pub(super) fn declared(path: &std::path::Path, title: &str) -> crate::window_sce
         .into_iter()
         .collect(),
         morph: None,
+        keep: false,
+        wait: false,
     }
 }
 
@@ -146,20 +149,74 @@ fn a_scene_is_a_window() {
         assert_eq!(told(&mut desk), ["player press 300 two nil"]);
 
         desk.state.close_window_scene("player");
-        for _ in 0..8 {
-            desk.state.clock.advance(Duration::from_millis(400));
-            let now = crate::render::frame_tick(&mut desk.state);
-            desk.state.settle(now);
-            desk.state.settle_closing(now);
-            pump_scenes(&mut desk);
-            desk.state.settle_leaving(now);
-        }
+        leave(&mut desk);
         assert!(desk.state.windowed.open.is_empty());
-        desk.state.space.refresh();
-        desk.state.sync_panes();
         assert!(desk.state.panes.get(pane).is_none());
         let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
     });
+}
+
+/// **A scene that is kept is the one that opens again**: made ready first,
+/// it is loaded and opens no window; the window that opens is that scene,
+/// with the properties it is opened with; and closed, it waits again. One
+/// that is not kept goes with its window.
+#[test]
+fn a_kept_scene_is_the_one_that_opens_again() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        crate::qml::start().expect("Qt starts");
+        let path = scene("Kept.qml", PLAYER);
+        let mut desk = Desk::new();
+        desk.install(LISTENER);
+        let kept = |title: &str, wait: bool| crate::window_scene::Declared {
+            keep: true,
+            wait,
+            ..declared(&path, title)
+        };
+        desk.state.open_window_scene(kept("one", true));
+        pump_scenes(&mut desk);
+        assert!(desk.state.windowed.open.is_empty(), "nothing opened");
+        assert!(!desk.state.first_frame_ready(), "it is waited for");
+        let held = desk.state.windowed.kept.get_mut("player").expect("ready");
+        held.fresh = false;
+        let first = std::ptr::from_ref::<ShellSurface>(&held.scene);
+
+        for title in ["two", "three"] {
+            desk.state.open_window_scene(kept(title, false));
+            pump_scenes(&mut desk);
+            assert!(desk.state.windowed.kept.is_empty(), "it is in the window");
+            let pane = player(&desk);
+            let scene = desk.state.panes.get_mut(pane).and_then(Pane::scene_mut);
+            let scene = scene.expect("its scene");
+            assert_eq!(std::ptr::from_ref::<ShellSurface>(scene), first);
+            assert!(scene.properties_for_test().contains(title));
+            desk.state.close_window_scene("player");
+            leave(&mut desk);
+            assert!(desk.state.panes.get(pane).is_none());
+            let held = desk.state.windowed.kept.get("player").expect("it waits");
+            assert!(!held.fresh, "and is drawn already");
+        }
+
+        desk.state.open_window_scene(declared(&path, "four"));
+        pump_scenes(&mut desk);
+        desk.state.close_window_scene("player");
+        leave(&mut desk);
+        assert!(desk.state.windowed.kept.is_empty(), "nobody asked for it");
+        let _ = std::fs::remove_dir_all(path.parent().expect("a folder"));
+    });
+}
+
+/// A window that was closed, until nothing of it is left.
+fn leave(desk: &mut Desk) {
+    for _ in 0..8 {
+        desk.state.clock.advance(Duration::from_millis(400));
+        let now = crate::render::frame_tick(&mut desk.state);
+        desk.state.settle(now);
+        desk.state.settle_closing(now);
+        pump_scenes(desk);
+        desk.state.settle_leaving(now);
+    }
+    desk.state.space.refresh();
+    desk.state.sync_panes();
 }
 
 /// **While it has the keyboard**, its focused item has the keys, as the

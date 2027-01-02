@@ -110,7 +110,7 @@ fn a_scene_is_opened_as_a_window() {
         "solium-script-test-window",
         r#"sol.on("surface", function(_, action)
             if action == "gone" then return sol.window("player", false) end
-            sol.window("player", { scene = "/nonexistent/Player.qml", morph = "player", w = 420,
+            sol.window("player", { scene = "/nonexistent/Player.qml", morph = "player", keep = true, w = 420,
                 properties = { title = "one" } })
         end)"#,
     );
@@ -129,6 +129,7 @@ fn a_scene_is_opened_as_a_window() {
     assert_eq!(window.app_id, "solium.player");
     assert_eq!(window.size, (420, 480).into());
     assert_eq!(window.morph.as_deref(), Some("player"));
+    assert!(window.keep && !window.wait);
     assert_eq!(
         crate::json::Json::Object(window.properties.clone()).render(),
         r#"{"title":"one"}"#

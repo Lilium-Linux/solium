@@ -2,6 +2,7 @@
 //! (`crate::window_scene`): open it, give its pane its scene, hand the scene
 //! what its client hears, and close it.
 
+use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use smithay::wayland::shell::xdg::ToplevelSurface;
@@ -11,7 +12,7 @@ use crate::json::Json;
 use crate::pane::{Pane, PaneId};
 use crate::qml::hosted::{PointerKind, SceneTouch};
 use crate::surface::ShellSurface;
-use crate::window_scene::{Declared, Heard, Windowed};
+use crate::window_scene::{Declared, Heard, Kept, Windowed};
 
 impl Solium {
     /// `scene-window`: open it, or, when it is open, give its scene
@@ -19,6 +20,22 @@ impl Solium {
     /// `tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`.
     pub(crate) fn open_window_scene(&mut self, declared: Declared) {
         let bag = Json::Object(declared.properties.clone()).render();
+        if let Some(window) = self.windowed.open.get_mut(&declared.name) {
+            window.declared.keep = declared.keep;
+            if let Some(pane) = window.pane {
+                if declared.keep {
+                    self.windowed
+                        .returning
+                        .insert(pane, window.declared.clone());
+                } else {
+                    self.windowed.returning.remove(&pane);
+                }
+            }
+            // There already, and as ready as can be.
+            if declared.wait {
+                return;
+            }
+        }
         // Closed a moment ago: brought back while its client has not been asked,
         // and otherwise on its way out, and another.
         // `tests::real_client::reflow_on_close::flights::a_window_opened_again_as_it_closes_is_the_same_one`.
@@ -65,31 +82,122 @@ impl Solium {
             self.redraw = true;
             return;
         }
-        let scene = if crate::scripted::builds_here() {
-            let monitor = self
-                .active_output()
-                .map(|output| output.name())
-                .unwrap_or_default();
-            match ShellSurface::hosted(declared.scene.clone(), &bag, &monitor) {
-                Ok(mut scene) => {
-                    scene.set_way(1.0, false);
-                    Some(scene)
-                }
-                Err(err) => {
-                    tracing::error!(?err, window = declared.name, "that window would not load");
-                    return;
-                }
+        let scene = match self.ready_scene(&declared, &bag) {
+            Ok(scene) => scene,
+            Err(err) => {
+                tracing::error!(?err, window = declared.name, "that window would not load");
+                return;
             }
-        } else {
-            None
         };
         let name = declared.name.clone();
+        if declared.wait {
+            if let Some((scene, fresh)) = scene {
+                self.windowed.kept.insert(
+                    name,
+                    Kept {
+                        scene,
+                        file: declared.scene,
+                        size: declared.size,
+                        properties: declared.properties,
+                        fresh,
+                    },
+                );
+                self.redraw = true;
+            }
+            return;
+        }
+        let scene = scene.map(|(scene, _)| scene);
         match Windowed::open(self, declared, scene) {
             Ok(window) => {
                 self.windowed.open.insert(name, window);
                 self.redraw = true;
             }
             Err(err) => tracing::error!(?err, window = name, "that window would not open"),
+        }
+    }
+
+    /// The scene of a window about to open, and whether it was never drawn:
+    /// the one that waits for it, or a new one.
+    /// `tests::real_client::reflow_on_close::window_scenes::a_kept_scene_is_the_one_that_opens_again`.
+    fn ready_scene(
+        &mut self,
+        declared: &Declared,
+        bag: &str,
+    ) -> anyhow::Result<Option<(Box<ShellSurface>, bool)>> {
+        if let Some(mut kept) = self.windowed.kept.remove(&declared.name)
+            && kept.file == declared.scene
+        {
+            let changed: Vec<(String, Json)> = declared
+                .properties
+                .iter()
+                .filter(|(key, value)| kept.properties.get(*key) != Some(value))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            kept.scene.set_properties(bag, &changed);
+            return Ok(Some((kept.scene, kept.fresh || kept.size != declared.size)));
+        }
+        if !crate::scripted::builds_here() {
+            return Ok(None);
+        }
+        let monitor = self
+            .active_output()
+            .map(|output| output.name())
+            .unwrap_or_default();
+        let mut scene = ShellSurface::hosted(declared.scene.clone(), bag, &monitor)?;
+        scene.set_way(1.0, false);
+        Ok(Some((Box::new(scene), true)))
+    }
+
+    /// The scenes of the windows that have gone, kept where they were asked
+    /// to be.
+    pub(super) fn keep_scenes(&mut self) {
+        for (pane, mut scene) in self.panes.take_scenes() {
+            let Some(declared) = self.windowed.returning.remove(&pane) else {
+                continue;
+            };
+            // Opened again while the last was on its way out: that one is it.
+            if self.windowed.open.contains_key(&declared.name)
+                || self.windowed.kept.contains_key(&declared.name)
+                || scene.failing()
+            {
+                continue;
+            }
+            scene.leave();
+            scene.let_go_keyboard();
+            scene.put_back();
+            scene.set_way(1.0, false);
+            self.windowed.kept.insert(
+                declared.name,
+                Kept {
+                    scene,
+                    file: declared.scene,
+                    size: declared.size,
+                    properties: declared.properties,
+                    fresh: false,
+                },
+            );
+        }
+        let panes = &self.panes;
+        self.windowed
+            .returning
+            .retain(|pane, _| panes.get(*pane).is_some());
+    }
+
+    /// Draw one scene that waits and was never drawn, before the first frame
+    /// or while nothing moves, so that its window opens in the frame it is
+    /// asked for.
+    /// `tests::real_client::reflow_on_close::window_scenes::a_kept_scene_is_the_one_that_opens_again`.
+    pub(crate) fn draw_waiting_scene(&mut self, renderer: &mut GlesRenderer) {
+        if self.warm.released() && self.animating {
+            return;
+        }
+        let scale = self
+            .active_output()
+            .map_or(1.0, |output| output.current_scale().fractional_scale());
+        if let Some(kept) = self.windowed.kept.values_mut().find(|kept| kept.fresh) {
+            drop(kept.scene.picture(renderer, kept.size, scale));
+            kept.fresh = false;
+            self.redraw = true;
         }
     }
 
@@ -122,6 +230,11 @@ impl Solium {
             return;
         };
         window.pane = Some(pane);
+        if window.declared.keep {
+            self.windowed
+                .returning
+                .insert(pane, window.declared.clone());
+        }
         if let Some(morph) = window.declared.morph.clone() {
             self.flights.name(pane, morph);
         }

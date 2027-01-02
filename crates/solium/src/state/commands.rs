@@ -1401,6 +1401,9 @@ impl Solium {
         crate::files::save_stores_at_last(self);
         // The window manager reloads itself, carrying what it kept; one
         // that fails to load leaves the running configuration as it was.
+        // What waits for its window is the old configuration's to keep: the
+        // new one says again what it wants ready.
+        self.windowed.kept.clear();
         let reloaded = match self.scripts.take() {
             // The shipped configuration, run in place of one that kept
             // stopping, reads nothing of the user's: a reload is how theirs
