@@ -12903,7 +12903,7 @@ fn an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other() {
         );
         // As a run that left a result leaves it.
         let state = fixture.state.store.slot_mut(&owner, Slot::Front, key);
-        state.ran(params, part.size());
+        state.ran(params, part.size(), 0.0);
         if drawn && let Some(seen) = &state.drawn {
             seen.mark();
         }

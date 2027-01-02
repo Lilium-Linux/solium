@@ -375,3 +375,101 @@ fn a_region_is_on_the_pixels_its_scene_is() {
         "{drawn:?}"
     );
 }
+
+/// A GPU that takes every run, keeping the smoothing and the shape it was
+/// handed.
+#[derive(Default)]
+struct Keeps(Vec<(f32, u64)>);
+
+impl crate::render::Runner for Keeps {
+    fn begin(&mut self) {}
+    fn run<'p>(
+        &mut self,
+        _pool: &mut crate::pool::Pool,
+        _programs: &dyn Fn(u64) -> crate::effect::run::Lookup<'p>,
+        _formats: Option<crate::pool::Formats>,
+        _plan: &solium_effects::stage::Plan,
+        _held: &mut crate::effect::run::Held,
+        inputs: &crate::effect::run::Inputs<'_>,
+        keys: &crate::effect::run::Keys,
+    ) -> crate::effect::run::Outcome {
+        self.0.push((inputs.smoothing, keys.shape));
+        crate::effect::run::Outcome::Pending
+    }
+    fn end(&mut self) {}
+    fn blank(
+        &mut self,
+        _pool: &mut crate::pool::Pool,
+    ) -> Option<smithay::backend::renderer::gles::GlesTexture> {
+        None
+    }
+}
+
+/// **A change of the smoothing alone runs a generated material again**, with
+/// the new value and another key for what is made of its shape; unchanged, it
+/// is not run.
+#[test]
+fn a_change_of_smoothing_alone_runs_a_material_again() {
+    fx2_fixture!(fixture, "regions-eased");
+    fixture_effects(&mut fixture.state);
+    fixture.state.apply_effects(Ok(Vec::new()));
+    let on = "fx2-regions-eased";
+    let id = shell(&mut fixture, on);
+    let owner = Owner::Region(id, on.to_owned(), 7);
+    let mut ran = |smoothing: f64| {
+        let card = Region {
+            smoothing,
+            ..region(7, "card", Some(r#""shade""#), 1)
+        };
+        let mut slots = pass(&mut fixture, id, on, vec![card]);
+        crate::render::record_boxes(&fixture.state, &mut slots);
+        let key = slots.key(&owner, Slot::Behind).expect("a slot");
+        let part = slots.boxed(&owner, Slot::Behind).expect("its box");
+        let mut runner = Keeps::default();
+        let Solium {
+            store,
+            effects,
+            chains,
+            memos,
+            xrays,
+            ..
+        } = &mut fixture.state;
+        let params = chains.get(key).expect("bound").params_hash;
+        let mut cx = crate::render::RunCx {
+            store,
+            effects: &*effects,
+            chains,
+            masked: None,
+            now: 0.0,
+            moving: std::sync::Arc::default(),
+            pass: 1,
+            memos,
+            xrays: &*xrays,
+            motion: (std::time::Duration::ZERO, 0.0),
+            waited: false,
+            drawing: crate::drawing::Drawing::every(),
+        };
+        crate::render::run_slots(
+            &mut cx,
+            &mut crate::pool::Pool::new(0),
+            &mut runner,
+            &mut slots,
+            &crate::effect::store::Drawn::default(),
+            crate::render::Nest::Inner,
+        );
+        // As a run that left a result leaves it.
+        fixture.state.store.slot_mut(&owner, Slot::Behind, key).ran(
+            params,
+            part.size(),
+            part.smoothing,
+        );
+        runner.0
+    };
+    let first = ran(0.0);
+    assert_eq!(first.len(), 1, "the premise: it is a generated material");
+    assert!(ran(0.0).is_empty());
+    let eased = ran(0.5);
+    assert_eq!(eased.len(), 1);
+    assert!((eased[0].0 - 0.5).abs() < 1e-6);
+    assert_ne!(eased[0].1, first[0].1, "the shape it is made of");
+}

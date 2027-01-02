@@ -58,6 +58,8 @@ pub(crate) struct Body {
     pub(crate) rect: Rectangle<f64, Logical>,
     /// Top-left, top-right, bottom-left and bottom-right.
     pub(crate) radii: [f64; 4],
+    /// How far they ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f64,
     pub(crate) matrix: Mat4,
     pub(crate) opacity: f32,
     /// The window: its size and corners, its capture, the part of its unit
@@ -73,13 +75,15 @@ pub(crate) struct Body {
 }
 
 /// One draw: its mesh, the span its texture coordinates run over, the size
-/// and corners of its place, what it is, its textures and its opacity.
+/// and corners of its place and how far those ease, what it is, its textures
+/// and its opacity.
 #[derive(Clone, Debug)]
 struct Layer {
     mesh: Mesh,
     span: [f32; 4],
     size: [f32; 2],
     radii: [f32; 4],
+    smoothing: f32,
     what: What,
     textures: (GlesTexture, Option<GlesTexture>),
     alpha: f32,
@@ -167,6 +171,8 @@ impl Body {
         };
         let size = (w * scale, h * scale);
         let radii = self.radii.map(|each| each * scale);
+        #[expect(clippy::cast_possible_truncation, reason = "0 to 1, given to GL")]
+        let smoothing = self.smoothing as f32;
         let whole = Rectangle::<f64, Logical>::from_size((w, h).into());
         let over = |of: Rectangle<f64, Logical>| {
             given([of.loc.x, of.loc.y, of.size.w, of.size.h].map(|each| each * scale))
@@ -182,7 +188,7 @@ impl Body {
         }
         let mut layers = Vec::new();
         let mut push = |of: Rectangle<f64, Logical>,
-                        (size, radii): ((f64, f64), [f64; 4]),
+                        (size, radii, smoothing): ((f64, f64), [f64; 4], f32),
                         span: [f32; 4],
                         what: What,
                         textures: (GlesTexture, Option<GlesTexture>),
@@ -193,6 +199,7 @@ impl Body {
                     span,
                     size: given([size.0, size.1]),
                     radii: given(radii),
+                    smoothing,
                     what,
                     textures,
                     #[expect(clippy::cast_possible_truncation, reason = "an opacity")]
@@ -219,7 +226,7 @@ impl Body {
                 let area = grown(whole, [pixel; 4]);
                 push(
                     area,
-                    (size, radii),
+                    (size, radii, smoothing),
                     over(area),
                     What::Glass { map },
                     (each.texture.clone(), None),
@@ -242,7 +249,7 @@ impl Body {
             );
             push(
                 area,
-                (size, radii),
+                (size, radii, smoothing),
                 over(area),
                 What::Window {
                     pane: given([pane.0, pane.1]),
@@ -273,7 +280,7 @@ impl Body {
             };
             push(
                 area,
-                (size, radii),
+                (size, radii, smoothing),
                 over(area),
                 What::Item {
                     of: lying(sheet, lifted, lies_at),
@@ -327,6 +334,8 @@ impl Body {
                 *corner = mix(*from * from_by, to * to_by, there) * scale;
             }
             let [tl, tr, br, bl] = corners;
+            #[expect(clippy::cast_possible_truncation, reason = "0 to 1, given to GL")]
+            let eases = mix(small.lifted.smoothing, large.lifted.smoothing, there) as f32;
             let fit = |sheet: &Sheet, lifted: &Lifted| {
                 lying(sheet, lifted, lies(lifted.fit, pixels(sheet, lifted), own))
             };
@@ -341,7 +350,7 @@ impl Body {
             };
             push(
                 area,
-                (own, [tl, tr, bl, br]),
+                (own, [tl, tr, bl, br], eases),
                 span,
                 What::Part {
                     small: fit(small_sheet, &small.lifted),
@@ -352,6 +361,7 @@ impl Body {
                     ]),
                     body: given([size.0, size.1]),
                     radii: given(radii),
+                    smoothing,
                     corner: given([place.loc.x * scale, place.loc.y * scale]),
                     #[expect(clippy::cast_possible_truncation, reason = "a share")]
                     mixed: if starts {
@@ -462,7 +472,7 @@ impl RenderElement<GlesRenderer> for Drawn {
                             layer.textures.1.as_ref().map(GlesTexture::tex_id),
                         ),
                         layer.mesh.interleaved(),
-                        (layer.span, layer.size, layer.radii),
+                        (layer.span, layer.size, layer.radii, layer.smoothing),
                         (&layer.what, layer.alpha),
                         &scissors,
                     );

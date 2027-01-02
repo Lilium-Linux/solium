@@ -4557,8 +4557,7 @@ pub(crate) fn run_slots(
                     "an effect",
                 );
                 crate::pacing::effect_ran();
-                state.ran(params, size);
-                state.smoothing = part.smoothing.to_bits();
+                state.ran(params, size, part.smoothing);
                 state.ran_at = Some(instant);
                 if let Some(ready) =
                     ready_from(state, cx.masked.as_ref(), texture, used, true, part)
@@ -7941,13 +7940,7 @@ fn picture_element(
             )),
         ),
     };
-    let shape = crate::effect::beneath::Shape {
-        smoothing: placed.smoothing,
-        ..crate::effect::beneath::Shape::of_part(
-            size.to_physical(scale),
-            radii_of(corners_times(placed.radii, scale)),
-        )
-    };
+    let shape = picture_shape(&placed, size, scale);
     let clip = placed.clip.map(|clip| {
         Rectangle::new(clip.loc - origin, clip.size)
             .to_physical(scale)
@@ -7973,6 +7966,23 @@ fn picture_element(
         program,
     )
     .map(Element::Picture)
+}
+
+/// What a picture of `size` of the item `placed` is cut to: its corners, and
+/// how far they ease into its sides.
+/// `state::tests::real_client::thumbnails::a_picture_is_cut_as_its_item_eases`.
+pub(crate) fn picture_shape(
+    placed: &crate::state::regions::Placed,
+    size: smithay::utils::Size<f64, Logical>,
+    scale: f64,
+) -> crate::effect::beneath::Shape {
+    crate::effect::beneath::Shape {
+        smoothing: placed.smoothing,
+        ..crate::effect::beneath::Shape::of_part(
+            size.to_physical(scale),
+            radii_of(corners_times(placed.radii, scale)),
+        )
+    }
 }
 
 /// What moves an item's result's commit beside the result itself: how it is

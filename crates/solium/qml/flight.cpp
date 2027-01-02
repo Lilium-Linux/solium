@@ -246,6 +246,7 @@ int solium_flight_lift(SoliumHosting *hosting, const QString &name, const QStrin
         for (int each = 0; each < 4; ++each) {
             told.radii[each] = std::min(radii[each] * zoom, least);
         }
+        told.smoothing = solium_region_smoothing(item);
         if (item->inherits("QQuickRectangle")) {
             const QColor fill = item->property("color").value<QColor>();
             told.fill[0] = fill.redF() * fill.alphaF();

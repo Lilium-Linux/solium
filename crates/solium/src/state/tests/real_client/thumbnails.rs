@@ -485,3 +485,24 @@ fn a_thumbnail_hears_where_its_window_is() {
         Some(Rectangle::new(outer.loc - corner, outer.size))
     );
 }
+
+/// **A picture is cut as its item eases**: `Solium.smoothing` changed, and
+/// nothing else, is in the shape the picture is drawn through.
+#[test]
+fn a_picture_is_cut_as_its_item_eases() {
+    fx2_fixture!(fixture, "thumbnails-eased");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let output = fixture.state.space.outputs().next().expect("one").clone();
+    for smoothing in [0.0, 0.5] {
+        let eased = Region {
+            smoothing,
+            radii: solium_effects::fragment::Corners::all(8.0),
+            ..item(1, Subject::Window(window))
+        };
+        let (id, _) = pass(&mut fixture, &on, vec![eased]);
+        let placed = fixture.state.region_at(id, &output, 1).expect("drawn");
+        let shape = crate::render::picture_shape(&placed, placed.bounds.size, 1.0);
+        assert!((f64::from(shape.smoothing) - smoothing).abs() < 1e-6);
+    }
+}

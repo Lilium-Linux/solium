@@ -28,6 +28,8 @@ struct SoliumQmlLifted
     double inner[2];
     /* Top-left first and clockwise, in logical pixels. */
     double radii[4];
+    /* Its `Solium.smoothing`. */
+    double smoothing;
     /* What a `Rectangle` is filled with, premultiplied. */
     double fill[4];
     double opacity;

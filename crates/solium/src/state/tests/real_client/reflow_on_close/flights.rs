@@ -7,6 +7,7 @@ const BAR: &str = r##"import QtQuick
 import Solium
 Item {
     Rectangle { x: 100; y: 10; width: 120; height: 30; radius: 15; color: "#202020"
+        Solium.smoothing: 0.5
         Solium.morph.name: "player"
         Rectangle { x: 4; y: 4; width: 22; height: 22; radius: 5; color: "#e0a030"
             Solium.morph.part: "cover" }
@@ -138,6 +139,9 @@ fn a_window_comes_out_of_its_item_and_goes_back() {
         assert!(desk.state.flies(pane));
         let first = drawn(desk, pane);
         assert!(apart(first.rect, item()) < 1.0, "{:?}", first.rect);
+        let eases = |state: &crate::state::Solium| state.flight_smoothing(pane).expect("it flies");
+        let set_out = eases(&desk.state);
+        assert!((set_out - 0.5).abs() < 0.05, "the item's: {set_out}");
         let rests = desk.state.pane_outer_of(pane).expect("outer").to_f64();
         let frames = land(desk, pane, 60.0);
         assert!((60..260).contains(&frames), "{frames}");

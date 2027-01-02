@@ -432,7 +432,7 @@ the hotspot a pointer scene sets
 `Solium.data` and `Solium.request(action, data, callback)`, what the
 configuration tells a scene and answers it
 ("[Data of your own](#data)", below);
-`Solium.region`, `Solium.radius`, `Solium.material` and
+`Solium.region`, `Solium.radius`, `Solium.smoothing`, `Solium.material` and
 `Solium.materialState`, an effect drawn behind an item
 ("[Materials](#materials)", below);
 and `Solium.morph`, an item that becomes an item of another scene
@@ -846,8 +846,8 @@ Rectangle { color: "#5014161c"; radius: 28; Solium.material: "glass"
 | `Solium.morph.progress` | how much of it is here, 0 to 1, to fade a backdrop or move the rest of the scene by |
 | `Solium.morph.flying` | whether it is on its way here or away |
 
-It goes as one box. Its place, size, turn, corners, colour and opacity go from
-the one item's to the other's, the two items' pictures dissolve inside it, each
+It goes as one box. Its place, size, turn, corners and their
+`Solium.smoothing`, colour and opacity go from the one item's to the other's, the two items' pictures dissolve inside it, each
 live, and its material goes with it in the same frame. It sets out looking
 exactly as the item it leaves and lands exactly as the one it reaches
 (`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
@@ -908,6 +908,7 @@ Face { width: 200; Solium.morph.part: "face" }
 The window opens out of the item, and closing or minimizing it takes it back
 there; the item's place is empty meanwhile. All the way it is one body: one
 rectangle that goes from the item's place, size and corners to the window's,
+the item's `Solium.smoothing` easing off to the window's arcs on the way,
 leaning a little as it does, with the window's glass, border and shadow round
 it. The item's picture and the window's lie in it, each at the body's width and
 its own proportions, and blend for a while near the item. Its height is a

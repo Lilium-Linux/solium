@@ -263,6 +263,29 @@ impl Showing {
 /// All of a picture.
 pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// What of how a picture is drawn moves its commit: where its corners are,
+/// what it is cut to, and what of the capture is shown, over what.
+/// `tests::a_pictures_look_moves_with_its_smoothing_alone`.
+fn look_of(
+    vertices: &[f32],
+    shape: &Shape,
+    (share, under, showing): (Share, [f32; 4], Showing),
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for value in vertices
+        .iter()
+        .chain(&shape.radii)
+        .chain(std::iter::once(&shape.smoothing))
+        .chain(&share.numbers())
+        .chain(&under)
+        .chain(&showing.numbers())
+    {
+        value.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// One item's picture in a frame: the capture through the item's mesh, cut to
 /// its rounded shape.
 #[derive(Clone, Debug)]
@@ -291,25 +314,13 @@ impl Picture {
         (share, under, showing): (Share, [f32; 4], Showing),
         program: PictureProgram,
     ) -> Option<Self> {
-        use std::hash::{Hash as _, Hasher as _};
         let texture = capture.target()?.texture().clone();
         let mesh = mesh.with_room(shape.size);
         let bounds = match clip {
             Some(clip) => mesh.bounds().intersection(clip)?,
             None => mesh.bounds(),
         };
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for value in mesh
-            .interleaved()
-            .iter()
-            .chain(&shape.radii)
-            .chain(std::iter::once(&shape.smoothing))
-            .chain(&share.numbers())
-            .chain(&under)
-            .chain(&showing.numbers())
-        {
-            value.to_bits().hash(&mut hasher);
-        }
+        let look = look_of(mesh.interleaved(), &shape, (share, under, showing));
         let size = texture.size();
         let (from, over) = (
             (f64::from(size.w), f64::from(size.h)),
@@ -322,7 +333,7 @@ impl Picture {
         };
         Some(Self {
             id,
-            commit: crate::effect::element::looked(capture.commit(), hasher.finish()),
+            commit: crate::effect::element::looked(capture.commit(), look),
             samples: [
                 samples(from.0 * f64::from(part[2]), over.0),
                 samples(from.1 * f64::from(part[3]), over.1),
@@ -419,6 +430,23 @@ impl RenderElement<GlesRenderer> for Picture {
 
 #[cfg(test)]
 mod tests {
+    /// An item whose smoothing alone changes is drawn again.
+    #[test]
+    fn a_pictures_look_moves_with_its_smoothing_alone() {
+        let shape = crate::effect::beneath::Shape::of_part((100.0, 50.0).into(), [8.0; 4]);
+        let look = |smoothing| {
+            let shape = crate::effect::beneath::Shape { smoothing, ..shape };
+            let showing = (
+                super::Share::of((1.0, 1.0, 1.0), 0.0),
+                [0.0; 4],
+                super::Showing::Whole,
+            );
+            super::look_of(&[0.0, 1.0], &shape, showing)
+        };
+        assert_eq!(look(0.0), look(0.0));
+        assert_ne!(look(0.0), look(0.5));
+    }
+
     use super::{Share, Subject, Thumbnails, WHOLE, covering, samples, weight};
     use crate::pool::Pool;
 

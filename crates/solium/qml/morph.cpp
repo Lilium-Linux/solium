@@ -67,6 +67,8 @@ struct Box
     /* Degrees, clockwise. */
     double turn = 0.0;
     double radii[4] = {0.0, 0.0, 0.0, 0.0};
+    /* `Solium.smoothing`, how far those corners ease into the sides. */
+    double smoothing = 0.0;
     /* What a `Rectangle` is filled with, premultiplied; clear for an item
      * that is none. */
     double fill[4] = {0.0, 0.0, 0.0, 0.0};
@@ -92,6 +94,7 @@ Box between(const Box &from, const Box &to, double way)
         at.fill[corner] = mix(from.fill[corner], to.fill[corner], share);
     }
     at.opacity = mix(from.opacity, to.opacity, share);
+    at.smoothing = mix(from.smoothing, to.smoothing, share);
     return at;
 }
 
@@ -337,6 +340,7 @@ struct SoliumMorphs
         box.turn = box.width > 0.0 ? std::atan2(along.y(), along.x()) * 180.0 / M_PI : 0.0;
         box.centre = (corner(0) + corner(2)) / 2.0 + end->m_hosting->origin;
         solium_region_radii(item, box.radii);
+        box.smoothing = solium_region_smoothing(item);
         const double zoom = item->width() > 0.0 ? box.width / item->width() : 1.0;
         const double most = std::min(box.width, box.height) / 2.0;
         for (double &radius : box.radii) {
@@ -541,6 +545,7 @@ struct SoliumMorphs
             picture->setSize(shot->size());
             picture->rounded.size = shot->size();
             std::copy(box.radii, box.radii + 4, picture->rounded.radii);
+            picture->rounded.smoothing = box.smoothing;
             picture->rounded.opacity = share;
             picture->rounded.lies = lies;
             picture->update();
@@ -751,6 +756,7 @@ struct SoliumMorphs
             region->width = box.width;
             region->height = box.height;
             std::copy(box.radii, box.radii + 4, radii);
+            region->smoothing = box.smoothing;
             const QPointF corners[4] = {whole.topLeft(), whole.topRight(), whole.bottomRight(),
                                         whole.bottomLeft()};
             put(shot, corners, region);
