@@ -465,7 +465,8 @@ scale = 2
 | `easing` | its curve, by name: `outBack`, `inOutQuad` and the rest of Solium's curves |
 
 An effect draws something, and says how once: `frag` or `stages`, not both,
-or a `mesh`, or `pixels`. `motion` is refused until motion tokens exist; give `duration`
+or a `mesh` (with a `frag` of its own or without, never with `stages`), or
+`pixels`. `motion` is refused until motion tokens exist; give `duration`
 and `easing`. `image:` inputs are not read yet, and are refused.
 
 ### Fallbacks

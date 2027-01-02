@@ -226,7 +226,8 @@ impl Solium {
     /// A window that is back is where it is: what was still moving it home
     /// was played where nobody saw it.
     /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_is_drawn_nowhere_else`,
-    /// `tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`.
+    /// `tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`,
+    /// `tests::real_client::thumbnails::a_window_that_closed_behind_its_item_leaves_nothing`.
     pub(crate) fn stand_items_in(&mut self) {
         let mut instead: Vec<u64> = Vec::new();
         if self.lock.is_none() {
@@ -248,6 +249,18 @@ impl Solium {
                 {
                     instead.push(id);
                 }
+            }
+        }
+        // One that closed while an item was there instead of it has left with
+        // that item: what remains of it is not drawn in its own place after.
+        for id in &self.regions.instead {
+            if !instead.contains(id)
+                && self
+                    .panes
+                    .by_script_id(*id)
+                    .is_some_and(crate::pane::Pane::ghost)
+            {
+                instead.push(*id);
             }
         }
         // Nothing else moves it meanwhile: what a configuration plays as it is
