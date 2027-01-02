@@ -71,7 +71,7 @@ const GRAPHICAL: &str = "graphical-session.target";
 const PATIENCE: Duration = Duration::from_secs(2);
 
 /// `session` in the configuration, handed over by `session`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// Export the environment and start the target at all.
     pub(crate) systemd: bool,
@@ -80,6 +80,9 @@ pub(crate) struct Settings {
     /// How long after SIGTERM, SIGINT or SIGHUP a Solium that has not ended
     /// ends itself, however it was started: see `signals.rs`.
     pub(crate) stop_timeout: Duration,
+    /// The card that runs the desktop, by its device or its driver; udev's
+    /// primary one with none. See `tty::cards`.
+    pub(crate) gpu: Option<String>,
 }
 
 impl Default for Settings {
@@ -90,6 +93,7 @@ impl Default for Settings {
             systemd: true,
             autostart: true,
             stop_timeout: crate::signals::STOP_TIMEOUT,
+            gpu: None,
         }
     }
 }

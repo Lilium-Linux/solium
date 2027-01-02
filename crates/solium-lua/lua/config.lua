@@ -1569,6 +1569,12 @@ local defaults = {
     --                dark liquid glass, the bar along the bottom with the
     --                buttons at its left, the title after them and the
     --                application's icon at its right; a thin dark shade just
+        -- The graphics card that runs the desktop, in a machine with several:
+        -- its device ("/dev/dri/card1", or one of the names in
+        -- /dev/dri/by-path, which stay the same) or its driver ("nvidia").
+        -- Left out, the one the machine started on. Monitors in another card
+        -- stay dark; `solium --probe` lists the cards and what is in them.
+        -- gpu = "amdgpu",
     --                inside the window's rounded edge while it does not have
     --                the keyboard
     --   "top"        a titlebar above the window, opaque and square: the

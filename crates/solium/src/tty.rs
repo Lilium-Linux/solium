@@ -73,6 +73,7 @@ use crate::{
     state::{ClientState, Request, Solium},
 };
 
+mod cards;
 mod gamma;
 mod hdr;
 
@@ -100,6 +101,16 @@ pub(crate) fn probe() -> Result<()> {
         .ok_or_else(|| anyhow!("no GPU on seat {seat}"))?;
     println!("seat        {seat}");
     println!("primary gpu {}", primary.display());
+    let cards = udev::all_gpus(&seat).unwrap_or_default();
+    for card in cards::all(&cards, std::path::Path::new("/sys/class/drm")) {
+        println!(
+            "  {} ({}){}{}",
+            card.path.display(),
+            card.driver,
+            if card.connected.is_empty() { "" } else { ": " },
+            card.connected.join(", ")
+        );
+    }
 
     // Deliberately *not* Smithay's `DrmDevice`: constructing one asks to become
     // DRM master, and on drop tries to restore modesetting state it never owned
@@ -374,6 +385,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     // already bound. See `session.rs` and its tests.
     let settings = scripts.as_ref().map(Scripts::session).unwrap_or_default();
     signals.stop_timeout(settings.stop_timeout);
+    let gpu = settings.gpu.clone();
     solium.session = crate::session::Session::begin(
         settings,
         place,
@@ -585,7 +597,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         );
     }
 
-    let drm_events = state.open_gpu(&seat_name)?;
+    let drm_events = state.open_gpu(&seat_name, gpu.as_deref())?;
     // The scripts loaded before the GPU was open, so this is the first moment
     // one can be told where the monitors are. See `Solium::monitors_ready`.
     state.solium.monitors_ready();
@@ -1852,12 +1864,24 @@ impl State {
     }
 
     /// Open the GPU, pick a connector, and set up its output.
-    fn open_gpu(&mut self, seat: &str) -> Result<DrmDeviceNotifier> {
-        let path: PathBuf = udev::primary_gpu(seat)
+    fn open_gpu(&mut self, seat: &str, asked: Option<&str>) -> Result<DrmDeviceNotifier> {
+        let primary: PathBuf = udev::primary_gpu(seat)
             .context("asking udev for the primary GPU")?
             .ok_or_else(|| anyhow!("no GPU on seat {seat}"))?;
         let node = DrmNode::from_path(&path).context("reading the DRM node")?;
         // The primary node is the one that can modeset; falling back to the
+        let cards = udev::all_gpus(seat).unwrap_or_default();
+        let cards = cards::all(&cards, std::path::Path::new("/sys/class/drm"));
+        let path = cards::choose(&cards, primary, asked);
+        for (monitor, card) in cards::dark(&cards, &path) {
+            tracing::warn!(
+                monitor,
+                card = %card.display(),
+                using = %path.display(),
+                "a monitor in another graphics card stays dark: one card runs \
+                 the desktop, and session.gpu says which"
+            );
+        }
         // node we opened is right for a card that has only one.
         let node = node
             .node_with_type(NodeType::Primary)

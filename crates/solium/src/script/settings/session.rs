@@ -33,5 +33,13 @@ pub(crate) fn parse(options: &Doc) -> crate::session::Settings {
             ),
         },
     }
+    match options.get("gpu") {
+        Doc::Nil => {}
+        Doc::Text(card) => settings.gpu = Some(card.clone()),
+        other => tracing::warn!(
+            value = describe(other),
+            "session.gpu: a card's device or its driver; keeping the primary one"
+        ),
+    }
     settings
 }

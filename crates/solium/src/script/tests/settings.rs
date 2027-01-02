@@ -635,9 +635,17 @@ fn a_configured_session_is_read_by_the_backend() {
             ..settings(true, true)
         }
     );
+    assert_eq!(
+        configured(r#"sol.session({ gpu = "nvidia" })"#),
+        crate::session::Settings {
+            gpu: Some("nvidia".to_owned()),
+            ..settings(true, true)
+        }
+    );
     // Said nothing, three ways, and said something of the wrong kind.
     for source in [
         "",
+        "sol.session({ gpu = 1 })",
         "sol.session(nil)",
         "sol.session({})",
         r#"sol.session({ systemd = "no", autostart = 0 })"#,
@@ -1332,6 +1340,7 @@ fn the_shipped_configuration_tells_the_session_and_starts_autostart() {
             systemd: false,
             autostart: false,
             stop_timeout: Duration::from_millis(900),
+            gpu: None,
         }
     );
     let unknown: Vec<String> = scripts

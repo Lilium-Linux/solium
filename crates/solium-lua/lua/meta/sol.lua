@@ -641,6 +641,7 @@
 ---@field systemd? boolean Export the environment to systemd and D-Bus activation and start `solium-session.target`; undone on exit. `true` by default.
 ---@field autostart? boolean Start `solium-autostart.target`, XDG autostart, beside it. `true` by default.
 ---@field stop_timeout? integer Milliseconds SIGTERM, SIGINT or SIGHUP waits for a clean stop before Solium ends at once. 5000 by default.
+---@field gpu? string The graphics card that runs the desktop: its device, `"/dev/dri/card1"`, or its driver, `"nvidia"`. The one the machine started on by default.
 
 ---One entry of `sol.decorations()`.
 ---@class sol.DecorationEntry
