@@ -788,6 +788,7 @@ fn sol_lock_parses_the_native_locks_settings() {
                 helper_timeout_ms = 5000,
                 retry = { seconds = 1, max_seconds = 8, attempts = 3 },
                 keypad = "keyboard",
+                keypad_held = true,
             })"#
         ),
         Settings {
@@ -806,6 +807,7 @@ fn sol_lock_parses_the_native_locks_settings() {
             },
             retries: 3,
             keypad: Keypad::Keyboard,
+            keypad_held: true,
             pin: crate::pin::Settings::default(),
         }
     );
@@ -837,6 +839,7 @@ fn sol_lock_parses_the_native_locks_settings() {
             helper_timeout_ms = 5,
             retry = { seconds = 0, max_seconds = "a minute", attempts = -1 },
             keypad = 7,
+            keypad_held = "yes",
         })"#,
         "sol.lock({ lockout = { attempts = 0, seconds = 1.5 } })",
     ] {

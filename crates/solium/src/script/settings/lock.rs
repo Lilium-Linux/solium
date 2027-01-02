@@ -169,6 +169,14 @@ fn auth(options: &Doc) -> crate::lock_auth::Settings {
             ),
         },
     }
+    match options.get("keypad_held") {
+        Doc::Bool(held) => settings.keypad_held = *held,
+        Doc::Nil => {}
+        other => tracing::warn!(
+            value = describe(other),
+            "lock.keypad_held is true or false; keeping the default, false"
+        ),
+    }
     match options.get("pin") {
         table @ Doc::Table(_) => settings.pin = pin(table, &whole),
         Doc::Nil => {}
