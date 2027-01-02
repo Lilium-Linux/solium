@@ -1040,6 +1040,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             state.solium.repeat_binding(now);
             // And what every other person's hands are in the middle of.
             state.solium.settle_other_seats(now);
+            // What any of the above asked of the backend, with no input event
+            // to serve it after. Before the rescan below, so a reload that
+            // turns a monitor off or on does so in this pass.
+            serve_request(state);
             // A screen that is off has no vblank to pace its windows, so they
             // are told here instead, throttled. See `power.rs`.
             state.solium.send_dark_frames(wall_clock());
@@ -3314,31 +3318,9 @@ fn handle_input(
     // grab must not behave differently because libinput is underneath.
     crate::input::handle(&mut state.solium, region, event);
 
-    // Things the input layer cannot do itself, because only a backend has a
-    // session to do them with.
-    if let Some(request) = state.solium.request.take() {
-        match request {
-            Request::Vt(vt) => {
-                tracing::info!(vt, "switching virtual terminal");
-                state.switch_hdr();
-                if let Err(err) = state.session.change_vt(vt) {
-                    tracing::warn!(?err, vt, "could not switch to that terminal");
-                }
-            }
-            Request::Quit => {
-                tracing::info!("stopping: asked to by a key");
-                state.signal.stop();
-            }
-            Request::Reload => {
-                state.solium.reload();
-                // The scripted half: `commands.rs` already stored whatever
-                // the new `config.lua` says in `state.solium.input`. This is
-                // the half only a backend can do, since only it holds real
-                // libinput devices to hand the new settings to.
-                reapply_input_settings(state);
-            }
-        }
-    }
+    // Served here, event by event, so two requests in one pass are both
+    // answered: `Solium::request` holds one.
+    serve_request(state);
 
     // Input changes what is on screen, and the vblank has no way to know that,
     // so it asks for a frame -- drawn by the loop once this pass's input is all
@@ -3348,6 +3330,43 @@ fn handle_input(
     // later: a frame of the glass style is 2.5 to 6.5 ms in the 2026-10-16 TTY
     // trace. This wiring needs a GPU, and no test reaches it.
     state.solium.redraw = true;
+}
+
+/// Answer what a key or a script asked of the backend: another terminal, the
+/// end of the session, or the configuration read again. Things the rest of
+/// the compositor cannot do itself, because only a backend has a session and
+/// real devices to do them with.
+///
+/// Called after each input event, and once a pass of the loop for a request
+/// made with no input behind it: `sol.reload()` or `sol.quit()` from a timer,
+/// a watch or a finished run, which otherwise waited for the next key or
+/// motion. The nested loop looks once a pass too. This needs a session, and no
+/// test reaches it.
+fn serve_request(state: &mut State) {
+    let Some(request) = state.solium.request.take() else {
+        return;
+    };
+    match request {
+        Request::Vt(vt) => {
+            tracing::info!(vt, "switching virtual terminal");
+            state.switch_hdr();
+            if let Err(err) = state.session.change_vt(vt) {
+                tracing::warn!(?err, vt, "could not switch to that terminal");
+            }
+        }
+        Request::Quit => {
+            tracing::info!("stopping: asked to by a key or a script");
+            state.signal.stop();
+        }
+        Request::Reload => {
+            state.solium.reload();
+            // The scripted half: `commands.rs` already stored whatever
+            // the new `config.lua` says in `state.solium.input`. This is
+            // the half only a backend can do, since only it holds real
+            // libinput devices to hand the new settings to.
+            reapply_input_settings(state);
+        }
+    }
 }
 
 /// What a device got, for the log -- the issue's own "log what each device
