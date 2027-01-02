@@ -46,10 +46,18 @@ pub(crate) fn settings(options: &Doc) -> Settings {
         tracing::warn!("morph.blend.from is less than morph.blend.to; keeping the defaults");
         default.blend
     };
+    let whole = match options.get("blend").get("whole") {
+        Doc::Nil => default.whole,
+        value => {
+            let left = f64::midpoint(blend.0, blend.1);
+            Some(number(value, "blend.whole", 0.0, 1.0, left))
+        }
+    };
     Settings {
         open: time("open", default.open),
         back: time("back", default.back),
         blend,
+        whole,
         tilt: number(options.get("tilt"), "tilt", 0.0, 60.0, default.tilt),
         perspective: number(
             options.get("perspective"),
@@ -102,5 +110,19 @@ mod tests {
                 ..Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn a_blend_says_where_the_item_is_whole() {
+        let blend = [
+            ("from", Doc::Num(0.02)),
+            ("whole", Doc::Num(0.2)),
+            ("to", Doc::Num(0.9)),
+        ];
+        let read = settings(&table(&[("blend", table(&blend))]));
+        assert_eq!((read.blend, read.whole), ((0.02, 0.9), Some(0.2)));
+        let read = settings(&table(&[("blend", table(&[("whole", Doc::Num(7.0))]))]));
+        let (from, to) = Settings::default().blend;
+        assert_eq!(read.whole, Some(f64::midpoint(from, to)));
     }
 }

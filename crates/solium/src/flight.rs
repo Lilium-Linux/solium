@@ -28,6 +28,9 @@ pub(crate) struct Settings {
     pub(crate) back: Duration,
     /// Between which shares of the way the pictures blend, 0 at the item.
     pub(crate) blend: (f64, f64),
+    /// Where between those two the item's is wholly there, over the window's:
+    /// half way when it is not said.
+    pub(crate) whole: Option<f64>,
     /// How far it leans half way, in degrees, and from how far it is seen.
     pub(crate) tilt: f64,
     pub(crate) perspective: f64,
@@ -41,6 +44,7 @@ impl Default for Settings {
             open: Duration::from_millis(380),
             back: Duration::from_millis(280),
             blend: (0.12, 0.4),
+            whole: None,
             tilt: 16.0,
             perspective: 1400.0,
             lead: 0.5,
@@ -241,8 +245,8 @@ pub(crate) fn lean(
 /// item's comes over the window's first and then the window's goes from under
 /// it, so the body is never half of either over nothing.
 /// `tests::the_pictures_blend_near_the_item_and_never_over_nothing`.
-pub(crate) fn blend((from, to): (f64, f64), way: f64) -> (f64, f64) {
-    let middle = f64::midpoint(from, to);
+pub(crate) fn blend((from, to): (f64, f64), whole: Option<f64>, way: f64) -> (f64, f64) {
+    let middle = whole.map_or(f64::midpoint(from, to), |whole| whole.clamp(from, to));
     (eased(from, middle, way), 1.0 - eased(middle, to, way))
 }
 
@@ -268,6 +272,21 @@ pub(crate) fn item_lies(size: (f64, f64), body: (f64, f64)) -> [f64; 4] {
     let by = body.0 / size.0.max(1e-3);
     let over = (body.1 - size.1 * by).min(0.0);
     [0.0, over / 2.0, by, by]
+}
+
+/// An item's picture in the body of an application's window, which has none of
+/// its parts: about the middle, and at no more than `GROWN` times its size, so
+/// that it is sharp as it comes up over the window.
+/// `tests::an_item_comes_up_in_the_middle_of_an_application`.
+pub(crate) fn item_within(size: (f64, f64), body: (f64, f64), way: f64) -> [f64; 4] {
+    const GROWN: f64 = 1.5;
+    let by = mix(1.0, GROWN, way);
+    [
+        (body.0 - size.0 * by) / 2.0,
+        (body.1 - size.1 * by) / 2.0,
+        by,
+        by,
+    ]
 }
 
 /// The window's picture in the body: to its width from its top, cut by the
@@ -416,12 +435,12 @@ mod tests {
     #[test]
     fn the_pictures_blend_near_the_item_and_never_over_nothing() {
         let between = Settings::default().blend;
-        assert_eq!(blend(between, 0.0), (0.0, 1.0));
-        assert_eq!(blend(between, between.0), (0.0, 1.0));
-        assert_eq!(blend(between, between.1), (1.0, 0.0));
-        assert_eq!(blend(between, 1.0), (1.0, 0.0));
+        assert_eq!(blend(between, None, 0.0), (0.0, 1.0));
+        assert_eq!(blend(between, None, between.0), (0.0, 1.0));
+        assert_eq!(blend(between, None, between.1), (1.0, 0.0));
+        assert_eq!(blend(between, None, 1.0), (1.0, 0.0));
         for step in 0..=100 {
-            let (window, item) = blend(between, f64::from(step) / 100.0);
+            let (window, item) = blend(between, None, f64::from(step) / 100.0);
             assert!(window.max(item) > 0.999, "{step}");
         }
     }
@@ -547,5 +566,32 @@ mod tests {
             item_lies((50.0, 50.0), (200.0, 100.0)),
             [0.0, -50.0, 4.0, 4.0]
         );
+    }
+
+    #[test]
+    fn an_item_comes_up_in_the_middle_of_an_application() {
+        assert_eq!(
+            item_within((200.0, 40.0), (200.0, 40.0), 0.0),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            item_within((200.0, 40.0), (800.0, 600.0), 1.0),
+            [250.0, 270.0, 1.5, 1.5]
+        );
+    }
+
+    /// The item's picture comes up slowly from `to` down to `whole`, and the
+    /// window's goes from under it only from there on.
+    #[test]
+    fn a_blend_may_be_whole_near_the_item() {
+        let at = |way| blend((0.0, 1.0), Some(0.2), way);
+        assert_eq!(at(1.0), (1.0, 0.0));
+        let (window, item) = at(0.6);
+        assert!(
+            window >= 1.0 && (item - 0.5).abs() < 1e-9,
+            "{window} {item}"
+        );
+        assert_eq!(at(0.2), (1.0, 1.0));
+        assert!(at(0.1).0 < 1.0 && at(0.1).1 >= 1.0);
     }
 }

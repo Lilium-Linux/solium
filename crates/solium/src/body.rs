@@ -18,7 +18,8 @@ use smithay::{
 
 use crate::effect::beneath::{Over, ScreenMap, Under};
 use crate::flight::{
-    blend, eased, fade, item_lies, lain, lies, mix, part_between, rim, settled, window_lies,
+    blend, eased, fade, item_lies, item_within, lain, lies, mix, part_between, rim, settled,
+    window_lies,
 };
 use crate::mat4::Mat4;
 use crate::qml::flight::{Fit, Lifted};
@@ -52,6 +53,7 @@ pub(crate) struct Body {
     pub(crate) program: BodyProgram,
     pub(crate) way: f64,
     pub(crate) blend: (f64, f64),
+    pub(crate) whole: Option<f64>,
     pub(crate) lead: f64,
     pub(crate) rect: Rectangle<f64, Logical>,
     /// Top-left, top-right, bottom-left and bottom-right.
@@ -65,6 +67,8 @@ pub(crate) struct Body {
     pub(crate) capture: Option<(GlesTexture, UnitRect, Vec<Under>)>,
     /// The item, while there is one, and both ends of every part.
     pub(crate) item: Option<(Sheet, Lifted)>,
+    /// Whether the window is a scene's too, and not an application's.
+    pub(crate) hosts: bool,
     pub(crate) parts: Vec<(Piece, Sheet, Piece, Sheet)>,
 }
 
@@ -168,7 +172,7 @@ impl Body {
             given([of.loc.x, of.loc.y, of.size.w, of.size.h].map(|each| each * scale))
         };
         let pixel = 1.0 / scale;
-        let (mut window, mut item) = blend(self.blend, self.way);
+        let (mut window, mut item) = blend(self.blend, self.whole, self.way);
         // One end gone: what there is of the other is all there is.
         if self.item.is_none() {
             window = 1.0;
@@ -262,12 +266,17 @@ impl Body {
         let near = |way: f64| 1.5 * (1.0 - eased(0.0, 0.1, way));
         if let Some((sheet, lifted)) = &self.item {
             let area = grown(whole, [2.0 * pixel; 4]);
+            let lies_at = if self.hosts {
+                item_lies(pixels(sheet, lifted), size)
+            } else {
+                item_within(pixels(sheet, lifted), size, self.way)
+            };
             push(
                 area,
                 (size, radii),
                 over(area),
                 What::Item {
-                    of: lying(sheet, lifted, item_lies(pixels(sheet, lifted), size)),
+                    of: lying(sheet, lifted, lies_at),
                     fill: given(lifted.fill.map(|each| each * eased(0.0, 0.01, self.way))),
                     #[expect(clippy::cast_possible_truncation, reason = "a pixel and a half")]
                     slack: near(self.way) as f32,

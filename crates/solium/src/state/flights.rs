@@ -731,6 +731,7 @@ impl Solium {
                     program,
                     way: flight.way.way(),
                     blend: self.flights.settings.blend,
+                    whole: self.flights.settings.whole,
                     lead: flight.lead,
                     rect: frame.rect,
                     radii,
@@ -740,6 +741,7 @@ impl Solium {
                     pane_radii,
                     capture: captured(pane),
                     item,
+                    hosts: self.panes.get(pane).is_some_and(Pane::hosts),
                     parts,
                 },
             ));

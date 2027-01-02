@@ -954,6 +954,9 @@ local defaults = {
         -- Between which shares of the way, 0 at the item and 1 at the
         -- window, the two pictures blend: near the item, and for a short
         -- while.
+        -- `whole` between them is where the item's picture is wholly there,
+        -- over the window's: half way when it is left out. Near `from`, the
+        -- window turns into the item slowly, all the way there.
         blend = { from = 0.12, to = 0.4 },
         -- How far its height is ahead of its width on the way, 0 to 1. What
         -- stands beside a picture in the item and beneath it in the window
