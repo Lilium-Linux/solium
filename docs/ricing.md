@@ -2822,6 +2822,24 @@ applications, open windows and a few compositor commands; the matching is
 `search.lua`, and `search.key` there changes the key. With no `shell.scene`
 at all, no shell is hosted and the desktop is the wallpaper and windows.
 
+### The pointer and touch
+
+While fingers are what is being used, no pointer is drawn. A touch hides it,
+and a mouse or touchpad that moves, clicks or scrolls shows it again where it
+is, as does a program's virtual pointer; each seat has its own. With a
+touchscreen and no pointer device there is none from the start, and one
+plugged in shows it when it first moves. A hidden pointer is on nothing, so no
+window, frame or bar under it keeps a hover look, and it comes back with the
+cursor the window under it had asked for; a drag, a menu or a game holding it
+keeps it. A pen changes nothing, and with no touchscreen none of this happens
+(`state::tests::real_client::follow::touch::a_finger_hides_the_pointer_and_the_mouse_brings_it_back`,
+`state::tests::real_client::follow::touch::a_touchscreen_with_no_pointer_device_has_no_pointer`).
+To keep the pointer drawn all the time:
+
+```lua
+return { cursor = { hide_on_touch = false } }
+```
+
 ### Your own pointer
 
 The pointer can be a QML scene of yours, named the way a shell is:

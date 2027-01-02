@@ -3304,12 +3304,14 @@ fn handle_input(
             log_device(&info, &report);
             state.live_devices.insert(info.id.clone(), handle);
             state.solium.input.device_seen(info, report);
+            state.solium.pointer_devices_changed();
         }
         InputEvent::DeviceRemoved { device } => {
             let info = crate::input::devices::DeviceInfo::of(device);
             state.live_devices.remove(&info.id);
             state.device_outputs.remove(&info.id);
             state.solium.input.device_gone(&info.id);
+            state.solium.pointer_devices_changed();
         }
         _ => {}
     }

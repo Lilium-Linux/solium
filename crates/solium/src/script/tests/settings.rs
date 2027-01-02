@@ -336,6 +336,41 @@ fn a_configured_cursor_scene_reaches_the_compositor() {
     );
 }
 
+/// **`cursor.hide_on_touch` reaches the compositor as written**, and a value
+/// that is not true or false is not said, with a line in the log.
+#[test]
+fn a_configured_cursor_hide_on_touch_reaches_the_compositor() {
+    let directory = std::env::temp_dir().join("solium-script-test-cursor-touch");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a temporary directory");
+    let config = directory.join("init.lua");
+    std::fs::write(
+        &config,
+        r#"
+        sol.bind("Super+C", function()
+            sol.cursor_theme({ hide_on_touch = false })
+        end)
+        sol.bind("Super+V", function()
+            sol.cursor_theme({ hide_on_touch = "no" })
+        end)
+        "#,
+    )
+    .expect("writing the test script");
+
+    let mut scripts = Scripts::load(&config).expect("loading the test script");
+    let said: Vec<_> = ["super+c", "super+v"]
+        .into_iter()
+        .map(
+            |key| match scripts.key(key, empty_snapshot()).commands.as_slice() {
+                [Command::Cursor(configured)] => configured.hide_on_touch,
+                other => panic!("expected one cursor command, got {other:?}"),
+            },
+        )
+        .collect();
+    let _ = std::fs::remove_dir_all(&directory);
+    assert_eq!(said, [Some(false), None], "[false, a string]");
+}
+
 #[test]
 fn an_absolute_devices_output_in_user_lua_reaches_the_input_settings() {
     let (directory, mut scripts) = shipped_init_with_user(

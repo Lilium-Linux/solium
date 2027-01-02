@@ -109,6 +109,7 @@ mod frames;
 mod handlers;
 mod handover;
 mod held;
+mod hidden_pointer;
 mod hit_test;
 mod hosted;
 mod keyboard;

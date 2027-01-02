@@ -1337,6 +1337,7 @@ fn the_focus_event_says_whether_the_keyboard_moved() {
 }
 
 mod operation;
+mod touch;
 
 /// `sol.press`: a button or a key delivered to a window by a script,
 /// as a device would deliver it. See `state/press.rs`.

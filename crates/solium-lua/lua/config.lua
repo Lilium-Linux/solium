@@ -362,7 +362,18 @@ local defaults = {
     --
     --     cursor = { theme = "Adwaita", size = 24 },
     --     cursor = { scene = "~/.config/solium/cursor/Cursor.qml", size = 32 },
+    --     cursor = { hide_on_touch = false },
     --
+    --   hide_on_touch
+    --           on unless it is `false`: a finger on a touchscreen hides the
+    --           pointer, and a mouse or touchpad that moves, clicks or scrolls
+    --           shows it again where it is, as does a program's virtual
+    --           pointer. With a touchscreen and no pointer device there is no
+    --           pointer until one is plugged in and moves. While hidden it is
+    --           drawn nowhere, captures included, and no window or bar under
+    --           it keeps a hover look; a drag or a menu holding it keeps it.
+    --           A pen changes nothing. With no touchscreen this does nothing.
+    --           A seat's own `cursor` may say otherwise.
     --   scene   a QML scene to draw the pointer with, configured the way
     --           `shell.scene` is: a path (`~` is expanded), or a name looked
     --           for in ~/.config/solium/qml/ and then the shipped QML. It is
@@ -2891,7 +2902,7 @@ local open_sections = {
         caps = true,
         num = true,
     },
-    cursor = { theme = true, size = true, scene = true },
+    cursor = { theme = true, size = true, scene = true, hide_on_touch = true },
     -- Left out above, so that a drag with no icon and no scene has no box.
     drag = { size = true },
     -- Both are nil in `lock` above, and a key set to nil is not in the table:

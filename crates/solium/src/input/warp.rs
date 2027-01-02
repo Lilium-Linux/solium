@@ -153,13 +153,23 @@ pub(crate) fn held_by_a_client(pointer: &PointerHandle<Solium>) -> bool {
 /// listens to motion told, and no focus followed: the scenes and the frames
 /// hover, the compositor's cursor over its chrome is asserted again, and the
 /// client under it is given the pointer and says its own.
-fn place(state: &mut Solium, pointer: &PointerHandle<Solium>, location: Point<f64, Logical>) {
+pub(crate) fn place(
+    state: &mut Solium,
+    pointer: &PointerHandle<Solium>,
+    location: Point<f64, Logical>,
+) {
     // No motion of the mouse's led here: the next real report starts a
     // movement of its own.
     // `tests::real_client::follow::real_motion_after_a_warp_reports_only_its_own_speed`.
     state.pointer.warped();
     let grabbed = pointer.is_grabbed();
-    if state.lock.is_none() {
+    // A pointer touch has hidden goes where it is sent and is on nothing:
+    // no hover in a scene or a frame, and no client has it.
+    let hidden = state.pointer.hidden() && !grabbed;
+    if hidden {
+        state.unhover_pointer();
+    }
+    if state.lock.is_none() && !hidden {
         let motion = super::scene_event(state, PointerKind::Motion);
         let above = state.grab_pointer(location, motion)
             || state.surface_pointer(true, location, Some(motion));
@@ -169,7 +179,11 @@ fn place(state: &mut Solium, pointer: &PointerHandle<Solium>, location: Point<f6
         }
         state.finish_scene_motion();
     }
-    let under = state.surface_under(location);
+    let under = if hidden {
+        None
+    } else {
+        state.surface_under(location)
+    };
     super::release_cursor(state, under.is_none(), grabbed);
     state.assert_cursor(location, grabbed);
     let time = u32::try_from(state.clock.now().as_millis()).unwrap_or(u32::MAX);
