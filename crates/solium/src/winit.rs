@@ -1449,7 +1449,6 @@ pub(crate) fn run() -> Result<()> {
         // What its reads, writes and watches came to, and its stores saved
         // when they changed (#473): `files.rs`.
         crate::files::settle(&mut state);
-        state.settle_looks();
         // What the window manager answered after the compositor stopped
         // waiting for it, and one that has stopped, started again: `wm`.
         crate::wm::settle(&mut state);

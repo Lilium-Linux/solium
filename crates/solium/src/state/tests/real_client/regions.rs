@@ -23,7 +23,6 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         instead: false,
         covers: false,
         part: None,
-        sought: None,
         size: (w, h).into(),
         corners: [
             (x, y).into(),

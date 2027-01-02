@@ -98,10 +98,8 @@ cannot find it, and [dev/README.md](dev/README.md#building) says where it
 looks.
 
 Touch delivery uses QtBase's private event-point headers to preserve the press
-history and grabs Qt Quick handlers need, and a thumbnail that looks for a
-picture loads it with Qt Quick's private pixmap cache. Install the private
-development files matching QtBase and QtDeclarative; a Qt minor-version upgrade
-requires rebuilding Solium.
+history and grabs Qt Quick handlers need. Install the private development files
+matching QtBase; a Qt minor-version upgrade requires rebuilding Solium.
 
 Rust is easiest from [rustup](https://rustup.rs); a distribution's own Rust
 works too if it is new enough. The system packages:
@@ -128,15 +126,14 @@ sudo pacman -S --needed base-devel wayland libinput systemd-libs seatd \
 ```sh
 sudo apt install build-essential pkg-config libwayland-dev libinput-dev \
     libudev-dev libseat-dev libxkbcommon-dev libgbm-dev libegl-dev libdrm-dev \
-    qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
-    qt6-declarative-private-dev libpipewire-0.3-dev libclang-dev libpam0g
+    qt6-base-dev qt6-base-private-dev qt6-declarative-dev libpipewire-0.3-dev \
+    libclang-dev libpam0g
 ```
 
 **openSUSE Tumbleweed**
 
 ```sh
-sudo zypper install gcc-c++ pkgconf qt6-base-devel qt6-base-private-devel \
-    qt6-declarative-devel qt6-declarative-private-devel \
+sudo zypper install gcc-c++ pkgconf qt6-base-devel qt6-base-private-devel qt6-declarative-devel \
     'pkgconfig(wayland-server)' 'pkgconfig(libinput)' 'pkgconfig(libudev)' \
     'pkgconfig(libseat)' 'pkgconfig(xkbcommon)' 'pkgconfig(gbm)' 'pkgconfig(egl)' \
     'pkgconfig(libdrm)' 'pkgconfig(libpipewire-0.3)' clang-devel pam

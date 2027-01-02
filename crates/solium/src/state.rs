@@ -104,7 +104,6 @@ mod bodies;
 mod close;
 mod commands;
 mod detail;
-mod find;
 mod flights;
 mod frames;
 mod handlers;
@@ -1063,8 +1062,6 @@ pub(crate) struct Solium {
     pub(crate) parts: crate::bend::Parts,
     /// What the scenes' `Thumbnail`s show.
     pub(crate) thumbnails: crate::thumbnail::Thumbnails,
-    /// What they look for in the windows they picture (`state/find.rs`).
-    pub(crate) looks: find::Looks,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -1790,7 +1787,6 @@ impl Solium {
             scene_captures: crate::keyed::Scenes::default(),
             parts: crate::bend::Parts::default(),
             thumbnails: crate::thumbnail::Thumbnails::default(),
-            looks: find::Looks::default(),
             private: std::collections::HashSet::new(),
             memos: crate::effect::memo::Memos::default(),
             warm: {

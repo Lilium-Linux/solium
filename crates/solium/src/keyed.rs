@@ -72,11 +72,6 @@ pub(crate) struct Inputs {
 }
 
 impl Inputs {
-    /// The scale it was drawn at.
-    pub(crate) fn scale(&self) -> f64 {
-        f64::from_bits(self.scale)
-    }
-
     pub(crate) fn of<E: Element>(
         kind: Kind,
         size: Size<i32, Physical>,
@@ -161,12 +156,6 @@ impl<T> Capture<T> {
     /// `tests::a_capture_with_room_says_how_big_its_picture_is`.
     pub(crate) fn drawn_size(&self) -> Option<Size<i32, Physical>> {
         self.drawn_from.as_ref().map(|inputs| inputs.size)
-    }
-
-    /// What it was last drawn from: the same again, and not a pixel of it is
-    /// another.
-    pub(crate) fn drawn_from(&self) -> Option<&Inputs> {
-        self.drawn_from.as_ref()
     }
 
     pub(crate) fn target(&self) -> Option<&T> {

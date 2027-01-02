@@ -4214,13 +4214,12 @@ pub(crate) mod tests {
         });
     }
 
-    /// **What is in a `WindowCard` and in its window both is one thing**: found
-    /// in the window, the smallest of several, the window is laid in the card
-    /// so that it is where the card has it in every frame, all of the way from
-    /// where the item has it to where the window does. It is in the card all
-    /// the while, and once found it is not changed for another on the way.
+    /// **A place in a `WindowCard` and one in its window are held together**:
+    /// the window is laid in the card so that the two are one place in every
+    /// frame, from where the item has it to where the window does, and it is
+    /// in the card all the while.
     #[test]
-    fn a_window_card_holds_what_is_in_both_in_one_place() {
+    fn a_window_card_holds_a_place_of_its_window_to_one_of_its_own() {
         use crate::json::Json;
         use crate::models::diff::{Row, diff, render};
         use smithay::utils::Rectangle;
@@ -4233,7 +4232,7 @@ pub(crate) mod tests {
                 import Solium
                 Item {
                     WindowCard { id: card; x: 4; y: 8; width: 10; height: 10; window: 932; color: "black"
-                        pin: "none.png"; pinAt: Qt.rect(1, 1, 8, 8) }
+                        pinAt: Qt.rect(1, 1, 8, 8); pinTo: Qt.rect(16, 250, 40, 40) }
                     readonly property int seen: card.body.visible ? 1 : 0
                     readonly property int pinX: Math.round(100 * (card.body.x + card.pinned.x))
                     readonly property int pinY: Math.round(100 * (card.body.y + card.pinned.y))
@@ -4264,7 +4263,6 @@ pub(crate) mod tests {
             let id = picture.expect("the card's picture").id;
             let window = Rectangle::new((200, 100).into(), (400, 300).into());
             scene.set_region_shown(id, Some(window));
-            scene.set_region_found(id, &[[300.0, 20.0, 90.0], [16.0, 250.0, 40.0]]);
 
             say(row(false));
             let mut clock = std::time::Duration::from_secs(300);
@@ -4273,12 +4271,6 @@ pub(crate) mod tests {
             while scene.get_int("seen") == 1 && steps < 300 {
                 clock += std::time::Duration::from_millis(10);
                 crate::qml::tick(clock);
-                // Another is found on the way, and then none.
-                if steps == 10 {
-                    scene.set_region_found(id, &[[300.0, 20.0, 20.0]]);
-                } else if steps == 20 {
-                    scene.set_region_found(id, &[]);
-                }
                 let read = scene.read_regions();
                 steps += 1;
                 let now = scene.get_int("side");

@@ -42,12 +42,6 @@ struct SoliumQmlRegion
     /* The part of what it pictures that it shows, in that one's logical
      * pixels: x, y, width, height; all of it when it has no size. */
     double picture_part[4];
-    /* What is looked for in it, 32 by 32 pixels of red, green and blue, or
-     * null; how many times that has changed; and how often, at most, it is
-     * looked for again, in milliseconds. Valid as `name` is. */
-    const unsigned char *picture_sought;
-    unsigned long long picture_sought_revision;
-    int picture_sought_every;
     /* The item's own size, before any transform. */
     double width, height;
     /* Its corners where it is drawn: top-left, top-right, bottom-right,
@@ -88,12 +82,6 @@ extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigne
                                                   int shown, double x, double y, double width,
                                                   double height);
 
-/* Say where in what the region's item pictures the picture it looks for is:
- * `count` squares, each x, y and side in its logical pixels, the most alike
- * first. `qml::region::tests::a_thumbnail_hears_where_its_picture_was_found`. */
-extern "C" void solium_qml_scene_set_region_found(SoliumQmlScene *scene, unsigned int id,
-                                                  const double *squares, int count);
-
 class QRectF;
 class SoliumAttached;
 struct SoliumHosting;
@@ -106,8 +94,6 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
 void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn);
 
 void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, const QRectF &place);
-void solium_regions_found(SoliumHosting *hosting, unsigned int id, const double *squares,
-                          int count);
 /* An item's corners: its `Solium.radius`, or its own `radius`. Top-left
  * first and clockwise. */
 void solium_region_radii(QQuickItem *item, double out[4]);

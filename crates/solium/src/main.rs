@@ -44,7 +44,6 @@ mod explicit_sync;
 mod ext_workspace;
 mod fifo;
 mod files;
-mod find;
 mod flight;
 mod focus;
 mod folder;

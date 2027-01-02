@@ -30,17 +30,16 @@
 // at (below), `spread` how much of the window's size it has, and all of them
 // go with the hand.
 //
-// Something that is in both, as the cover of a track is in a player's window
-// and in the item that controls it, can hold the two together. `pin` is its
-// picture: it is found in the window, and the window is laid in the card so
-// that the two are in one place in every frame. Drawn at `pinned`, it is never
-// gone and never there twice, and the window opens round it and closes round
-// it:
+// A place in the item and a place in the window can be held together: `pinAt`
+// is the one and `pinTo` the other, and the window is laid in the card so that
+// the two are one place in every frame, `pinned`. What a scene draws there is
+// then over the same spot of the window all of the way, and the window opens
+// round it and closes round it:
 //
 //     WindowCard {
 //         id: card
-//         pin: cover.source; pinAt: Qt.rect(4, 4, 28, 28)
-//         Image { id: cover; x: card.pinned.x; y: card.pinned.y
+//         pinAt: Qt.rect(4, 4, 28, 28); pinTo: Qt.rect(12, 8, 20, 20)
+//         Image { x: card.pinned.x; y: card.pinned.y
 //                 width: card.pinned.width; height: width; source: … }
 //     }
 
@@ -64,17 +63,12 @@ Item {
     // the windows have behind them, and nothing changes as the card lets go.
     property color color: "transparent"
     property var material: undefined
-    // What is in the item and in the window both: its picture, and where the
-    // item has it in the card, as it is laid out for the size it has now.
-    // `pinTo` is where the window has it, in the window's own pixels: found
-    // there when it is not given, and of several the smallest, which is the
-    // nearest to an item. While there is none, `pinFound` is false, the middle
-    // of the window goes to where the item has it, and the picture has to be
-    // shown over that as it arrives.
-    property url pin: ""
+    // A square of the card, as it is laid out for the size it has now, and
+    // the square of the window that is held to it, in the window's own logical
+    // pixels: the middle of the window when it is not given. Where the two are
+    // in the card in this frame.
     property rect pinAt: Qt.rect(0, 0, 0, 0)
-    property rect pinTo: _spot
-    readonly property bool pinFound: pinTo.width > 0
+    property rect pinTo: Qt.rect(0, 0, 0, 0)
     readonly property rect pinned: _pinned()
     // Where the whole window is laid in the card; what is past the card is cut
     // off. In its own shape over all of it, or as the pin has it. All of the
@@ -185,28 +179,9 @@ Item {
         else if (!_out && _to === _end()) _go(0);
     }
 
-    // ---- what is in both --------------------------------------------------------
-    // Where it was last found. One that is not found at the moment, as in a
-    // window that has not drawn the track that plays now, is still looked for
-    // where it was: an application has one place for it. And it is not changed
-    // for another on the way.
-    property rect _spot: Qt.rect(0, 0, 0, 0)
-    property string _spotOf: ""
-    onPinChanged: _look()
-    onMovingChanged: _look()
-    onHeldChanged: _look()
-    function _look() {
-        if (moving || held) return;
-        var of = window + " " + picture.place.width + "x" + picture.place.height, all = picture.found;
-        if (pin.toString() === "" || (_spotOf !== of && all.length === 0)) { _spot = Qt.rect(0, 0, 0, 0); _spotOf = of; return; }
-        if (all.length === 0) return;
-        var least = all[0];
-        for (var i = 1; i < all.length; ++i) if (all[i].width < least.width) least = all[i];
-        _spot = least; _spotOf = of;
-    }
     // In the window: where it is, or the middle of it.
     function _there() {
-        if (pinFound) return pinTo;
+        if (pinTo.width > 0) return pinTo;
         var p = picture.place, side = Math.min(p.width, p.height);
         return Qt.rect((p.width - side) / 2, (p.height - side) / 2, side, side);
     }
@@ -408,10 +383,6 @@ Item {
                 source: zoom > 0 && place.width > 0
                     ? Qt.rect((x0 - card.view.x) / zoom, (y0 - card.view.y) / zoom, width / zoom, height / zoom)
                     : Qt.rect(0, 0, 0, 0)
-                find: card.pin
-                onFoundChanged: card._look()
-                onSourceWidthChanged: card._look()
-                onSourceHeightChanged: card._look()
                 window: card.window
                 // The window is this from the first frame on, however little of
                 // it is to be seen yet: with no picture it would be where it was.

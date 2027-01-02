@@ -50,12 +50,10 @@ libinput, libudev, libseat, xkbcommon, GBM, EGL and libdrm development files.
 `QT_MOC` names moc when the build cannot find it;
 [dev/README.md](dev/README.md#building) says where it looks.
 
-QtBase's and QtDeclarative's matching private headers are also required, for
-touch-point history and for loading a picture a thumbnail looks for:
-`qt6-qtbase-private-devel` on Fedora, whose `qt6-qtdeclarative-devel` has the
-other, `qt6-base-private-dev` and `qt6-declarative-private-dev` on
-Debian/Ubuntu, or the private headers supplied by your distribution's Qt
-development packages. Rebuild Solium when Qt's minor version changes.
+QtBase's matching private headers are also required for touch-point history:
+`qt6-qtbase-private-devel` on Fedora, `qt6-base-private-dev` on Debian/Ubuntu,
+or the private headers supplied by your distribution's QtBase development
+packages. Rebuild Solium when Qt's minor version changes.
 
 ```sh
 cargo build

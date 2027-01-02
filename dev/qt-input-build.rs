@@ -11,12 +11,7 @@ pub(crate) fn include_private_input_headers(build: &mut cc::Build) {
             std::process::exit(1);
         }
     };
-    for (module, header) in [
-        ("QtCore", "qobject_p.h"),
-        ("QtGui", "qpointingdevice_p.h"),
-        ("QtQml", "qqmlrefcount_p.h"),
-        ("QtQuick", "qquickpixmap_p.h"),
-    ] {
+    for (module, header) in [("QtCore", "qobject_p.h"), ("QtGui", "qpointingdevice_p.h")] {
         let mut found = false;
         for root in &base.include_paths {
             let versioned = root.join(module).join(&base.version);
@@ -28,10 +23,9 @@ pub(crate) fn include_private_input_headers(build: &mut cc::Build) {
         }
         if !found {
             eprintln!(
-                "error: {module} private headers for Qt {} are missing; \
-                 install the matching private development packages \
-                 (Fedora: qt6-qtbase-private-devel; Debian/Ubuntu: qt6-base-private-dev \
-                 and qt6-declarative-private-dev). \
+                "error: {module} private input headers for Qt {} are missing; \
+                 install QtBase's matching private development package \
+                 (Fedora: qt6-qtbase-private-devel; Debian/Ubuntu: qt6-base-private-dev). \
                  For an existing build image, rebuild it from dev/Containerfile.",
                 base.version
             );

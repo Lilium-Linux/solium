@@ -34,12 +34,6 @@ mod ffi {
             width: f64,
             height: f64,
         );
-        pub(super) fn solium_qml_scene_set_region_found(
-            scene: *mut super::super::ffi::Scene,
-            id: c_uint,
-            squares: *const f64,
-            count: c_int,
-        );
     }
 }
 
@@ -57,9 +51,6 @@ struct Raw {
     picture_instead: c_int,
     picture_covers: c_int,
     picture_part: [f64; 4],
-    picture_sought: *const u8,
-    picture_sought_revision: u64,
-    picture_sought_every: c_int,
     width: f64,
     height: f64,
     corners: [f64; 8],
@@ -82,9 +73,6 @@ impl Raw {
         picture_instead: 0,
         picture_covers: 0,
         picture_part: [0.0; 4],
-        picture_sought: std::ptr::null(),
-        picture_sought_revision: 0,
-        picture_sought_every: 0,
         width: 0.0,
         height: 0.0,
         corners: [0.0; 8],
@@ -100,40 +88,6 @@ impl Raw {
 /// once more with room for all.
 /// `tests::a_scene_of_many_regions_is_read_whole`.
 const ROOM: usize = 16;
-
-/// A picture an item looks for in the window it pictures.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Sought {
-    /// [`crate::find::HANDED`] by as many pixels of red, green and blue.
-    pub(crate) pixels: Vec<u8>,
-    /// How many times the item has been given another.
-    pub(crate) revision: u64,
-    /// How long it is at least from one look to the next.
-    pub(crate) every: std::time::Duration,
-}
-
-/// What the host lent of the picture `raw` looks for, copied.
-#[expect(unsafe_code, reason = "reading pixels the host lent")]
-fn sought(raw: &Raw) -> Option<Sought> {
-    if raw.picture_sought.is_null() {
-        return None;
-    }
-    // SAFETY: the host lends exactly this many bytes, until the scene's next
-    // read, which is after this.
-    let pixels = unsafe {
-        std::slice::from_raw_parts(
-            raw.picture_sought,
-            crate::find::HANDED * crate::find::HANDED * 3,
-        )
-    };
-    Some(Sought {
-        pixels: pixels.to_vec(),
-        revision: raw.picture_sought_revision,
-        every: std::time::Duration::from_millis(
-            u64::try_from(raw.picture_sought_every).unwrap_or(0),
-        ),
-    })
-}
 
 /// One item of a hosted scene the compositor draws something for, in the
 /// scene's own logical pixels.
@@ -162,8 +116,6 @@ pub(crate) struct Region {
     /// The part of what it pictures that it shows, in that one's logical
     /// pixels; `None` for all of it.
     pub(crate) part: Option<Rectangle<f64, Logical>>,
-    /// What it looks for in it (`crate::find`).
-    pub(crate) sought: Option<Sought>,
     /// The item's own size, before any transform.
     pub(crate) size: Size<f64, Logical>,
     /// Where its corners are drawn: top-left, top-right, bottom-right and
@@ -265,7 +217,6 @@ impl From<&Raw> for Region {
             part: Some(raw.picture_part)
                 .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
                 .map(|[x, y, w, h]| Rectangle::new((x, y).into(), (w, h).into())),
-            sought: sought(raw),
             size: (raw.width, raw.height).into(),
             corners: [
                 (ax, ay).into(),
@@ -340,23 +291,6 @@ impl Scene {
                 f64::from(place.loc.y),
                 f64::from(place.size.w),
                 f64::from(place.size.h),
-            );
-        }
-    }
-
-    /// Say where in what a `Thumbnail` pictures the picture it looks for is.
-    /// `tests::a_thumbnail_hears_where_its_picture_was_found`.
-    #[expect(unsafe_code, reason = "calling into the Qt host")]
-    pub(crate) fn set_region_found(&mut self, id: u32, squares: &[[f64; 3]]) {
-        super::hosted::touched();
-        // SAFETY: the scene lives as long as `self`, and the squares are read
-        // before this returns.
-        unsafe {
-            ffi::solium_qml_scene_set_region_found(
-                self.scene,
-                id,
-                squares.as_ptr().cast(),
-                c_int::try_from(squares.len()).unwrap_or(0),
             );
         }
     }
@@ -672,73 +606,25 @@ mod tests {
         });
     }
 
-    /// **A thumbnail hears where its picture was found**: the picture it looks
-    /// for is loaded as an `Image` loads one and handed over small, and where
-    /// it is comes back as rectangles; with none to look for, nothing is
-    /// handed over and nothing is found.
+    /// **A thumbnail may show a part of its window**, and another is read at
+    /// once; with none, it shows all of it.
     #[test]
-    fn a_thumbnail_hears_where_its_picture_was_found() {
+    fn a_thumbnail_says_which_part_of_its_window_it_shows() {
         on_the_qt_thread(|| {
             let (directory, mut scene) = scene(
-                "solium-region-find",
+                "solium-region-part",
                 r#"
-                property bool looks: true
-                Thumbnail { id: picture; window: 12; width: 200; height: 100; findEvery: 250
-                    source: Qt.rect(5, 6, 70, 80)
-                    find: looks ? "left-red.ppm" : "" }
-                property string told: picture.found.length
-                    + (picture.found.length ? " " + picture.found[0].x + "," + picture.found[0].y
-                        + " " + picture.found[0].width : "")"#,
+                property bool part: true
+                Thumbnail { window: 12; width: 200; height: 100
+                    source: part ? Qt.rect(5, 6, 70, 80) : Qt.rect(0, 0, 0, 0) }"#,
             );
-            // Wider than it is high: the middle square of it is looked for,
-            // red on its left and blue on its right.
-            let mut image = b"P6
-96 64
-255
-"
-            .to_vec();
-            for _ in 0..64 {
-                for x in 0..96 {
-                    image.extend(if x < 48 { [255, 0, 0] } else { [0, 0, 255] });
-                }
-            }
-            std::fs::write(directory.join("left-red.ppm"), image).expect("writes");
-            scene.set_bool("looks", false);
-            let none = scene.read_regions().expect("new")[0].clone();
-            scene.set_bool("looks", true);
-            let mut sought = None;
-            for step in 0..200 {
-                crate::qml::tick(now() + std::time::Duration::from_millis(step));
-                if let Some(read) = scene.read_regions()
-                    && let Some(found) = read[0].sought.clone()
-                {
-                    sought = Some(found);
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            scene.set_region_found(none.id, &[[16.0, 796.0, 56.0], [20.5, 467.0, 48.0]]);
-            let told = scene.get_string_for_test("told");
-            scene.set_bool("looks", false);
-            let after = scene.get_string_for_test("told");
-            let gone = scene.read_regions().expect("changed")[0].sought.clone();
+            let some = scene.read_regions().expect("new")[0].part;
+            scene.set_bool("part", false);
+            let all = scene.read_regions().expect("changed")[0].part;
             drop(scene);
             let _ = std::fs::remove_dir_all(&directory);
-            assert_eq!(
-                none.part,
-                Some(smithay::utils::Rectangle::new(
-                    (5.0, 6.0).into(),
-                    (70.0, 80.0).into()
-                ))
-            );
-            assert!(none.sought.is_none());
-            let sought = sought.expect("loaded");
-            assert_eq!(sought.every, std::time::Duration::from_millis(250));
-            assert_eq!(sought.pixels.len(), 32 * 32 * 3);
-            assert_eq!(sought.pixels[..3], [255, 0, 0]);
-            assert_eq!(sought.pixels[31 * 3..32 * 3], [0, 0, 255]);
-            assert_eq!(told, "2 16,796 56");
-            assert_eq!((after.as_str(), gone), ("0", None));
+            let wanted = smithay::utils::Rectangle::new((5.0, 6.0).into(), (70.0, 80.0).into());
+            assert_eq!((some, all), (Some(wanted), None));
         });
     }
 

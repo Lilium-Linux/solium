@@ -20,7 +20,6 @@ fn item(id: u32, subject: Subject) -> Region {
         instead: false,
         covers: false,
         part: None,
-        sought: None,
         size: (w, h).into(),
         corners: [
             (x, y).into(),
@@ -386,70 +385,4 @@ fn a_thumbnail_hears_where_its_window_is() {
         held[0].pictured,
         Some(Rectangle::new(outer.loc - corner, outer.size))
     );
-}
-
-/// **A picture looked for is found in its window**: the thread looks through
-/// what was copied of the window, and the item is told where it is in the
-/// window's logical pixels, whatever the scale it was copied at; and nothing
-/// of it is waited for.
-#[test]
-fn a_picture_looked_for_is_found_in_its_window() {
-    use crate::find::HANDED;
-    fx2_fixture!(fixture, "thumbnails-find");
-    let on = monitor_of(&fixture);
-    let (window, _) = drawn_window(&mut fixture);
-    // A square of sixteen colours, which is at (40, 200), 120 a side, of a
-    // grey picture of 400 by 400.
-    let colour = |u: usize, v: usize, side: usize| -> [u8; 3] {
-        let at = u * 4 / side + v * 4 / side * 4;
-        [at * 83, at * 151 + 40, at * 47 + 90].map(|one| u8::try_from(one % 256).unwrap_or(0))
-    };
-    let pixels = (0..HANDED * HANDED)
-        .flat_map(|at| colour(at % HANDED, at / HANDED, HANDED))
-        .collect();
-    let looked_in = (0..400 * 400)
-        .flat_map(|at| {
-            let (x, y) = (at % 400, at / 400);
-            let [r, g, b] = if (40..160).contains(&x) && (200..320).contains(&y) {
-                colour(x - 40, y - 200, 120)
-            } else {
-                [70, 70, 72]
-            };
-            [r, g, b, 255]
-        })
-        .collect();
-    let sought = crate::qml::region::Sought {
-        pixels,
-        revision: 1,
-        every: std::time::Duration::from_secs(1),
-    };
-    let looks = Region {
-        sought: Some(sought.clone()),
-        ..item(1, Subject::Window(window))
-    };
-    let (id, _) = pass(&mut fixture, &on, vec![looks]);
-    let state = &mut fixture.state;
-    assert!(
-        state.due_to_look().is_empty(),
-        "no look before the pass keeps one"
-    );
-    state
-        .looks
-        .hand_in((id, on, 1), window, &sought, (looked_in, (400, 400), 2.0));
-    let mut found = Vec::new();
-    for _ in 0..400 {
-        state.settle_looks();
-        found = state
-            .surfaces
-            .get_mut(id)
-            .and_then(crate::scripted::Surface::stand_mut)
-            .expect("a stand-in")
-            .found
-            .clone();
-        if !found.is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(found, [(1, vec![[20.0, 100.0, 60.0]])]);
 }

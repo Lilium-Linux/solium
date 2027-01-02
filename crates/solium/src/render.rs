@@ -2337,15 +2337,11 @@ impl Phases for Gpu<'_> {
 
     fn thumbnails(&mut self, slots: &mut Slots) {
         let (state, renderer) = (&mut *self.state, &mut *self.renderer);
-        state.look(renderer);
-        let mut showing = if state.regions.is_empty() {
+        let showing = if state.regions.is_empty() {
             Vec::new()
         } else {
             state.thumbnails_shown()
         };
-        // What is looked through is captured for it, shown or not.
-        let looking = state.due_to_look();
-        showing.extend(looking.iter().cloned());
         // Every pass of a desktop with no thumbnail.
         if showing.is_empty() && state.thumbnails.is_empty() {
             return;
@@ -2375,7 +2371,6 @@ impl Phases for Gpu<'_> {
         }
         *slots = prepared.slots;
         let _ = crate::offscreen::draw(state, renderer, jobs);
-        state.look_through(renderer, &looking);
     }
 
     fn warps(&mut self, slots: &Slots) {
