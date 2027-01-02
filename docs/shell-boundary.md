@@ -569,6 +569,10 @@ Repeater {
 | `place` | where what it pictures is, in the scene's own coordinates |
 | `fit` | `"stretch"`, or `"cover"`: in its own proportions, from its top, whatever shape the item has (`thumbnail::tests::a_picture_that_covers_its_item_keeps_its_shape`) |
 | `instead` | the item *is* the window: see [below](#window-card) |
+| `source` | the part of the window the item shows, in the window's own logical pixels; all of it when not given |
+| `find` | a picture to look for in the window, the cover of a track or an icon; nothing is looked for when not given |
+| `found` | where it is: a list of squares in the window's logical pixels, as alike as it takes, empty while there is none |
+| `findEvery` | how often it is looked for, in milliseconds, 1000 when not given. Less and less often while it is not found, and not at all in a window that has not drawn since |
 
 It is an item like any other: turned, scaled, clipped and faded, over what the
 scene draws before it and under what it draws after it. The compositor draws
@@ -579,6 +583,13 @@ draws; an item that is hidden or clipped away costs nothing, and a still
 desktop with thumbnails on it sleeps
 (`qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`,
 `state::tests::real_client::thumbnails::only_an_item_that_is_drawn_wants_its_picture`).
+
+What `find` looks for is the picture, whatever size the application drew it
+at, dimmed or with its corners cut, from about 30 pixels a side up. A plain
+patch of one colour is not looked for. The looking is done beside the frame and
+never holds one up
+(`find::tests::a_picture_is_found_where_it_is_and_as_large_as_it_is`,
+`state::tests::real_client::thumbnails::a_picture_looked_for_is_found_in_its_window`).
 
 A window marked private, with `private = true` in a window rule or
 `sol.private(id)`, is in no thumbnail, not of its monitor either, and behind
@@ -649,8 +660,11 @@ read, and nobody sees the one through the other.
 | `progress` | how much of it is the window, 0 to 1 |
 | `stops`, `stage` | places it also stops at on the way, `{ x, y, width, height, radius }` in the scene, such as a bar's player before its application; and where along them it is, 0 the item |
 | `color`, `material` | what is under it. With the material your windows have, nothing changes as the card becomes the window |
-| `shown` | how much of the window's picture is there, by `progress` when not given |
-| `view`, `viewRadius` | where in the card the window's picture is |
+| `pin`, `pinAt` | what is in the item and in the window both: its picture, and where the item has it in the card: see [below](#window-card-pin) |
+| `pinTo`, `pinFound`, `pinned` | where the window has it, found there when not given; whether that is known; and where it is in the card in this frame |
+| `spread` | how much the card has of the window's size, 0 to 1, past the item's and every stop's |
+| `shown` | how much of the window's picture is there, by `spread` when not given |
+| `view`, `viewRadius` | where in the card the whole window is laid, by the pin when not given, and its corners there |
 | `stiffness`, `backStiffness` | the springs out and back |
 | `pull`, `tapOpens` | how far a hand pulls it from a stop to the next, 0 for not at all; whether a tap opens it |
 | `over` | the item it is laid over on its way; the scene when not given |
@@ -677,6 +691,53 @@ Four things to know:
   also given a [morph](#window-morph).
 
 [`examples/dock`](../examples/dock/README.md) is a dock made so, to copy.
+
+<a id="window-card-pin"></a>
+**Hold the two together by what is in both.** A player's item has the cover of
+the track, and so has the player's window. An icon is in the dock and in the
+window's header. Name it, and it is one thing all of the way:
+
+```qml
+WindowCard {
+    id: card
+    width: 220; height: 36; radius: 18
+    window: model.id
+    color: "#202226"
+    pin: cover.source
+    pinAt: Qt.rect(4, 4, 28, 28)
+    Image {
+        id: cover
+        source: player.artUrl
+        x: card.pinned.x; y: card.pinned.y
+        width: card.pinned.width; height: width
+        // The window's own is under it by now, in the same place.
+        opacity: card.pinFound ? 1 : 1 - 4 * card.spread
+    }
+    Text {
+        x: 40; anchors.verticalCenter: cover.verticalCenter
+        text: player.title; color: "white"
+        opacity: 1 - 10 * card.spread
+    }
+}
+```
+
+The picture is found in the window, and the window is laid in the card so that
+its own is exactly under the item's in every frame
+(`qml::hosted::tests::a_window_card_holds_what_is_in_both_in_one_place`). So
+the window opens round the cover and closes round it, and there is no moment to
+hide where one turns into the other. To make it look so:
+
+- Draw it at `pinned`, over the window's picture, and never fade it while
+  `pinFound`. It may go in the last frames, when its own is there.
+- Give the card an opaque `color` until it is nearly the window. A
+  half-there picture is then seen on the card and not on the desktop.
+- Have the item's words gone before the window's come: say both by `spread`,
+  one after the other. Two texts at once are what gives two things away.
+- Say `pinTo` yourself where you know it, as for the icon in a header your own
+  frames draw. Nothing is looked for then.
+- While `pinFound` is false, the application not showing it, there is nothing
+  to hold. The middle of the window goes to where the item has it, and the
+  picture goes as the window comes.
 
 **A transition of your own** needs only the one thing `WindowCard` stands on, a
 `Thumbnail` with `instead`:

@@ -56,11 +56,18 @@ Item {
                     window: place.model.id
                     radius: 12; windowRadius: 12
                     material: "blur" // as the windows have behind them
+                    // The icon is on paper as soon as it grows, and is gone
+                    // from it before the window comes: nothing is seen through
+                    // anything else. The shipped frames have no icon of the
+                    // program; where yours do, say where with `pinTo`, draw the
+                    // icon at `pinned`, and it need not go at all.
+                    color: Qt.rgba(0.1, 0.11, 0.13, Math.min(1, 40 * spread) * Math.min(1, 4 * (1 - spread)))
+                    shown: Math.max(0, Math.min(1, 6 * (spread - 0.08)))
                     Image {
                         anchors.centerIn: parent
                         width: Math.min(parent.width, parent.height); height: width
                         source: program.icon
-                        opacity: 1 - 3 * card.progress
+                        opacity: 1 - Math.max(0, Math.min(1, 20 * (card.spread - 0.03)))
                         visible: opacity > 0
                     }
                 }

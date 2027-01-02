@@ -27,7 +27,22 @@
 //
 // What is in it is laid out by the card for the size it has in this frame.
 // `progress` is how much of it is the window, `stage` which of its stops it is
-// at (below), and both go with the hand.
+// at (below), `spread` how much of the window's size it has, and all of them
+// go with the hand.
+//
+// Something that is in both, as the cover of a track is in a player's window
+// and in the item that controls it, can hold the two together. `pin` is its
+// picture: it is found in the window, and the window is laid in the card so
+// that the two are in one place in every frame. Drawn at `pinned`, it is never
+// gone and never there twice, and the window opens round it and closes round
+// it:
+//
+//     WindowCard {
+//         id: card
+//         pin: cover.source; pinAt: Qt.rect(4, 4, 28, 28)
+//         Image { id: cover; x: card.pinned.x; y: card.pinned.y
+//                 width: card.pinned.width; height: width; source: … }
+//     }
 
 import QtQuick
 import Solium
@@ -49,13 +64,27 @@ Item {
     // the windows have behind them, and nothing changes as the card lets go.
     property color color: "transparent"
     property var material: undefined
-    // Where the window is in the card, for one that shows it in a part of
-    // itself first. All of the card by the time `progress` is 1.
-    property rect view: Qt.rect(0, 0, body.width, body.height)
-    property real viewRadius: body.radius
+    // What is in the item and in the window both: its picture, and where the
+    // item has it in the card, as it is laid out for the size it has now.
+    // `pinTo` is where the window has it, in the window's own pixels: found
+    // there when it is not given, and of several the smallest, which is the
+    // nearest to an item. While there is none, `pinFound` is false, the middle
+    // of the window goes to where the item has it, and the picture has to be
+    // shown over that as it arrives.
+    property url pin: ""
+    property rect pinAt: Qt.rect(0, 0, 0, 0)
+    property rect pinTo: _spot
+    readonly property bool pinFound: pinTo.width > 0
+    readonly property rect pinned: _pinned()
+    // Where the whole window is laid in the card; what is past the card is cut
+    // off. In its own shape over all of it, or as the pin has it. All of the
+    // card by the time `spread` is 1.
+    property rect view: _view()
+    // The corners of its picture where they are not the card's.
+    property real viewRadius: 0
     // How much of the window's picture there is on its way: none of it in the
     // item, all of it soon after it has left.
-    property real shown: Math.min(1, progress * 6)
+    property real shown: Math.min(1, spread * 4)
 
     // The springs, a mass of 1: out of the item, and back into it. They
     // arrive without passing their end.
@@ -75,6 +104,18 @@ Item {
     readonly property alias picture: picture
     readonly property real progress: Math.max(0, Math.min(1, _along - stops.length))
     readonly property real stage: Math.max(0, Math.min(_last, _along))
+    // How much it has of the window's size, past that of the item and of every
+    // stop: what it shows by this goes with what is seen of it, whichever way
+    // it came and wherever it turned back.
+    readonly property real spread: {
+        var p = picture.place, w = card.width, h = card.height;
+        for (var i = 0; i < stops.length; ++i) { w = Math.max(w, stops[i].width); h = Math.max(h, stops[i].height); }
+        if (p.width <= 0 || _along <= 0) return 0;
+        if (away) return 1;
+        var across = p.width - w, down = p.height - h;
+        var part = across >= Math.min(64, down) ? (body.width - w) / Math.max(1, across) : (body.height - h) / Math.max(1, down);
+        return Math.max(0, Math.min(1, part));
+    }
     // On its way or in a hand; and whether it is the window, and nothing of
     // it is here.
     property bool moving: false
@@ -142,6 +183,59 @@ Item {
         if (held) return;
         if (_out && _to !== _end()) _go(_end());
         else if (!_out && _to === _end()) _go(0);
+    }
+
+    // ---- what is in both --------------------------------------------------------
+    // Where it was last found. One that is not found at the moment, as in a
+    // window that has not drawn the track that plays now, is still looked for
+    // where it was: an application has one place for it. And it is not changed
+    // for another on the way.
+    property rect _spot: Qt.rect(0, 0, 0, 0)
+    property string _spotOf: ""
+    onPinChanged: _look()
+    onMovingChanged: _look()
+    onHeldChanged: _look()
+    function _look() {
+        if (moving || held) return;
+        var of = window + " " + picture.place.width + "x" + picture.place.height, all = picture.found;
+        if (pin.toString() === "" || (_spotOf !== of && all.length === 0)) { _spot = Qt.rect(0, 0, 0, 0); _spotOf = of; return; }
+        if (all.length === 0) return;
+        var least = all[0];
+        for (var i = 1; i < all.length; ++i) if (all[i].width < least.width) least = all[i];
+        _spot = least; _spotOf = of;
+    }
+    // In the window: where it is, or the middle of it.
+    function _there() {
+        if (pinFound) return pinTo;
+        var p = picture.place, side = Math.min(p.width, p.height);
+        return Qt.rect((p.width - side) / 2, (p.height - side) / 2, side, side);
+    }
+    function _pinned() {
+        var p = picture.place, t = spread * spread * (3 - 2 * spread), to = _there();
+        if (t <= 0 || p.width <= 0) return pinAt;
+        // The same share of the card that it is of the window, at its size
+        // there: so the window is not made small, it is closed.
+        var x = pinAt.x + (to.x * body.width / p.width - pinAt.x) * t;
+        var y = pinAt.y + (to.y * body.height / p.height - pinAt.y) * t;
+        var w = pinAt.width + (to.width - pinAt.width) * t, z = w / to.width;
+        // And no further from an edge of the card than it is from that edge of
+        // the window: the window covers the card as long as it is there.
+        var held = Math.min(1, spread * 6);
+        function within(at, from, whole, over) {
+            var least = over - (whole - from) * z, most = from * z;
+            return least > most ? at : at + (Math.max(least, Math.min(most, at)) - at) * held;
+        }
+        return Qt.rect(within(x, to.x, p.width, body.width), within(y, to.y, p.height, body.height), w, w);
+    }
+    function _view() {
+        var p = picture.place;
+        if (p.width <= 0) return Qt.rect(0, 0, body.width, body.height);
+        if (pinAt.width <= 0) {
+            var over = Math.max(body.width / p.width, body.height / p.height);
+            return Qt.rect((body.width - p.width * over) / 2, 0, p.width * over, p.height * over);
+        }
+        var to = _there(), z = pinned.width / to.width;
+        return Qt.rect(pinned.x - to.x * z, pinned.y - to.y * z, p.width * z, p.height * z);
     }
 
     // ---- the springs ------------------------------------------------------------
@@ -301,15 +395,36 @@ Item {
             color: card.color
             Thumbnail {
                 id: picture
-                x: card.view.x; y: card.view.y; width: card.view.width; height: card.view.height
+                // What of the window is in the card; and not in the pixel the
+                // card's own edge is smoothed in while there is paper to see,
+                // where it would be seen past it.
+                readonly property real rim: Math.min(1, 4 * (1 - card.shown))
+                readonly property real x0: Math.max(rim, card.view.x)
+                readonly property real y0: Math.max(rim, card.view.y)
+                readonly property real x1: Math.min(body.width - rim, card.view.x + card.view.width)
+                readonly property real y1: Math.min(body.height - rim, card.view.y + card.view.height)
+                readonly property real zoom: card.view.width / Math.max(1, place.width)
+                x: x0; y: y0; width: Math.max(1, x1 - x0); height: Math.max(1, y1 - y0)
+                source: zoom > 0 && place.width > 0
+                    ? Qt.rect((x0 - card.view.x) / zoom, (y0 - card.view.y) / zoom, width / zoom, height / zoom)
+                    : Qt.rect(0, 0, 0, 0)
+                find: card.pin
+                onFoundChanged: card._look()
+                onSourceWidthChanged: card._look()
+                onSourceHeightChanged: card._look()
                 window: card.window
                 // The window is this from the first frame on, however little of
                 // it is to be seen yet: with no picture it would be where it was.
                 visible: card.moving || card.held
                 opacity: Math.max(0.004, card.shown)
                 instead: true
-                fit: "cover"
-                radius: card.viewRadius
+                // A window that is see-through has the card's paper under it
+                // for as long as there is any, and then what it has as itself.
+                color: card.color
+                // A corner of it that is in the card's own is as round.
+                function corner(across, down) { return across < body.radius && down < body.radius ? Math.max(0, body.radius - rim) : card.viewRadius; }
+                Solium.radius: [corner(x0, y0), corner(body.width - x1, y0),
+                                corner(body.width - x1, body.height - y1), corner(x0, body.height - y1)]
                 Solium.material: card.material
             }
         }

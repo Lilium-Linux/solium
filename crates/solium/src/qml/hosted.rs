@@ -4214,6 +4214,110 @@ pub(crate) mod tests {
         });
     }
 
+    /// **What is in a `WindowCard` and in its window both is one thing**: found
+    /// in the window, the smallest of several, the window is laid in the card
+    /// so that it is where the card has it in every frame, all of the way from
+    /// where the item has it to where the window does. It is in the card all
+    /// the while, and once found it is not changed for another on the way.
+    #[test]
+    fn a_window_card_holds_what_is_in_both_in_one_place() {
+        use crate::json::Json;
+        use crate::models::diff::{Row, diff, render};
+        use smithay::utils::Rectangle;
+
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = hosted(
+                "solium-hosted-window-card-pin",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    WindowCard { id: card; x: 4; y: 8; width: 10; height: 10; window: 932; color: "black"
+                        pin: "none.png"; pinAt: Qt.rect(1, 1, 8, 8) }
+                    readonly property int seen: card.body.visible ? 1 : 0
+                    readonly property int pinX: Math.round(100 * (card.body.x + card.pinned.x))
+                    readonly property int pinY: Math.round(100 * (card.body.y + card.pinned.y))
+                    readonly property int side: Math.round(100 * card.pinned.width)
+                    readonly property int inside: card.pinned.x >= 0 && card.pinned.y >= 0
+                        && card.pinned.x + card.pinned.width <= card.body.width
+                        && card.pinned.y + card.pinned.height <= card.body.height ? 1 : 0
+                }
+                "#,
+                "card-2",
+            );
+            let row = |minimized: bool| {
+                let mut row = window_row(932, "card-2", false, 0);
+                row.values.insert("minimized", Json::Bool(minimized));
+                vec![row]
+            };
+            let mut held: Vec<Row> = Vec::new();
+            let mut say = |rows: Vec<Row>| {
+                assert!(super::apply_rows(
+                    super::Model::Windows,
+                    &render(&diff(&held, &rows))
+                ));
+                held = rows;
+            };
+            say(row(true));
+            let item = scene.read_regions().expect("new");
+            let picture = item.iter().find(|region| region.picture.is_some());
+            let id = picture.expect("the card's picture").id;
+            let window = Rectangle::new((200, 100).into(), (400, 300).into());
+            scene.set_region_shown(id, Some(window));
+            scene.set_region_found(id, &[[300.0, 20.0, 90.0], [16.0, 250.0, 40.0]]);
+
+            say(row(false));
+            let mut clock = std::time::Duration::from_secs(300);
+            let (mut steps, mut looked) = (0, 0);
+            let mut side = 800;
+            while scene.get_int("seen") == 1 && steps < 300 {
+                clock += std::time::Duration::from_millis(10);
+                crate::qml::tick(clock);
+                // Another is found on the way, and then none.
+                if steps == 10 {
+                    scene.set_region_found(id, &[[300.0, 20.0, 20.0]]);
+                } else if steps == 20 {
+                    scene.set_region_found(id, &[]);
+                }
+                let read = scene.read_regions();
+                steps += 1;
+                let now = scene.get_int("side");
+                assert!(now >= side, "{side} to {now}: it goes one way");
+                side = now;
+                assert_eq!(scene.get_int("inside"), 1, "step {steps}");
+                let Some(region) = read.iter().flatten().find(|region| region.id == id) else {
+                    continue;
+                };
+                let (Some(part), Some(drawn), true) =
+                    (region.part, region.upright(), scene.get_int("seen") == 1)
+                else {
+                    continue;
+                };
+                // Where the window's own is drawn.
+                let zoom = drawn.size.w / part.size.w;
+                let own = [
+                    drawn.loc.x + (16.0 - part.loc.x) * zoom,
+                    drawn.loc.y + (250.0 - part.loc.y) * zoom,
+                    40.0 * zoom,
+                ];
+                for (own, name) in own.into_iter().zip(["pinX", "pinY", "side"]) {
+                    let pinned = f64::from(scene.get_int(name)) / 100.0;
+                    assert!(
+                        (own - pinned).abs() < 0.05,
+                        "{name}, step {steps}: {own} {pinned}"
+                    );
+                }
+                looked += 1;
+            }
+            let end = ["pinX", "pinY", "side"].map(|name| scene.get_int(name));
+            say(Vec::new());
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert!(looked > 5 && steps < 300, "{looked} of {steps}");
+            assert_eq!(end, [21_600, 35_000, 4_000], "where the window has it");
+        });
+    }
+
     /// **Qt Quick's `Window` is still Qt Quick's beside the windows model**
     /// (Ruling 1a): `Windows`' row type has no name in `Solium`, so a scene
     /// that imports both and writes `Window {}` builds a Qt Quick window.
