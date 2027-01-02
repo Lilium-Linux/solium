@@ -375,6 +375,40 @@ fn an_item_hears_that_its_window_has_closed() {
     assert_eq!(heard(&mut fixture), (false, true), "closed");
 }
 
+/// **A window that closed behind its item leaves nothing**: once the item goes
+/// too, what remains of the window does not fade out in the window's own place.
+#[test]
+fn a_window_that_closed_behind_its_item_leaves_nothing() {
+    fx2_fixture!(fixture, "thumbnails-closed-behind");
+    let on = monitor_of(&fixture);
+    let (pane, window) = one_window(&mut fixture);
+    let (toplevel, surface) = kept(&fixture, &window);
+    commit_buffer(&fixture.client, &fixture.qh, &surface, 640, 400);
+    pump_all(&mut fixture);
+    let lent = Region {
+        texture: true,
+        instead: true,
+        opacity: 0.0,
+        ..item(1, Subject::Window(pane.get()))
+    };
+    fixture.state.lent.stand_in(Subject::Window(pane.get()));
+    pass(&mut fixture, &on, vec![lent]);
+    fixture.state.stand_items_in();
+    assert!(!itself(&fixture, pane.get()).0, "its item is there");
+
+    toplevel.destroy();
+    pump_all(&mut fixture);
+    fixture.state.sync_panes();
+    pass(&mut fixture, &on, Vec::new());
+    fixture.state.stand_items_in();
+    let remains = fixture.state.panes.by_script_id(pane.get());
+    assert!(
+        remains.is_some_and(crate::pane::Pane::ghost),
+        "still leaving"
+    );
+    assert!(fixture.state.stood_in_for(pane));
+}
+
 /// **A window an item is there instead of may have the keyboard**, as one that
 /// opens does, and not once it is put away.
 #[test]

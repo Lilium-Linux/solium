@@ -2465,6 +2465,9 @@ function sol.matcher(match) end
 ---`Solium.send`, `windows.focus`, `windows.close`, `windows.fullscreen`,
 ---`windows.maximize`, `windows.minimize` and `windows.unminimize`, each with
 ---`{ id = <window id> }`; `windows.fullscreen` and `windows.maximize` toggle.
+---`apps.launch` starts an application, with the `id` its row of `sol.apps()`
+---has. What a scene asks for with `Solium.send` comes to the configuration as
+---a `surface` event and is done once it is handed on here.
 ---`data` is handed over as a surface's `properties` are, so a table nested
 ---deeper than 64 or holding more than 65 536 values, or one that contains
 ---itself, is an error in the handler.

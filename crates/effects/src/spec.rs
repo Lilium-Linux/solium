@@ -165,6 +165,15 @@ impl EffectSpec {
                 "`frag` is the one-pass shorthand for `stages`; give one of them".to_owned(),
             );
         }
+        // A mesh is drawn with one frag, over what it pictures: the stages
+        // would be read and never run.
+        if self.mesh.is_some() && self.stages != Given::Absent {
+            return Err(
+                "a `mesh` is drawn with one `frag`, and `stages` beside it would never run; \
+                 give one of them"
+                    .to_owned(),
+            );
+        }
         if self.frag.is_some() && self.pixels.is_some() {
             return Err(
                 "`pixels` names another effect's frag; give it or `frag`, not both".to_owned(),
@@ -443,6 +452,17 @@ mod tests {
             }
             .check()
             .is_ok()
+        );
+        assert!(
+            EffectSpec {
+                frag: None,
+                mesh: Some("mesh.vert".to_owned()),
+                stages: Given::List,
+                ..minimal()
+            }
+            .check()
+            .is_err(),
+            "a mesh and stages, which would never run"
         );
         assert!(
             EffectSpec {

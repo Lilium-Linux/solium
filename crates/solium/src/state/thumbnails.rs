@@ -21,8 +21,10 @@ impl Solium {
     /// there is no picture of: a window, a monitor or a workspace that is not
     /// there, a window with nothing to draw, a window kept private, and
     /// anything at all while the session is locked. One whose application is
-    /// still on its way is pictured as it is drawn, with its loading scene.
+    /// still on its way is pictured as it is drawn, with its loading scene, and
+    /// one that has closed by the last it drew, for as long as it is leaving.
     /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`,
+    /// `tests::real_client::reflow_on_close::an_orderly_exit_leaves_the_picture_the_renderer_imported`,
     /// `tests::real_client::thumbnails::nothing_is_pictured_behind_the_lock`.
     fn pictured_at(&self, subject: &Subject) -> Option<Rectangle<i32, Logical>> {
         if self.lock.is_some() {
@@ -31,7 +33,12 @@ impl Solium {
         match subject {
             Subject::Window(id) => {
                 let pane = self.panes.by_script_id(*id)?;
-                let loading = pane.has_scene() && !self.private.contains(id);
+                let private = self.private.contains(id);
+                if let Some(left) = pane.left() {
+                    let drawn = matches!(left.remains, crate::pane::Remains::Picture(_));
+                    return (drawn && !private).then_some(left.outer);
+                }
+                let loading = pane.has_scene() && !private;
                 (loading || self.may_picture(pane.id())).then(|| self.pane_outer(pane))
             }
             Subject::Monitor(name) => self
@@ -226,7 +233,8 @@ impl Solium {
     /// A window that is back is where it is: what was still moving it home
     /// was played where nobody saw it.
     /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_is_drawn_nowhere_else`,
-    /// `tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`.
+    /// `tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`,
+    /// `tests::real_client::thumbnails::a_window_that_closed_behind_its_item_leaves_nothing`.
     pub(crate) fn stand_items_in(&mut self) {
         let mut instead: Vec<u64> = Vec::new();
         if self.lock.is_none() {
@@ -248,6 +256,18 @@ impl Solium {
                 {
                     instead.push(id);
                 }
+            }
+        }
+        // One that closed while an item was there instead of it has left with
+        // that item: what remains of it is not drawn in its own place after.
+        for id in &self.regions.instead {
+            if !instead.contains(id)
+                && self
+                    .panes
+                    .by_script_id(*id)
+                    .is_some_and(crate::pane::Pane::ghost)
+            {
+                instead.push(*id);
             }
         }
         // Nothing else moves it meanwhile: what a configuration plays as it is
