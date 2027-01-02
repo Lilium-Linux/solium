@@ -602,7 +602,8 @@ fn rule(each: &Doc) -> Result<Rule, Refused> {
 }
 
 /// `fade`: `{ duration = <ms>, easing = "<curve>" }`, the curve `outCubic`
-/// when not given; `false` is none. `tests::rules_read_fade`.
+/// when not given, or four numbers, a cubic bezier's control points as
+/// `sol.animate`'s `easing` takes them; `false` is none. `tests::rules_read_fade`.
 pub(crate) fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
     const SHAPE: &str = "`fade` is { duration = <ms>, easing = \"<curve>\" }, or false";
     let fields = match fade {
@@ -641,12 +642,44 @@ pub(crate) fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
                 meant(name, &names)
             )
         })?,
-        Some(_) => return Err("`fade.easing` is a curve's name, such as \"outCubic\"".to_owned()),
+        Some(Doc::Table(DocTable { list, fields, .. })) if fields.is_empty() => read_bezier(list)?,
+        Some(_) => return Err(EASING_SHAPE.to_owned()),
     };
     Ok(Some(Fade {
         duration: std::time::Duration::from_secs_f64(ms / 1000.0),
         curve,
     }))
+}
+
+/// What `fade.easing` may be, for an error.
+const EASING_SHAPE: &str = "`fade.easing` is a curve's name, such as \"outCubic\", or a cubic \
+     bezier's four numbers, such as { 0.2, 0, 0, 1 }";
+
+/// The four control-point numbers of a cubic bezier, `x1` and `x2` held
+/// within 0 to 1 as `sol.animate`'s are: outside it time would run backwards.
+/// `tests::rules_read_fade`.
+fn read_bezier(points: &[Doc]) -> Result<solium_animation::Curve, String> {
+    let numbers = points
+        .iter()
+        .map(|point| match point {
+            Doc::Num(number) => Some(*number),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a control point, far below 2^52"
+            )]
+            Doc::Int(int) => Some(*int as f64),
+            _ => None,
+        })
+        .collect::<Option<Vec<f64>>>();
+    let Some([x1, y1, x2, y2]) = numbers.as_deref() else {
+        return Err(EASING_SHAPE.to_owned());
+    };
+    Ok(solium_animation::Curve::Bezier {
+        x1: x1.clamp(0.0, 1.0),
+        y1: *y1,
+        x2: x2.clamp(0.0, 1.0),
+        y2: *y2,
+    })
 }
 
 /// `match`: `"*"`, or a table of the keys the part's family has.
@@ -1829,8 +1862,8 @@ mod tests {
     }
 
     /// **A rule reads its `fade`**: a duration in milliseconds and a curve
-    /// by name, `outCubic` when not given; none when it is left out or
-    /// `false`; and each way it can be wrong refused at `fade`, a curve or a
+    /// by name, `outCubic` when not given, or by a bezier's four numbers, its
+    /// x held within 0 to 1; none when it is left out or `false`; and each way it can be wrong refused at `fade`, a curve or a
     /// key misspelled with the one meant.
     #[test]
     fn rules_read_fade() {
@@ -1842,7 +1875,9 @@ mod tests {
                  { match = "*", part = "pane", slot = "front", effect = "blur", fade = false },
                  { match = "*", part = "pane", slot = "front", effect = "blur", fade = { duration = 240 } },
                  { match = "*", part = "pane", slot = "front", effect = "blur",
-                   fade = { duration = 90.5, easing = "linear" } } }"#,
+                   fade = { duration = 90.5, easing = "linear" } },
+                 { match = "*", part = "pane", slot = "front", effect = "blur",
+                   fade = { duration = 90.5, easing = { 0.34, 1.56, 2, 1 } } } }"#,
         ))
         .expect("parses");
         assert_eq!((read[0].fade, read[1].fade), (None, None));
@@ -1860,6 +1895,18 @@ mod tests {
                 curve: Curve::Linear
             })
         );
+        assert_eq!(
+            read[4].fade,
+            Some(Fade {
+                duration: Duration::from_micros(90_500),
+                curve: Curve::Bezier {
+                    x1: 0.34,
+                    y1: 1.56,
+                    x2: 1.0,
+                    y2: 1.0
+                }
+            })
+        );
         for (fade, says) in [
             ("240", "`fade` is { duration"),
             ("true", "`fade` is { duration"),
@@ -1872,6 +1919,11 @@ mod tests {
                 "did you mean `outCubic`",
             ),
             ("{ duration = 100, easing = 3 }", "a curve's name"),
+            ("{ duration = 100, easing = { 0.2, 0, 0 } }", "four numbers"),
+            (
+                "{ duration = 100, easing = { 0.2, 0, 0, \"1\" } }",
+                "four numbers",
+            ),
             (
                 "{ duration = 100, curve = \"linear\" }",
                 "duration or easing",

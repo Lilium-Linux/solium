@@ -471,7 +471,8 @@ outline ([its folder](../crates/solium/effects/shade/README.md)), which the
 ```
 
 the compositor blending the result it has at another opacity on each frame
-and running nothing for it. Two rules for one slot, one with the keyboard and
+and running nothing for it. `easing` is a curve's name or, as `sol.animate`
+takes it, a cubic bezier's four numbers: `easing = { 0.2, 0, 0, 1 }`. Two rules for one slot, one with the keyboard and
 one without, each with a `fade`, crossfade from one result to the other as
 the keyboard moves: a window's own pixels eased between two opacities, say,
 with a blur behind it that stays solid
