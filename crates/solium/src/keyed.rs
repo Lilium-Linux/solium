@@ -18,7 +18,7 @@ use smithay::{
         gles::GlesTexture,
         utils::CommitCounter,
     },
-    utils::{Physical, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Rectangle, Scale, Size, Transform},
 };
 
 use crate::pool::{Alloc, Pool, Target};
@@ -34,9 +34,17 @@ pub(crate) enum Kind {
     /// A warped pane's popups, drawn in front of its warp:
     /// `render::tests::a_warped_panes_popups_are_in_front_of_it`.
     Over,
+    /// A pane as it was before its size changed (`offscreen::old_job`).
+    Old,
     /// A monitor's xray cut, Ruling F29, held in `effect::xray::Xrays` and
     /// never by a pane: `tests::a_pane_holds_no_xray_capture`.
     Xray,
+    /// A scene posed in three dimensions, held in [`Scenes`] and never by a
+    /// pane: what its warp draws.
+    Scene,
+    /// What a thumbnail shows, held in `thumbnail::Thumbnails` and never by a
+    /// pane.
+    Thumbnail,
 }
 
 /// One element a capture was drawn from: what the damage tracker itself
@@ -142,6 +150,14 @@ impl<T> Capture<T> {
         self.commit
     }
 
+    /// How big what was last drawn into it is: the target's top-left corner
+    /// of that size, and not the whole of one with room
+    /// ([`Self::target_with_room`]).
+    /// `tests::a_capture_with_room_says_how_big_its_picture_is`.
+    pub(crate) fn drawn_size(&self) -> Option<Size<i32, Physical>> {
+        self.drawn_from.as_ref().map(|inputs| inputs.size)
+    }
+
     pub(crate) fn target(&self) -> Option<&T> {
         self.target.as_ref()
     }
@@ -201,7 +217,26 @@ impl<T: Clone> Capture<Target<T>> {
         }
         self.drawn_from = None;
     }
+
+    /// Said to be drawn from `inputs`, where no GPU can draw it.
+    #[cfg(test)]
+    pub(crate) fn say_drawn_from(&mut self, inputs: Inputs) {
+        self.drawn_from = Some(inputs);
+    }
+
+    /// Whether it holds something drawn and not given back.
+    #[cfg(test)]
+    pub(crate) const fn holds(&self) -> bool {
+        self.drawn_from.is_some()
+    }
 }
+
+/// A picture kept to mix the next from: how much of it was still shown, and
+/// the size it was taken at.
+type Before<T> = (Capture<Target<T>>, f32, Size<i32, Logical>);
+
+/// The same, lent, with its capture's id.
+type Mixed<'a, T> = (&'a Target<T>, &'a Id, f32, Size<i32, Logical>);
 
 /// Every capture one pane keeps, by kind, and the commit each of its warps
 /// carries. Owned by the pane, as `offscreen::Scratch` was.
@@ -214,6 +249,15 @@ pub(crate) struct Captures<T = GlesTexture> {
     /// pane's while they are open: `tests::a_warped_pane_keeps_its_popups_capture`,
     /// `tests::a_warped_pane_whose_popups_close_gives_their_capture_back`.
     pub(crate) over: Capture<Target<T>>,
+    /// The pane as it was before its size changed, drawn once and kept while
+    /// the change is crossfaded (`crate::transition::Swap`).
+    pub(crate) old: Capture<Target<T>>,
+    /// What a change that caught another part of the way mixes its picture
+    /// from: the one before that, how much of it was still shown, and the
+    /// size it was taken at.
+    before: Option<Before<T>>,
+    /// The slots its last capture holed, for a pane whose client has gone.
+    holes: Vec<(crate::effect::plan::Owner, crate::effect::rules::Slot)>,
     /// Each warp's shape and commit: the pane's and its popups'. A warp's id
     /// is its capture's. `tests::the_popups_warp_commits_apart_from_the_panes`.
     warps: [(Option<crate::render::Shape>, CommitCounter); 2],
@@ -224,6 +268,9 @@ impl<T> Default for Captures<T> {
         Self {
             pane: Capture::default(),
             over: Capture::default(),
+            old: Capture::default(),
+            before: None,
+            holes: Vec::new(),
             warps: [(None, CommitCounter::default()); 2],
         }
     }
@@ -257,7 +304,8 @@ impl<T: Clone> Captures<T> {
         match kind {
             Kind::Pane => Some(&mut self.pane),
             Kind::Over => Some(&mut self.over),
-            Kind::Xray => None,
+            Kind::Old => Some(&mut self.old),
+            Kind::Xray | Kind::Scene | Kind::Thumbnail => None,
         }
     }
 
@@ -269,13 +317,186 @@ impl<T: Clone> Captures<T> {
     /// `tests::a_warped_pane_keeps_its_popups_capture`,
     /// `tests::a_warped_pane_whose_popups_close_gives_their_capture_back`.
     pub(crate) fn keep(&mut self, kinds: &[Kind], pool: &mut Pool<T>) {
-        for each in [Kind::Pane, Kind::Over] {
+        for each in [Kind::Pane, Kind::Over, Kind::Old] {
             if !kinds.contains(&each)
                 && let Some(capture) = self.get_mut(each)
             {
                 capture.release(pool);
             }
         }
+        if !kinds.contains(&Kind::Old) {
+            self.mixed(pool);
+        }
+    }
+
+    /// Its size changes again `share` of the way out of the picture it had at
+    /// size `was`: the next picture from before is mixed from that one.
+    /// `tests::a_change_that_catches_another_keeps_its_picture_to_mix`.
+    pub(crate) fn caught(&mut self, share: f32, was: Size<i32, Logical>) {
+        if self.old.target.is_some() && self.before.is_none() {
+            self.before = Some((std::mem::take(&mut self.old), share, was));
+        }
+    }
+
+    /// The picture to mix the next one from, if any, how much of it, and the
+    /// size it was taken at.
+    pub(crate) fn before(&self) -> Option<Mixed<'_, T>> {
+        let (capture, share, was) = self.before.as_ref()?;
+        Some((capture.target()?, capture.id(), *share, *was))
+    }
+
+    /// Done with what the last was mixed from.
+    pub(crate) fn mixed(&mut self, pool: &mut Pool<T>) {
+        if let Some((mut capture, ..)) = self.before.take() {
+            capture.release(pool);
+        }
+    }
+
+    /// The slots the pane's capture holes this pass.
+    pub(crate) fn holed(
+        &mut self,
+        holes: &[(crate::effect::plan::Owner, crate::effect::rules::Slot)],
+    ) {
+        self.holes.clear();
+        self.holes.extend_from_slice(holes);
+    }
+}
+
+/// What a pane's last capture is drawn from once its client has gone.
+type Last = (
+    GlesTexture,
+    Id,
+    Vec<(crate::effect::plan::Owner, crate::effect::rules::Slot)>,
+);
+
+impl Captures {
+    /// The picture from before its size changed, once it is drawn.
+    pub(crate) fn earlier(&self) -> Option<GlesTexture> {
+        self.old.target().map(|target| target.texture().clone())
+    }
+
+    /// The pane's last capture, and the slots it holes.
+    pub(crate) fn last_picture(&self) -> Option<Last> {
+        Some((
+            self.pane.target()?.texture().clone(),
+            self.pane.id().clone(),
+            self.holes.clone(),
+        ))
+    }
+}
+
+/// One scene posed in three dimensions on one monitor: its capture, and the
+/// shape and commit of the warp that draws it.
+#[derive(Debug)]
+pub(crate) struct Scene<T = GlesTexture> {
+    pub(crate) capture: Capture<Target<T>>,
+    warp: (Option<crate::render::Shape>, CommitCounter),
+}
+
+impl<T> Default for Scene<T> {
+    fn default() -> Self {
+        Self {
+            capture: Capture::default(),
+            warp: (None, CommitCounter::default()),
+        }
+    }
+}
+
+impl<T> Scene<T> {
+    /// The commit its warp carries this pass: moved when its capture was
+    /// redrawn or its shape changed, and only then.
+    /// `tests::a_posed_scenes_warp_keeps_its_commit_at_rest`.
+    pub(crate) fn warp_commit(
+        &mut self,
+        shape: crate::render::Shape,
+        redrawn: bool,
+    ) -> CommitCounter {
+        let (held, commit) = &mut self.warp;
+        if redrawn || *held != Some(shape) {
+            commit.increment();
+            *held = Some(shape);
+        }
+        *commit
+    }
+}
+
+/// Every scene a group poses, by the scripted surface and the monitor its
+/// instance is on: drawn through a capture and a warp as a window is, since
+/// a scene on the software path is pixels in memory, with no texture to bend
+/// until it is drawn into one. A scene posed no longer gives its target back
+/// ([`Scenes::keep`]).
+#[derive(Debug)]
+pub(crate) struct Scenes<T = GlesTexture> {
+    held: Vec<((crate::scripted::SurfaceId, String), Scene<T>)>,
+}
+
+impl<T> Default for Scenes<T> {
+    fn default() -> Self {
+        Self { held: Vec::new() }
+    }
+}
+
+impl<T: Clone> Scenes<T> {
+    /// The capture of `id`'s instance on `monitor`, made when first asked.
+    pub(crate) fn capture_mut(
+        &mut self,
+        id: crate::scripted::SurfaceId,
+        monitor: &str,
+    ) -> Option<&mut Capture<Target<T>>> {
+        self.scene_mut(id, monitor).map(|scene| &mut scene.capture)
+    }
+
+    /// The scene held for `id` on `monitor`, made when first asked: never
+    /// `None`, and an `Option` rather than an index that could panic.
+    fn scene_mut(
+        &mut self,
+        id: crate::scripted::SurfaceId,
+        monitor: &str,
+    ) -> Option<&mut Scene<T>> {
+        let found = self
+            .held
+            .iter()
+            .position(|((each, on), _)| *each == id && on == monitor);
+        let held = match found {
+            Some(at) => self.held.get_mut(at),
+            None => {
+                self.held.push(((id, monitor.to_owned()), Scene::default()));
+                self.held.last_mut()
+            }
+        };
+        held.map(|(_, scene)| scene)
+    }
+
+    /// The commit the warp of `id` on `monitor` carries this pass: moved
+    /// when its capture was redrawn or its shape changed, and only then, as
+    /// a window's warp is ([`Captures::warp_commit_for`]).
+    /// `tests::a_posed_scenes_warp_keeps_its_commit_at_rest`.
+    pub(crate) fn warp_commit(
+        &mut self,
+        id: crate::scripted::SurfaceId,
+        monitor: &str,
+        shape: crate::render::Shape,
+        redrawn: bool,
+    ) -> CommitCounter {
+        self.scene_mut(id, monitor)
+            .map(|scene| scene.warp_commit(shape, redrawn))
+            .unwrap_or_default()
+    }
+
+    /// Give back every scene's target but those posed this pass.
+    /// `tests::a_scene_posed_no_longer_gives_its_target_back`.
+    pub(crate) fn keep(
+        &mut self,
+        posed: &[(crate::scripted::SurfaceId, String)],
+        pool: &mut Pool<T>,
+    ) {
+        self.held.retain_mut(|(key, scene)| {
+            let kept = posed.contains(key);
+            if !kept {
+                scene.capture.release(pool);
+            }
+            kept
+        });
     }
 }
 
@@ -397,6 +618,7 @@ mod tests {
             ));
             crate::render::Shape::of(&frame, None, 1.0).with_pixels(
                 crate::effect::gl::PixelUniforms {
+                    scale: 1.0,
                     progress,
                     ..Default::default()
                 },
@@ -529,6 +751,31 @@ mod tests {
         assert_eq!(alloc.made, 3, "one target a step, not one a frame");
     }
 
+    /// **What is read back out of a target with room is the picture, not the
+    /// room**: a slot crossfading with its part's own pixels read the whole
+    /// target, and drew a 193 by 64 icon small in its own corner for as long
+    /// as the fade took (`render::part_picture`).
+    #[test]
+    fn a_capture_with_room_says_how_big_its_picture_is() {
+        let (mut capture, mut pool, mut alloc) = (
+            Capture::<crate::pool::Target<Handle>>::default(),
+            Pool::new(64 << 20),
+            counting(),
+        );
+        assert_eq!(capture.drawn_size(), None, "nothing drawn yet");
+        let target = capture
+            .target_with_room(&mut pool, &mut alloc, size(193, 64))
+            .expect("a target");
+        let whole = target.size();
+        let inputs = Inputs {
+            size: size(193, 64),
+            ..nothing(Kind::Pane)
+        };
+        capture.drawn(target, inputs);
+        assert!(whole.w > 193, "the premise: a target with room, {whole:?}");
+        assert_eq!(capture.drawn_size(), Some(size(193, 64)));
+    }
+
     /// A window that changes size gives its old target back and holds one.
     #[test]
     fn a_resized_window_replaces_its_texture_rather_than_keeping_both() {
@@ -556,6 +803,68 @@ mod tests {
             alloc.freed.get(),
             1,
             "with no budget the old one is freed, not kept beside the new"
+        );
+    }
+
+    /// **A posed scene's warp keeps its commit at rest**, moves it when the
+    /// pose moves or its capture is redrawn, and two scenes, or one scene on
+    /// two monitors, commit apart.
+    #[test]
+    fn a_posed_scenes_warp_keeps_its_commit_at_rest() {
+        let mut scenes = super::Scenes::<u32>::default();
+        let wall = crate::scripted::SurfaceId::from_raw(4);
+        let floor = crate::scripted::SurfaceId::from_raw(5);
+        let first = scenes.warp_commit(wall, "DP-1", shape(0.3), false);
+        assert_eq!(scenes.warp_commit(wall, "DP-1", shape(0.3), false), first);
+        let floor_first = scenes.warp_commit(floor, "DP-1", shape(0.3), false);
+        let other_monitor = scenes.warp_commit(wall, "DP-2", shape(0.3), false);
+        assert_eq!(scenes.warp_commit(wall, "DP-1", shape(0.3), false), first);
+        let turned = scenes.warp_commit(wall, "DP-1", shape(0.4), false);
+        assert_ne!(turned, first);
+        assert_ne!(scenes.warp_commit(wall, "DP-1", shape(0.4), true), turned);
+        assert_eq!(
+            scenes.warp_commit(floor, "DP-1", shape(0.3), false),
+            floor_first
+        );
+        assert_eq!(
+            scenes.warp_commit(wall, "DP-2", shape(0.3), false),
+            other_monitor
+        );
+    }
+
+    /// **A scene posed no longer gives its target back**, and one still
+    /// posed keeps its own.
+    #[test]
+    fn a_scene_posed_no_longer_gives_its_target_back() {
+        let (mut scenes, mut pool, mut alloc) =
+            (super::Scenes::<Handle>::default(), Pool::new(0), counting());
+        let (wall, floor) = (
+            crate::scripted::SurfaceId::from_raw(4),
+            crate::scripted::SurfaceId::from_raw(5),
+        );
+        for id in [wall, floor] {
+            let capture = scenes.capture_mut(id, "DP-1").expect("a scene's capture");
+            let target = capture
+                .target_for(&mut pool, &mut alloc, size(800, 600))
+                .expect("a target");
+            capture.drawn(target, nothing(Kind::Scene));
+        }
+        scenes.keep(&[(floor, "DP-1".to_owned())], &mut pool);
+        assert_eq!(alloc.freed.get(), 1, "the wall's target, and only it");
+        assert!(
+            scenes
+                .capture_mut(floor, "DP-1")
+                .expect("a scene's capture")
+                .target()
+                .is_some()
+        );
+        assert!(
+            scenes
+                .capture_mut(wall, "DP-1")
+                .expect("a scene's capture")
+                .target()
+                .is_none(),
+            "asked again, it is a new capture with nothing drawn"
         );
     }
 
@@ -608,6 +917,38 @@ mod tests {
         assert!(captures.pane.target().is_some() && captures.over.target().is_some());
         captures.keep(&[Kind::Pane], &mut pool);
         assert!(captures.pane.target().is_some() && captures.over.target().is_none());
+    }
+
+    /// **A change that catches another keeps its picture to mix** the next
+    /// one from: the picture from before, drawn, is put aside with how much
+    /// of it was shown, a third change before that is drawn mixes from the
+    /// same one, and both targets are given back once nothing is crossfaded.
+    #[test]
+    fn a_change_that_catches_another_keeps_its_picture_to_mix() {
+        let (mut captures, mut pool, mut alloc) =
+            (Captures::<Handle>::default(), Pool::new(0), counting());
+        captures.caught(0.5, (400, 300).into());
+        assert!(captures.before().is_none(), "nothing was drawn to keep");
+        let target = captures
+            .old
+            .target_for(&mut pool, &mut alloc, size(400, 300))
+            .expect("a target");
+        captures.old.drawn(target, nothing(Kind::Old));
+        captures.caught(0.5, (400, 300).into());
+        captures.caught(0.9, (10, 10).into());
+        let (_, _, share, was) = captures.before().expect("kept to mix from");
+        assert_eq!((share, was), (0.5, (400, 300).into()));
+        assert!(captures.old.target().is_none(), "the next has its own");
+        let target = captures
+            .old
+            .target_for(&mut pool, &mut alloc, size(500, 300))
+            .expect("a target");
+        captures.old.drawn(target, nothing(Kind::Old));
+        captures.keep(&[Kind::Pane, Kind::Old], &mut pool);
+        assert!(captures.before().is_some() && captures.old.target().is_some());
+        captures.keep(&[Kind::Pane], &mut pool);
+        assert!(captures.before().is_none() && captures.old.target().is_none());
+        assert_eq!(alloc.freed.get(), 2);
     }
 
     /// A warped pane with popups open keeps their capture with its own, and

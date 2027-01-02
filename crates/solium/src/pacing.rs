@@ -191,6 +191,7 @@ struct Slow {
     rebound: u32,
     gpu: Option<crate::gputime::Gpu>,
     captures: u32,
+    scanout: String,
     /// Effect chains run: `tests::effect_runs_are_counted_and_written`.
     effect_runs: u32,
     /// xray cuts drawn, and memo prefixes run (Ruling F30):
@@ -293,6 +294,9 @@ struct Counters {
     parked_at: Cell<u64>,
     /// Captures drawn in this pass. `tests::a_capture_is_counted_only_inside_a_measured_pass`.
     captures: Cell<u32>,
+    /// How each monitor the pass drew got its frame, `DP-1=direct,DP-2=desktop`
+    /// (`crate::direct`): `tests::a_pass_says_how_each_monitor_got_its_frame`.
+    scanout: RefCell<String>,
     /// Effect chains run in this pass, a self effect's only when its part
     /// committed. `tests::effect_runs_are_counted_and_written`.
     effect_runs: Cell<u32>,
@@ -375,6 +379,7 @@ thread_local! {
             parked: RefCell::new(None),
             parked_at: Cell::new(0),
             captures: Cell::new(0),
+            scanout: RefCell::new(String::new()),
             effect_runs: Cell::new(0),
             xray_builds: Cell::new(0),
             memo_runs: Cell::new(0),
@@ -543,6 +548,11 @@ impl Counters {
                 rebound: self.rebound.get(),
                 gpu: early,
                 captures: self.captures.get(),
+                scanout: self
+                    .scanout
+                    .try_borrow()
+                    .map(|held| held.clone())
+                    .unwrap_or_default(),
                 effect_runs: self.effect_runs.get(),
                 xray_builds: self.xray_builds.get(),
                 memo_runs: self.memo_runs.get(),
@@ -654,6 +664,18 @@ impl Counters {
     fn capture(&self) {
         if self.live.get() {
             self.captures.set(self.captures.get().saturating_add(1));
+        }
+    }
+
+    /// How one monitor got its frame in this pass.
+    /// `tests::a_pass_says_how_each_monitor_got_its_frame`.
+    fn scanned(&self, monitor: &str, how: &crate::direct::Outcome) {
+        use std::fmt::Write as _;
+        if self.on.get()
+            && let Ok(mut scanout) = self.scanout.try_borrow_mut()
+        {
+            let comma = if scanout.is_empty() { "" } else { "," };
+            let _ = write!(scanout, "{comma}{monitor}={how}");
         }
     }
 
@@ -955,7 +977,7 @@ impl Counters {
             concat!(
                 r#"{{"pass":{},"t_ns":{},"total_us":{},"deadline_us":{},"monitor":{},"missed":{},"#,
                 r#""tick_us":{},"prep_us":{},"census_us":{},"qml_us":{},"elements_us":{},"gles_us":{},"#,
-                r#""commit_us":{},"settle_us":{},"loose_us":{},"captures":{},"effect_runs":{},"#,
+                r#""commit_us":{},"settle_us":{},"loose_us":{},"captures":{},"scanout":{},"effect_runs":{},"#,
                 r#""xray_builds":{},"memo_runs":{},"#,
                 r#""meshes_refused":{},"targets_made":{},"#,
                 r#""panes":{},"drew":{},"#,
@@ -978,6 +1000,7 @@ impl Counters {
             phase(Phase::Settle),
             phase(Phase::Loose),
             self.captures.get(),
+            crate::scripted::json_string(&self.scanout.borrow()),
             self.effect_runs.get(),
             self.xray_builds.get(),
             self.memo_runs.get(),
@@ -1035,6 +1058,9 @@ pub(crate) fn frame() -> Frame {
         counters.rebound.set(0);
         counters.drew.set(0);
         counters.captures.set(0);
+        if let Ok(mut scanout) = counters.scanout.try_borrow_mut() {
+            scanout.clear();
+        }
         counters.effect_runs.set(0);
         counters.xray_builds.set(0);
         counters.memo_runs.set(0);
@@ -1428,6 +1454,12 @@ pub(crate) fn enabled() -> bool {
     COUNTERS.with(Counters::decide)
 }
 
+/// How `monitor` got its frame in this pass (`crate::direct`).
+/// `tests::a_pass_says_how_each_monitor_got_its_frame`.
+pub(crate) fn scanned(monitor: &str, how: &crate::direct::Outcome) {
+    COUNTERS.with(|counters| counters.scanned(monitor, how));
+}
+
 /// A window was drawn into a texture of its own in this pass.
 pub(crate) fn captured() {
     COUNTERS.with(Counters::capture);
@@ -1512,6 +1544,10 @@ pub(crate) struct Line {
     pub(crate) rebound: u32,
     pub(crate) gpu: Option<crate::gputime::Gpu>,
     pub(crate) captures: u32,
+    /// How each monitor the pass drew got its frame, and what kept a
+    /// fullscreen window's from being its own buffer (`crate::direct`):
+    /// `tests::a_pass_says_how_each_monitor_got_its_frame`.
+    pub(crate) scanout: String,
     /// Effect chains run in the pass:
     /// `tests::every_pacing_line_carries_its_gpu_time_and_captures`.
     pub(crate) effect_runs: u32,
@@ -1550,6 +1586,7 @@ impl Line {
             rebound: worst.rebound,
             gpu: worst.gpu,
             captures: worst.captures,
+            scanout: worst.scanout.clone(),
             effect_runs: worst.effect_runs,
             xray_builds: worst.xray_builds,
             memo_runs: worst.memo_runs,
@@ -1678,6 +1715,7 @@ fn emit(line: &Line) {
         gpu_us = line.gpu_us(),
         gpu_prep_us = line.gpu_prep_us(),
         captures = line.captures,
+        scanout = line.scanout.as_str(),
         effect_runs = (line.effect_runs > 0).then_some(line.effect_runs),
         xray = (line.xray_builds > 0).then_some(line.xray_builds),
         memo = (line.memo_runs > 0).then_some(line.memo_runs),
@@ -2200,6 +2238,7 @@ mod tests {
             rebound: 0,
             gpu,
             captures: 5,
+            scanout: String::new(),
             effect_runs: 3,
             xray_builds: 1,
             memo_runs: 2,
@@ -2542,6 +2581,24 @@ mod tests {
         assert!(
             record.contains(r#""effect_runs":2,"#),
             "two runs are not in {record}"
+        );
+    }
+
+    /// **A pass says how each monitor it drew got its frame** (#244), one
+    /// word a monitor, in its record; with the knob off nothing is written.
+    #[test]
+    fn a_pass_says_how_each_monitor_got_its_frame() {
+        use crate::direct::{Outcome, Why};
+        let counters = counters();
+        counters.on.set(false);
+        counters.scanned("DP-1", &Outcome::Direct);
+        counters.on.set(true);
+        counters.scanned("DP-1", &Outcome::Drawn(Why::Over("toast".to_owned())));
+        counters.scanned("DP-2", &Outcome::Desktop);
+        let record = counters.pass_record(1, ms(5), false);
+        assert!(
+            record.contains(r#""scanout":"DP-1=over:toast,DP-2=desktop","#),
+            "{record}"
         );
     }
 
@@ -2932,6 +2989,7 @@ mod tests {
         "settle_us",
         "loose_us",
         "captures",
+        "scanout",
         "effect_runs",
         "xray_builds",
         "memo_runs",
@@ -3223,6 +3281,7 @@ mod tests {
             parked: std::cell::RefCell::new(None),
             parked_at: std::cell::Cell::new(0),
             captures: std::cell::Cell::new(0),
+            scanout: std::cell::RefCell::new(String::new()),
             effect_runs: std::cell::Cell::new(0),
             xray_builds: std::cell::Cell::new(0),
             memo_runs: std::cell::Cell::new(0),

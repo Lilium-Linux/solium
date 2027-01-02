@@ -1,0 +1,42 @@
+title = "A menu as a drum"
+what = "A browser's context menu on a drum, a few lines down: the wheel turns it, and a click anywhere on it takes the item in front."
+how = "The same `bend`, on `part = \"popup\"`: each menu of every window is bent by itself, its submenus as well."
+
+[stage]
+one_group = true
+apps = ["docs"]
+files = ["docs/showcase/examples/lua/drum.lua:drum.lua"]
+patch = '''
+config.effects.bend = require("drum")
+'''
+
+[stage.places]
+"org.mozilla.firefox" = [300, 60, 1000, 740]
+
+[[at]]
+ms = 9000
+click = "700,300"
+button = "right"
+
+[[at]]
+ms = 9800
+move = "760,470"
+over = 200
+
+[[at]]
+ms = 10100
+key = "Down"
+times = 4
+every = 120
+
+[capture]
+from = 12000
+to = 12100
+
+[out]
+mp4 = false
+still = true
+poster = 0
+
+[[code]]
+file = "docs/showcase/examples/lua/drum.lua"

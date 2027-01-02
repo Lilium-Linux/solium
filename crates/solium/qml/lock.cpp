@@ -12,6 +12,7 @@
 #include <QtCore/QMetaProperty>
 #include <QtQml/QQmlContext>
 #include <QtQml/QQmlEngine>
+#include <QtQml/QQmlProperty>
 
 #include <algorithm>
 #include <cmath>
@@ -160,6 +161,10 @@ void SoliumSecretState::publish(const QJsonObject &field, const QJsonObject &key
     layout = next_layout;
     rows = next_rows;
 
+    const int next_held = keypad.value(QStringLiteral("held")).toInt(0);
+    const bool held_moved = next_held != held;
+    held = next_held;
+
     const bool next_pressed = keypad.value(QStringLiteral("pressed")).toBool(pressed);
     const bool pressed_moved = next_pressed != pressed;
     pressed = next_pressed;
@@ -179,6 +184,9 @@ void SoliumSecretState::publish(const QJsonObject &field, const QJsonObject &key
     }
     if (pressed_moved) {
         emit pressedChanged();
+    }
+    if (held_moved) {
+        emit heldChanged();
     }
     for (unsigned long long each = 0; each < fresh && each < 64; ++each) {
         emit keyPressed();
@@ -214,16 +222,29 @@ SoliumSecretState *solium_secret_state()
     return instance;
 }
 
-SoliumSecretField::SoliumSecretField(QQuickItem *parent) : QQuickItem(parent) {}
+SoliumSecretState *solium_typed_state()
+{
+    static SoliumSecretState *instance = nullptr;
+    if (instance == nullptr) {
+        instance = new SoliumSecretState();
+    }
+    return instance;
+}
+
+SoliumSecretField::SoliumSecretField(QQuickItem *parent)
+    : QQuickItem(parent), m_state(solium_typed_state())
+{
+}
 
 void SoliumSecretField::componentComplete()
 {
     QQuickItem::componentComplete();
-    if (!solium_lock_hosted(this)) {
-        return;
+    // The lock's in a lock scene, and in any other scene what is typed for a
+    // network: `lock_auth::tests::a_session_scene_reads_nothing_of_the_lock_and_cannot_submit`.
+    if (solium_lock_hosted(this)) {
+        m_state = solium_secret_state();
     }
-    connect(solium_secret_state(), &SoliumSecretState::fieldChanged, this,
-            &SoliumSecretField::follow);
+    connect(m_state, &SoliumSecretState::fieldChanged, this, &SoliumSecretField::follow);
     follow();
 }
 
@@ -244,7 +265,7 @@ bool SoliumSecretField::accepting() const
 
 void SoliumSecretField::follow()
 {
-    const SoliumSecretState *state = solium_secret_state();
+    const SoliumSecretState *state = m_state;
     const bool length_moved = state->length != m_length;
     const bool selected_moved = state->selected != m_selected;
     const bool accepting_moved = state->accepting != m_accepting;
@@ -306,6 +327,7 @@ void SoliumSecretKeypad::componentComplete()
         connect(state, &SoliumSecretState::pressedChanged, this,
                 &SoliumSecretKeypad::pressedChanged);
         connect(state, &SoliumSecretState::keyPressed, this, &SoliumSecretKeypad::keyPressed);
+        connect(state, &SoliumSecretState::heldChanged, this, &SoliumSecretKeypad::tellHeld);
         emit layoutChanged();
     }
     rebuild();
@@ -379,6 +401,24 @@ void SoliumSecretKeypad::rebuild()
         }
     }
     place();
+    tellHeld();
+}
+
+/* Each delegate that has a `held` property: whether it is the key held, as
+ * far as `lock.keypad_held` lets the scene know. */
+void SoliumSecretKeypad::tellHeld()
+{
+    const int held = m_lock ? solium_secret_state()->held : 0;
+    for (int at = 0; at < m_keys.size(); ++at) {
+        QQuickItem *key = m_keys.at(at);
+        if (key == nullptr) {
+            continue;
+        }
+        QQmlProperty property(key, QStringLiteral("held"));
+        if (property.isValid() && property.isWritable()) {
+            property.write(held == at + 1);
+        }
+    }
 }
 
 void SoliumSecretKeypad::place()
@@ -499,6 +539,30 @@ extern "C" int solium_qml_lock_publish(const char *json)
                                    next.value(QStringLiteral("keypad")).toObject());
     solium_lock()->publish(next);
     return 1;
+}
+
+extern "C" int solium_qml_set_typed(int length, int selected, int accepting)
+{
+    if (QCoreApplication::instance() == nullptr) {
+        return 0;
+    }
+    solium_typed_state()->publish(QJsonObject{{QStringLiteral("length"), length},
+                                              {QStringLiteral("selected"), selected != 0},
+                                              {QStringLiteral("accepting"), accepting != 0}},
+                                  {});
+    return 1;
+}
+
+bool solium_shows_secret_field(const QQuickItem *item)
+{
+    if (item == nullptr || !item->isVisible() || !item->isEnabled()) {
+        return false;
+    }
+    if (qobject_cast<const SoliumSecretField *>(item) != nullptr) {
+        return true;
+    }
+    const QList<QQuickItem *> children = item->childItems();
+    return std::any_of(children.begin(), children.end(), solium_shows_secret_field);
 }
 
 /* `Lock.submit()` and `Lock.clear()` since the last call, as bits. */

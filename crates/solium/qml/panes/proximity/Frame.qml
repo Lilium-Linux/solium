@@ -15,6 +15,15 @@ Item {
     // Zero is what this reads if the file is built outside a pane — by
     // `--check-qml`, say — and drawing nothing is the honest answer there.
     property int insetTop: 0
+    property int insetRight: 0
+    property int insetBottom: 0
+    property int insetLeft: 0
+
+    // As wide as the narrowest side: all four are the same but while the
+    // window's frame gives way to another style's, which reserves more at the
+    // top than at the sides, and the ring is not to swell to that.
+    // `decoration::tests::a_ring_does_not_swell_to_the_next_styles_titlebar`.
+    readonly property int ring: Math.min(insetTop, insetRight, insetBottom, insetLeft)
 
     property string title: ""
     property bool focused: false
@@ -33,7 +42,7 @@ Item {
         color: "transparent"
         radius: 0
         border {
-            width: frame.pointerInside ? frame.insetTop : 1
+            width: frame.pointerInside ? frame.ring : 1
             color: frame.pointerInside
                    ? Theme.accent
                    : (frame.focused ? Theme.edge : Theme.edgeInactive)

@@ -298,17 +298,12 @@ pub(crate) fn draw_texture(
     src: Rectangle<f64, BufferCoords>,
     dst: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
+    transform: Transform,
     alpha: f32,
     clip: &Clip,
     programs: &crate::pass::ClipPrograms,
 ) -> Result<(), GlesError> {
-    let tex = texture_mat(
-        src,
-        dst,
-        texture.size(),
-        Transform::Normal,
-        texture.is_y_inverted(),
-    );
+    let tex = texture_mat(src, dst, texture.size(), transform, texture.is_y_inverted());
     let Some(to_geo) = input_to_geo(tex, dst, clip) else {
         return frame.render_texture_from_to(
             texture,
@@ -316,7 +311,7 @@ pub(crate) fn draw_texture(
             dst,
             damage,
             &[],
-            Transform::Normal,
+            transform,
             alpha,
             None,
             &[],
@@ -328,7 +323,7 @@ pub(crate) fn draw_texture(
         dst,
         damage,
         &[],
-        Transform::Normal,
+        transform,
         alpha,
         Some(&programs.texture),
         &uniforms(clip, to_geo),
@@ -384,7 +379,7 @@ pub(crate) fn solid_to_geo(dst: Rectangle<i32, Physical>, clip: &Clip) -> Option
 /// A flat `colour` over `dst`, through `clip`, by the solid program: what a
 /// single-pixel surface and a background strip both are. `None` when the
 /// matrix cannot be inverted, for the caller to draw the colour square.
-fn draw_solid(
+pub(crate) fn draw_solid(
     frame: &mut GlesFrame<'_, '_>,
     programs: &crate::pass::ClipPrograms,
     clip: &Clip,
@@ -417,6 +412,10 @@ pub(crate) struct Clipped {
     inner: WaylandSurfaceRenderElement<GlesRenderer>,
     clip: Clip,
     programs: crate::pass::ClipPrograms,
+    /// For a surface that said its values are not sRGB's (`crate::colour`).
+    /// Boxed, so an element is no bigger for every window that said nothing:
+    /// `crate::colour::draw::tests::an_element_is_no_bigger_for_it`.
+    lens: Option<Box<crate::colour::draw::Lens>>,
 }
 
 impl Clipped {
@@ -429,13 +428,22 @@ impl Clipped {
             inner,
             clip,
             programs,
+            lens: None,
         }
+    }
+
+    /// Converted as well as cut, if its client described its surface.
+    pub(crate) fn described(mut self, colour: &crate::colour::Colour) -> Self {
+        self.lens = colour.lens(self.inner.id()).map(Box::new);
+        self
     }
 }
 
 impl Element for Clipped {
     fn id(&self) -> &Id {
-        self.inner.id()
+        self.lens
+            .as_ref()
+            .map_or_else(|| self.inner.id(), |lens| lens.id())
     }
     fn current_commit(&self) -> CommitCounter {
         self.inner.current_commit()
@@ -503,6 +511,14 @@ impl RenderElement<GlesRenderer> for Clipped {
                 let Some(to_geo) = input_to_geo(tex, dst, &self.clip) else {
                     return self.inner.draw(frame, src, dst, damage, opaque_regions);
                 };
+                let mut uniforms = uniforms(&self.clip, to_geo);
+                let program = match &self.lens {
+                    None => &self.programs.texture,
+                    Some(lens) => {
+                        uniforms.extend(lens.uniforms());
+                        lens.clipped()
+                    }
+                };
                 frame.render_texture_from_to(
                     texture,
                     src,
@@ -511,8 +527,8 @@ impl RenderElement<GlesRenderer> for Clipped {
                     opaque_regions,
                     self.inner.transform(),
                     self.inner.alpha(),
-                    Some(&self.programs.texture),
-                    &uniforms(&self.clip, to_geo),
+                    Some(program),
+                    &uniforms,
                 )
             }
             ClipDraw::Solid(colour) => {
@@ -533,6 +549,111 @@ impl RenderElement<GlesRenderer> for Clipped {
     }
 
     /// Never a scanout candidate: a plane would show the buffer uncut.
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}
+
+/// The size of the texture a picture is drawn from, and whether it is upside
+/// down.
+pub(crate) type Sheet = (Size<i32, BufferCoords>, bool);
+
+/// A scene's picture drawn through its window's rounded rectangle, as a
+/// client's surface is: a scene that is a window (`crate::window_scene`) ends
+/// at the corners its style gives it.
+#[derive(Debug)]
+pub(crate) struct Cut<E> {
+    inner: E,
+    sheet: Sheet,
+    clip: Clip,
+    programs: crate::pass::ClipPrograms,
+}
+
+impl<E> Cut<E> {
+    pub(crate) const fn new(
+        inner: E,
+        sheet: Sheet,
+        clip: Clip,
+        programs: crate::pass::ClipPrograms,
+    ) -> Self {
+        Self {
+            inner,
+            sheet,
+            clip,
+            programs,
+        }
+    }
+}
+
+impl<E: Element> Element for Cut<E> {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.inner.src()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    /// [`claim`], of the picture's own claim.
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        claim(
+            &self.inner.opaque_regions(scale),
+            self.inner.geometry(scale).loc,
+            self.inner.alpha(),
+            &self.clip,
+        )
+        .into_iter()
+        .collect()
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Cut<E> {
+    /// Through the frame's default program, which the picture's own element
+    /// draws with, and which is put back whatever it answered. A matrix that
+    /// cannot be inverted draws it square, as [`Clipped`] does.
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let (size, upside_down) = self.sheet;
+        let tex = texture_mat(src, dst, size, self.inner.transform(), upside_down);
+        let Some(to_geo) = input_to_geo(tex, dst, &self.clip) else {
+            return self.inner.draw(frame, src, dst, damage, opaque_regions);
+        };
+        frame.override_default_tex_program(
+            self.programs.texture.clone(),
+            uniforms(&self.clip, to_geo),
+        );
+        let drawn = self.inner.draw(frame, src, dst, damage, opaque_regions);
+        frame.clear_tex_program_override();
+        drawn
+    }
+
+    /// Never a scanout candidate: a plane would show the picture uncut.
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
     }

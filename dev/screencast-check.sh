@@ -43,7 +43,7 @@ cat > "$out/init.lua" <<LUA
 sol.session{systemd=false,autostart=false}
 sol.surface("fixture", {scene="$root/dev/screencast-check/moving.qml", layer="background"})
 LUA
-env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS \
+env -u WAYLAND_SOCKET -u SOLIUM_SESSION_BUS -u SOLIUM_LOGIND_BUS -u SOLIUM_SYSTEM_BUS \
     -u SOLIUM_CAPTURE_FRAMES -u SOLIUM_TRIGGER_AT -u SOLIUM_KEY_AT -u SOLIUM_DRAG_AT \
     SOLIUM_QML=software SOLIUM_LUA_INIT="$out/init.lua" \
     XDG_CONFIG_HOME="$out/config" XDG_STATE_HOME="$out/state" \

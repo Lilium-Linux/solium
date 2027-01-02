@@ -68,6 +68,11 @@ use std::{
 pub(crate) struct SurfaceId(u32);
 
 impl SurfaceId {
+    /// Its number, which no other surface of the session has.
+    pub(crate) const fn number(self) -> u32 {
+        self.0
+    }
+
     /// For tests in other modules, which need an id without a live surface
     /// behind it. Nothing outside a test should be inventing one of these:
     /// [`Surfaces::id_of`] is where they come from.
@@ -79,7 +84,7 @@ impl SurfaceId {
 
 use smithay::{
     output::Output,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
@@ -110,18 +115,6 @@ pub(crate) enum Layer {
     Overlay,
 }
 
-impl Layer {
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        match name {
-            "background" => Some(Self::Background),
-            "bottom" => Some(Self::Bottom),
-            "top" => Some(Self::Top),
-            "overlay" => Some(Self::Overlay),
-            _ => None,
-        }
-    }
-}
-
 /// Which monitors a surface is drawn on, and how big it is there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum On {
@@ -136,7 +129,7 @@ pub(crate) enum On {
     Rect(Rectangle<i32, Logical>),
 }
 
-/// What a script asked for. Carried from Lua to the compositor, so it holds no
+/// What a window manager asked for. Carried to the compositor, so it holds no
 /// rasterisations and can be cloned like every other command.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Declaration {
@@ -335,6 +328,18 @@ impl Declaration {
     }
 }
 
+/// What a popout's surface was opened by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Opened {
+    /// The popout's own number (`qml::popout`).
+    pub(crate) id: u32,
+    /// The surface whose scene it is written in, and the name that speaks
+    /// under.
+    pub(crate) of: SurfaceId,
+    of_name: String,
+    pub(crate) monitor: String,
+}
+
 /// A declaration, plus what has been rasterised for it.
 #[derive(Debug)]
 pub(crate) struct Surface {
@@ -355,6 +360,11 @@ pub(crate) struct Surface {
     /// (`tests::a_scene_that_will_not_load_waits_for_another_scene_file`) or
     /// the configuration is reloaded ([`Self::forget_failures`]).
     failed: HashSet<String>,
+    /// What it is, when it is a `Popout` of another surface's scene.
+    popout: Option<Opened>,
+    /// How many surfaces there are after it in [`Surfaces`], which draws the
+    /// first over the rest of its layer.
+    rank: i32,
     /// Whether the scene file not being there has been reported.
     missing_logged: bool,
     /// What answers for its scene in a state test, which cannot build one
@@ -373,6 +383,8 @@ impl Surface {
             id,
             instances: HashMap::new(),
             failed: HashSet::new(),
+            popout: None,
+            rank: 0,
             missing_logged: false,
             #[cfg(test)]
             stand: None,
@@ -387,6 +399,58 @@ impl Surface {
 
     pub(crate) fn name(&self) -> &str {
         &self.declared.name
+    }
+
+    /// The name Lua hears its scene's actions under: the surface's whose
+    /// scene it is written in, for a popout.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_speaks_as_the_surface_it_is_written_in`.
+    pub(crate) fn speaks_as(&self) -> &str {
+        self.popout
+            .as_ref()
+            .map_or(&self.declared.name, |popout| &popout.of_name)
+    }
+
+    /// What it is, when it is a popout.
+    pub(crate) const fn popout(&self) -> Option<&Opened> {
+        self.popout.as_ref()
+    }
+
+    /// Each instance's monitor and its scene's open popouts.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_opens_beside_its_anchor_and_goes_when_it_closes`.
+    pub(crate) fn popouts(&mut self) -> Vec<(String, crate::qml::popout::Popout)> {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_ref() {
+            return stand.popouts.clone();
+        }
+        let mut open = Vec::new();
+        for (monitor, instance) in &mut self.instances {
+            let popouts = instance.popouts().into_iter();
+            open.extend(popouts.map(|popout| (monitor.clone(), popout)));
+        }
+        open
+    }
+
+    /// How large what is in a popout is.
+    pub(crate) fn popout_size(&self) -> Option<Size<i32, Logical>> {
+        let popout = self.popout.as_ref()?;
+        let instance = self.instances.get(&popout.monitor);
+        instance.map(ShellSurface::root_size)
+    }
+
+    /// Put a popout at `rect`, in compositor coordinates, on its monitor at
+    /// `geometry`. Returns whether that is somewhere else.
+    pub(crate) fn put(
+        &mut self,
+        rect: Rectangle<i32, Logical>,
+        output: &Output,
+        geometry: Rectangle<i32, Logical>,
+    ) -> bool {
+        if self.declared.on == On::Rect(rect) {
+            return false;
+        }
+        self.declared.on = On::Rect(rect);
+        self.take_their_stance(&[(output.clone(), geometry)], None);
+        true
     }
 
     pub(crate) fn layer(&self) -> Layer {
@@ -451,6 +515,67 @@ impl Surface {
         self.instances
             .get(&output.name())
             .map_or(Hit::Nothing, |instance| instance.hit(area, location))
+    }
+
+    /// Whether a `DropArea` of this surface's scene on one monitor is at a
+    /// point.
+    /// `state::tests::real_client::exchange::a_file_dragged_out_of_an_application_is_dropped_in_a_scene`.
+    pub(crate) fn takes_drop(
+        &self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        if !area.to_f64().contains(location) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_ref() {
+            return stand.takes_drop;
+        }
+        self.instances
+            .get(&output.name())
+            .is_some_and(|instance| instance.takes_drop(area, location))
+    }
+
+    /// A drag over this surface's scene on one monitor, with the buttons and
+    /// the modifiers held, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        held: (u32, u32),
+    ) -> bool {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.drags.push((kind, dragged.clone()));
+            return stand.takes_drop;
+        }
+        self.instance_mut(output)
+            .is_some_and(|instance| instance.drag(area, location, kind, dragged, held))
+    }
+
+    /// Two fingers on a touchpad over this surface's scene on one monitor.
+    pub(crate) fn pinch(
+        &mut self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.pinches.push(pinch);
+            return;
+        }
+        if let Some(instance) = self.instance_mut(output) {
+            instance.pinch(area, location, pinch, fingers, time);
+        }
     }
 
     /// The shape this surface's scene on one monitor asks the pointer to be
@@ -573,6 +698,14 @@ impl Surface {
             .collect()
     }
 
+    /// Whether this surface's scene on one monitor shows a `SecretField`
+    /// (#167). `input::tests::a_network_password_is_typed_past_the_scene`.
+    pub(crate) fn has_secret_field(&self, output: &Output) -> bool {
+        self.instances
+            .get(&output.name())
+            .is_some_and(ShellSurface::has_secret_field)
+    }
+
     /// Tell this surface's scene on one monitor one key.
     /// `input::tests::russian_typed_through_the_compositor_reaches_a_hosted_text_field`.
     pub(crate) fn key(&mut self, output: &Output, key: &SceneKey) {
@@ -641,6 +774,73 @@ impl Surface {
         self.instances.contains_key(&output.name())
     }
 
+    /// Each instance's monitor and its scene's regions, `None` for a scene
+    /// nothing changed in since they were last read.
+    /// `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
+    pub(crate) fn read_regions(
+        &mut self,
+        each: &mut dyn FnMut(&str, Option<Vec<crate::qml::region::Region>>),
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            for (monitor, regions) in &mut stand.regions {
+                each(monitor, regions.take());
+            }
+            return;
+        }
+        for (monitor, instance) in &mut self.instances {
+            each(monitor, instance.read_regions());
+        }
+    }
+
+    /// Tell a `Thumbnail` of one instance how large what it pictures is, or
+    /// that it has no picture.
+    /// `state::tests::real_client::thumbnails::a_thumbnail_hears_how_large_its_window_is`.
+    pub(crate) fn set_region_shown(
+        &mut self,
+        monitor: &str,
+        item: u32,
+        of: crate::qml::region::Shown,
+    ) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.shown.push((item, of));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_shown(item, of);
+        }
+    }
+
+    /// Lend a `Thumbnail` of one instance its picture as a texture
+    /// (`crate::lent`).
+    pub(crate) fn set_region_texture(
+        &mut self,
+        monitor: &str,
+        item: u32,
+        buffer: &crate::qml::Target,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) {
+        if let Some(instance) = self.instances.get_mut(monitor)
+            && let Err(err) = instance.set_region_texture(item, buffer, fence)
+        {
+            tracing::warn!(%err, "a window could not be lent to a scene");
+        }
+    }
+
+    /// Tell an item of one instance whether something is drawn behind it.
+    /// `state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`.
+    pub(crate) fn set_region_drawn(&mut self, monitor: &str, item: u32, drawn: bool) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.told.push((item, drawn));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_drawn(item, drawn);
+        }
+    }
+
     /// Every action its scenes asked for since they were last looked at,
     /// each instance's in order, the instances by their monitors' names
     /// (Ruling 15).
@@ -697,6 +897,11 @@ impl Surface {
             .filter(|(output, geometry)| self.area_on(output, *geometry, primary).is_some())
             .map(|(output, _)| output.name())
             .collect();
+        // A popout's scene is made when it is opened and goes with what
+        // opened it (`state::popouts`).
+        if self.popout.is_some() {
+            return;
+        }
         self.instances.retain(|monitor, _| wanted.contains(monitor));
         self.failed.retain(|monitor| wanted.contains(monitor));
         // Asked before Qt is: a file that is not there is not a scene that
@@ -740,6 +945,38 @@ impl Surface {
                     );
                     self.failed.insert(monitor);
                 }
+            }
+        }
+        self.take_their_stance(outputs, primary);
+    }
+
+    /// How high it is drawn: over every surface this is less for.
+    /// `tests::a_surface_is_as_high_as_it_is_drawn`.
+    fn height(&self) -> i32 {
+        /// More than the surfaces of one layer.
+        const LAYER: i32 = 1_000_000;
+        self.declared.layer as i32 * LAYER + self.rank.min(LAYER - 1)
+    }
+
+    /// Tell each instance how high it is drawn and its place on its monitor,
+    /// which a thing that goes from one scene to another goes by.
+    fn take_their_stance(
+        &mut self,
+        outputs: &[(Output, Rectangle<i32, Logical>)],
+        primary: Option<&Output>,
+    ) {
+        let height = self.height();
+        let places: Vec<(String, Rectangle<i32, Logical>)> = outputs
+            .iter()
+            .filter_map(|(output, geometry)| {
+                let area = self.area_on(output, *geometry, primary)?;
+                let place = Rectangle::new(area.loc - geometry.loc, area.size);
+                Some((output.name(), place))
+            })
+            .collect();
+        for (monitor, place) in places {
+            if let Some(instance) = self.instances.get_mut(&monitor) {
+                instance.set_stance(height, place);
             }
         }
     }
@@ -816,6 +1053,22 @@ pub(crate) struct Stand {
     pub(crate) actions: Vec<(String, Json)>,
     /// The shape the scene asks the pointer to be.
     pub(crate) cursor: Option<smithay::input::pointer::CursorIcon>,
+    /// Each monitor's scene's regions, taken once.
+    pub(crate) regions: Vec<(String, Option<Vec<crate::qml::region::Region>>)>,
+    /// What its items were told of what is drawn behind them, in order.
+    pub(crate) told: Vec<(u32, bool)>,
+    /// What its `Thumbnail`s were told that they picture, in order.
+    pub(crate) shown: Vec<(u32, crate::qml::region::Shown)>,
+    /// Whether it is a `DropArea` all over, and every drag it was told.
+    pub(crate) takes_drop: bool,
+    pub(crate) drags: Vec<(
+        crate::qml::exchange::DragKind,
+        crate::qml::exchange::Dragged,
+    )>,
+    /// Its open popouts, and the monitor of each.
+    pub(crate) popouts: Vec<(String, crate::qml::popout::Popout)>,
+    /// What two fingers on a touchpad did over it.
+    pub(crate) pinches: Vec<crate::qml::exchange::Pinch>,
 }
 
 #[cfg(test)]
@@ -831,6 +1084,13 @@ impl Stand {
             grab: None,
             inside: |_| false,
             dismissed: 0,
+            regions: Vec::new(),
+            told: Vec::new(),
+            shown: Vec::new(),
+            takes_drop: false,
+            drags: Vec::new(),
+            popouts: Vec::new(),
+            pinches: Vec::new(),
             hosts: true,
             keyboard: None,
             let_go: 0,
@@ -898,7 +1158,9 @@ impl Surfaces {
         match self.live.iter_mut().find(|each| each.id == id) {
             Some(existing) if existing.declared == declared => Declared::Same,
             Some(existing) if existing.declared.scene != declared.scene => {
+                let rank = existing.rank;
                 *existing = Surface::new(declared, id);
+                existing.rank = rank;
                 Declared::Rebuilt
             }
             Some(existing) => {
@@ -907,9 +1169,107 @@ impl Surfaces {
             }
             None => {
                 self.live.push(Surface::new(declared, id));
+                self.rank();
                 Declared::Added
             }
         }
+    }
+
+    /// Open a popout of `of`'s scene on `monitor`, over every surface there
+    /// is. Its scene is built here; `None`, said once for the popout, when it
+    /// would not load.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_popout_opens_beside_its_anchor_and_goes_when_it_closes`.
+    pub(crate) fn open_popout(
+        &mut self,
+        id: u32,
+        of: SurfaceId,
+        monitor: &str,
+    ) -> Option<SurfaceId> {
+        let from = self.get(of)?;
+        // A name no configuration can declare, and one of as many as were
+        // ever open at once.
+        let free = (0..).map(|slot| format!("\u{1}popout:{slot}"));
+        let name = free
+            .into_iter()
+            .find(|name| !self.live.iter().any(|each| each.name() == name))?;
+        let declared = Declaration {
+            name: name.clone(),
+            scene: PathBuf::from("popout"),
+            layer: Layer::Overlay,
+            on: On::Rect(Rectangle::default()),
+            properties: Properties::default(),
+            interactive: from.declared.interactive,
+            reserve: Edges::default(),
+            outside_click: from.declared.outside_click.clone(),
+            keyboard: from.declared.keyboard,
+        };
+        let popout = Opened {
+            id,
+            of,
+            of_name: from.speaks_as().to_owned(),
+            monitor: monitor.to_owned(),
+        };
+        #[cfg(test)]
+        let stood = from.stand.is_some();
+        let surface_id = self.intern(&name);
+        let mut surface = Surface::new(declared, surface_id);
+        surface.popout = Some(popout);
+        #[cfg(test)]
+        if stood {
+            surface.stand_in(Stand::solid());
+        }
+        if builds_here() {
+            match ShellSurface::for_popout(id, monitor) {
+                Ok(instance) => {
+                    surface.instances.insert(monitor.to_owned(), instance);
+                }
+                Err(err) => {
+                    tracing::error!(?err, monitor, "what is in a Popout would not load");
+                    surface.failed.insert(monitor.to_owned());
+                }
+            }
+        }
+        // The first is drawn over the rest of its layer.
+        self.live.insert(0, surface);
+        self.rank();
+        Some(surface_id)
+    }
+
+    /// Count each surface's place from the last, and have each scene told how
+    /// high that is now: one opened or declared may go under another, or over.
+    /// `tests::a_surface_is_as_high_as_it_is_drawn`.
+    fn rank(&mut self) {
+        for (rank, surface) in self.live.iter_mut().rev().enumerate() {
+            let rank = i32::try_from(rank).unwrap_or(i32::MAX);
+            if rank != surface.rank {
+                surface.rank = rank;
+                let height = surface.height();
+                for instance in surface.instances.values_mut() {
+                    instance.set_height(height);
+                }
+            }
+        }
+    }
+
+    /// Take away the popouts `keep` says no to. Returns whether any went.
+    pub(crate) fn close_popouts(&mut self, mut keep: impl FnMut(&Opened) -> bool) -> bool {
+        let before = self.live.len();
+        self.live
+            .retain(|surface| surface.popout.as_ref().is_none_or(&mut keep));
+        before != self.live.len()
+    }
+
+    /// Whether `id` is a popout opened from `from`, or from one that was.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`.
+    pub(crate) fn opened_from(&self, id: SurfaceId, from: SurfaceId) -> bool {
+        let mut at = id;
+        while let Some(popout) = self.get(at).and_then(Surface::popout) {
+            if popout.of == from {
+                return true;
+            }
+            at = popout.of;
+        }
+        false
     }
 
     /// Take one away, by name. Returns whether there was one.
@@ -974,29 +1334,7 @@ pub(crate) fn find_scene(name: &str) -> Option<PathBuf> {
     own.is_file().then_some(own)
 }
 
-/// One JSON string, quoted and escaped.
-///
-/// The property bag is JSON text and the values in it come from a script,
-/// which means from a user. An unescaped quote in a file name ends the string
-/// early and takes the whole scene with it -- which presents as the surface
-/// silently not existing.
-pub(crate) fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
+pub(crate) use solium_json::json_string;
 
 #[cfg(test)]
 mod tests {
@@ -1145,6 +1483,40 @@ mod tests {
             ]
         );
         assert!(new.changes_from(&new).is_empty());
+    }
+
+    /// **A surface is as high as it is drawn**: over the ones declared after
+    /// it in its layer, under every one of a layer above, and a popout over
+    /// them all, whenever its name was first heard. What a thing that goes
+    /// from one scene to another is drawn by.
+    #[test]
+    fn a_surface_is_as_high_as_it_is_drawn() {
+        let mut surfaces = Surfaces::default();
+        let declare = |surfaces: &mut Surfaces, name: &str, layer| {
+            let path = PathBuf::from("/nonexistent/scene.qml");
+            surfaces.declare(Declaration::for_test(name, path, layer, On::EveryMonitor));
+        };
+        let highest_first = |surfaces: &Surfaces| {
+            let mut all: Vec<_> = surfaces
+                .iter()
+                .map(|each| (-each.height(), each.name().to_owned()))
+                .collect();
+            all.sort();
+            all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        declare(&mut surfaces, "again", Layer::Overlay);
+        declare(&mut surfaces, "bar", Layer::Top);
+        declare(&mut surfaces, "popup", Layer::Overlay);
+        surfaces.remove("again");
+        declare(&mut surfaces, "again", Layer::Overlay);
+        assert_eq!(highest_first(&surfaces), ["popup", "again", "bar"]);
+        let bar = surfaces.named("bar").expect("declared");
+        let menu = surfaces.open_popout(1, bar, "high-1").expect("opens");
+        let menu = surfaces.get(menu).expect("live").name().to_owned();
+        assert_eq!(
+            highest_first(&surfaces),
+            [menu.as_str(), "popup", "again", "bar"]
+        );
     }
 
     /// **A redeclared property reaches the live scene, and the scene is the

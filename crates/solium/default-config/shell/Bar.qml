@@ -11,10 +11,8 @@ import Solium
 Item {
     id: root
 
-    // Written by bar.lua: the battery (taskbar.lua reads it), and which
-    // pop-up the shell shows -- { what, monitor, x, id } -- so its button
-    // looks pressed.
-    property var battery: ({ present: false, percent: 0, status: "" })
+    // Written by bar.lua: which pop-up the shell shows -- { what, monitor,
+    // x, id } -- so its button looks pressed.
     property var popup: ({})
     // The clock put away while the lock's is out of it, and how long it takes
     // to come back as that one lands (bar.lua).
@@ -562,18 +560,11 @@ Item {
             // Battery: a small cell and the percentage.
             BarButton {
                 id: batteryButton
-                visible: root.battery.present
+                visible: typeof Power !== "undefined" && Power.hasBattery
                 width: batteryRow.implicitWidth + 16
-                readonly property bool charging: root.battery.status === "Charging" || root.battery.status === "Full"
-                readonly property color level: root.battery.percent <= 15 && !charging ? "#e5534b" : root.accent
-
-                Timer {
-                    interval: 30000
-                    running: true
-                    repeat: true
-                    triggeredOnStart: true
-                    onTriggered: Solium.send("battery.poll")
-                }
+                readonly property int percent: visible ? Math.round(Power.level * 100) : 0
+                readonly property bool charging: visible && !Power.onBattery
+                readonly property color level: percent <= 15 && !charging ? "#e5534b" : root.accent
 
                 Row {
                     id: batteryRow
@@ -592,7 +583,7 @@ Item {
                             Rectangle {
                                 x: 2.5; y: 2.5
                                 height: parent.height - 5
-                                width: Math.max(1, (parent.width - 5) * root.battery.percent / 100)
+                                width: Math.max(1, (parent.width - 5) * batteryButton.percent / 100)
                                 radius: 1.5
                                 color: batteryButton.level
                             }
@@ -605,7 +596,7 @@ Item {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: (batteryButton.charging ? "⚡" : "") + root.battery.percent + "%"
+                        text: (batteryButton.charging ? "⚡" : "") + batteryButton.percent + "%"
                         color: root.text
                         font { pixelSize: 12; family: root.font }
                     }

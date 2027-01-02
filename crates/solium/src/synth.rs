@@ -114,6 +114,27 @@ impl PointerButtonEvent<Synthetic> for Button {
     }
 }
 
+/// A mouse moved and a button pressed, for the test of which events ask for a
+/// frame: `crate::tty::tests::a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does`.
+#[cfg(test)]
+pub(crate) fn events_for_test() -> [InputEvent<Synthetic>; 2] {
+    [
+        InputEvent::PointerMotion {
+            event: Motion {
+                delta: (1.0, 0.0).into(),
+                time: 0,
+            },
+        },
+        InputEvent::PointerButton {
+            event: Button {
+                button: 0x110,
+                state: ButtonState::Pressed,
+                time: 0,
+            },
+        },
+    ]
+}
+
 /// One key going down or up, by xkb keycode, the shape both real backends
 /// report.
 #[derive(Debug)]
@@ -146,7 +167,6 @@ impl KeyboardKeyEvent<Synthetic> for Key {
 
 /// One scroll: a wheel's turn, in v120 steps on each axis, or a touchpad's,
 /// which has no steps.
-#[cfg(test)]
 #[derive(Debug)]
 pub(crate) struct Axis {
     /// The steps on each axis, from a wheel; a touchpad sends none.
@@ -157,7 +177,6 @@ pub(crate) struct Axis {
     time: u64,
 }
 
-#[cfg(test)]
 impl Event<Synthetic> for Axis {
     fn time(&self) -> u64 {
         self.time
@@ -167,7 +186,6 @@ impl Event<Synthetic> for Axis {
     }
 }
 
-#[cfg(test)]
 impl smithay::backend::input::PointerAxisEvent<Synthetic> for Axis {
     fn amount(&self, axis: smithay::backend::input::Axis) -> Option<f64> {
         Some(match axis {
@@ -243,10 +261,7 @@ impl smithay::backend::input::TouchCancelEvent<Synthetic> for Touch {}
 impl InputBackend for Synthetic {
     type Device = SynthDevice;
     type KeyboardKeyEvent = Key;
-    #[cfg(test)]
     type PointerAxisEvent = Axis;
-    #[cfg(not(test))]
-    type PointerAxisEvent = UnusedEvent;
     type PointerButtonEvent = Button;
     type PointerMotionEvent = Motion;
     type PointerMotionAbsoluteEvent = UnusedEvent;
@@ -269,6 +284,54 @@ impl InputBackend for Synthetic {
     type TabletToolButtonEvent = UnusedEvent;
     type SwitchToggleEvent = UnusedEvent;
     type SpecialEvent = UnusedEvent;
+}
+
+/// A program's motion, button, scroll and key (`crate::programs`), its times
+/// in the milliseconds the protocols count in.
+pub(crate) fn motion(delta: Point<f64, Logical>, ms: u32) -> InputEvent<Synthetic> {
+    InputEvent::PointerMotion {
+        event: Motion {
+            delta,
+            time: u64::from(ms) * 1000,
+        },
+    }
+}
+
+pub(crate) fn button(button: u32, state: ButtonState, ms: u32) -> InputEvent<Synthetic> {
+    InputEvent::PointerButton {
+        event: Button {
+            button,
+            state,
+            time: u64::from(ms) * 1000,
+        },
+    }
+}
+
+pub(crate) fn scroll(
+    amount: (f64, f64),
+    v120: Option<(f64, f64)>,
+    source: smithay::backend::input::AxisSource,
+    ms: u32,
+) -> InputEvent<Synthetic> {
+    InputEvent::PointerAxis {
+        event: Axis {
+            v120,
+            amount,
+            source,
+            time: u64::from(ms) * 1000,
+        },
+    }
+}
+
+/// `code` is evdev's, as the protocol has it.
+pub(crate) fn key_event(code: u32, state: KeyState, ms: u32) -> InputEvent<Synthetic> {
+    InputEvent::Keyboard {
+        event: Key {
+            code: code.saturating_add(8).into(),
+            state,
+            time: u64::from(ms) * 1000,
+        },
+    }
 }
 
 /// A drag, run through the real input path from press to release.
@@ -555,7 +618,7 @@ pub(crate) fn key(
     true
 }
 
-fn current(state: &Solium) -> Point<f64, Logical> {
+pub(crate) fn current(state: &Solium) -> Point<f64, Logical> {
     state
         .seat
         .get_pointer()

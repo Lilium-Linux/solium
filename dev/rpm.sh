@@ -94,6 +94,8 @@ git -C "$root" archive --format=tar.gz --prefix="solium-$version/" \
     -o "$topdir/SOURCES/solium-$version.tar.gz" HEAD
 install -m755 "$built" "$topdir/SOURCES/solium"
 install -m755 "$root/target/install/release/solium-auth" "$topdir/SOURCES/solium-auth"
+install -m755 "$root/target/install/release/solium-lua" "$topdir/SOURCES/solium-lua"
+install -m755 "$root/target/install/release/solium-mcp" "$topdir/SOURCES/solium-mcp"
 
 log="$topdir/rpmbuild.log"
 echo "packaging solium $version with rpmbuild (log: $log)..."

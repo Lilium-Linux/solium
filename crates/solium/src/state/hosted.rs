@@ -120,6 +120,7 @@ impl Solium {
                 self.redraw = true;
                 self.trigger_relayout();
             }
+            self.settle_popouts();
             self.settle_grabs();
             self.settle_keyboard();
             self.settle_actions();
@@ -317,22 +318,33 @@ impl Solium {
     /// A motion that does not move the pointer, giving it to `focus`.
     /// `state::tests::real_client::reflow_on_close::hosted::a_grab_suspends_a_pointer_lock_and_the_lock_comes_back_after`,
     /// `state::tests::real_client::reflow_on_close::hosted::a_swallowed_outside_press_gives_the_pointer_back_to_the_window_under_it`.
-    fn motion_in_place(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
+    pub(crate) fn motion_in_place(&mut self, focus: Option<(WlSurface, Point<f64, Logical>)>) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         let location = pointer.current_location();
         let time = u32::try_from(self.clock.now().as_millis()).unwrap_or(u32::MAX);
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
+        let over = focus.as_ref().map(|(surface, _)| surface.clone());
+        self.carry_over(over.as_ref(), None, |state| {
+            pointer.motion(
+                state,
+                focus,
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+        });
         pointer.frame(self);
+    }
+
+    /// End the session, as a script's `quit` and a scene's `Session.logOut()`
+    /// do: the backend stops at its next look, and what the session started
+    /// is stopped with it (`session.rs`).
+    /// `services::system::tests::logging_out_is_solium_ending`.
+    pub(crate) fn log_out(&mut self) {
+        self.request = Some(crate::state::Request::Quit);
     }
 
     /// Hand every action the scenes queued to the `surface` listeners, scene
@@ -369,6 +381,8 @@ impl Solium {
                     &data,
                     crate::services::notifications::Origin::Scene,
                 )
+            } else if let Some(which) = crate::services::system::Which::of(&action) {
+                crate::services::system::act(self, which, &action, &data)
             } else {
                 Err("unknown-service")
             };
@@ -379,10 +393,14 @@ impl Solium {
         let mut asked = Vec::new();
         for surface in self.surfaces.iter_mut() {
             for (action, data) in surface.take_actions() {
-                asked.push((surface.name().to_owned(), action, data));
+                asked.push((surface.speaks_as().to_owned(), action, data));
             }
         }
+        asked.extend(self.window_scene_actions());
         for (name, action, data) in asked {
+            // At debug, which scene asks what: one that sends an action a
+            // frame is a round trip to the window manager a frame.
+            tracing::debug!(surface = name, action, "a scene's action");
             let snapshot = self.snapshot();
             let Some(mut scripts) = self.scripts.take() else {
                 return;
@@ -391,6 +409,8 @@ impl Solium {
             self.scripts = Some(scripts);
             self.apply(outcome);
         }
+        // After them, so what a scene sent and then asked about is done.
+        self.settle_asks();
     }
 
     /// One of the compositor's verbs, as the command that does it, or why it
@@ -524,7 +544,7 @@ impl Solium {
             | "windows.minimize" | "windows.unminimize" => {}
             _ => {
                 if self.unknown_actions.insert(action.to_owned()) {
-                    tracing::warn!(action, "sol.act: no such action");
+                    tracing::warn!(action, "act: no such action");
                 }
                 return Err("unknown-action");
             }
@@ -582,17 +602,49 @@ impl Solium {
         if self.scene_press.is_some() {
             return false;
         }
-        let Some(grab) = self.hosted_grab.clone() else {
+        let Some((grab, _)) = self.grab_at(location) else {
             return false;
         };
+        let at = self
+            .on_scene(grab.surface, &grab.output, grab.area, location)
+            .map_or(location, |on| on.at);
         if let Some(surface) = self.surfaces.get_mut(grab.surface) {
-            surface.deliver(&grab.output, grab.area, location, event);
+            surface.deliver(&grab.output, grab.area, at, event);
         }
         if event.kind == PointerKind::Motion {
             self.scene_hover_seen = Some((grab.surface, grab.output));
         }
         self.redraw = true;
         true
+    }
+
+    /// The grab held and whether `location` is inside it; where a popout
+    /// opened from its scene is, that popout in its place, which is inside it
+    /// too.
+    /// `state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`.
+    pub(crate) fn grab_at(&self, location: Point<f64, Logical>) -> Option<(HostedGrab, bool)> {
+        let grab = self.hosted_grab.as_ref()?;
+        // The one on top, which is the first.
+        for surface in self.surfaces.iter() {
+            let id = surface.id();
+            if !self.surfaces.opened_from(id, grab.surface) {
+                continue;
+            }
+            let Some(popout) = self.popout_drawn(id) else {
+                continue;
+            };
+            if popout.area.to_f64().contains(location) {
+                return Some((popout, true));
+            }
+        }
+        let at = self
+            .on_scene(grab.surface, &grab.output, grab.area, location)
+            .map_or(location, |on| on.at);
+        let inside = self
+            .surfaces
+            .get(grab.surface)
+            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, at));
+        Some((grab.clone(), inside))
     }
 
     /// A button while a grab is held, or the release of a press the
@@ -618,18 +670,17 @@ impl Solium {
         if !pressed || self.scene_press.is_some() {
             return GrabRoute::NoGrab;
         }
-        let Some(grab) = self.hosted_grab.clone() else {
+        let Some((grab, inside)) = self.grab_at(location) else {
             return GrabRoute::NoGrab;
         };
-        let inside = self
-            .surfaces
-            .get(grab.surface)
-            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, location));
+        let at = self
+            .on_scene(grab.surface, &grab.output, grab.area, location)
+            .map_or(location, |on| on.at);
         if inside {
             match event {
                 Some(event) => {
                     if let Some(surface) = self.surfaces.get_mut(grab.surface) {
-                        surface.deliver(&grab.output, grab.area, location, event);
+                        surface.deliver(&grab.output, grab.area, at, event);
                     }
                     self.scene_press = Some(ScenePress {
                         surface: grab.surface,
@@ -832,8 +883,10 @@ impl Solium {
 
     /// Whether a scene holds the keys: a hosted surface's holding the
     /// keyboard (Ruling 14), or a window frame's holding a grab (#417).
-    fn holds_keys(&self) -> bool {
-        self.hosted_keyboard.is_some() || self.decorations.holding.is_some()
+    pub(crate) fn holds_keys(&self) -> bool {
+        self.hosted_keyboard.is_some()
+            || self.decorations.holding.is_some()
+            || self.focused_window_scene().is_some()
     }
 
     /// One key to the scene that holds the keys, whichever that is.
@@ -849,6 +902,14 @@ impl Solium {
                 .and_then(crate::pane::Pane::decoration_mut)
         {
             decoration.key(key);
+        } else if self.decorations.holding.is_none()
+            && let Some(pane) = self.focused_window_scene()
+            && let Some(scene) = self
+                .panes
+                .get_mut(pane)
+                .and_then(crate::pane::Pane::scene_mut)
+        {
+            scene.key(key);
         }
     }
 
@@ -860,6 +921,7 @@ impl Solium {
     /// `state::tests::real_client::reflow_on_close::hosted::clicking_a_window_ends_the_shells_hold`,
     /// `state::tests::real_client::reflow_on_close::hosted::a_window_closed_while_the_shell_holds_the_keyboard_is_not_given_it_back`.
     pub(crate) fn end_keyboard_hold(&mut self, give_back: bool) {
+        self.compose.reset();
         let Some(held) = self.hosted_keyboard.take() else {
             return;
         };

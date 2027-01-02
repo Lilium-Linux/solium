@@ -1,5 +1,5 @@
 //! A hosted QML scene: one file the compositor draws. Every surface a script
-//! declares with `sol.surface` is one — the wallpaper, the tweaks panel and a
+//! declares with `surface` is one — the wallpaper, the tweaks panel and a
 //! hosted shell among them — and so is the scene a launched window shows
 //! until its application draws.
 //!
@@ -28,7 +28,7 @@ use smithay::{
                 Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
             },
-            gles::GlesRenderer,
+            gles::{GlesRenderer, GlesTexture},
         },
     },
     utils::{Logical, Point, Rectangle, Size, Transform},
@@ -166,7 +166,7 @@ pub(crate) struct ShellSurface {
     /// [`Self::failing`] says on the software path. The GPU path keeps its
     /// own, in [`Gpu`].
     failing: bool,
-    /// The monitor the scene is hosted on, for a `sol.surface` instance; `None`
+    /// The monitor the scene is hosted on, for a `surface` instance; `None`
     /// for the loading window's scene.
     /// `scripted::tests::a_surface_instance_is_hosted_on_its_monitor`.
     monitor: Option<String>,
@@ -174,7 +174,14 @@ pub(crate) struct ShellSurface {
     /// as one (`qml::Scene::for_lock`).
     lock: bool,
     newest: Option<SystemTime>,
+    /// How high it is drawn and where its monitor has it begin.
+    stance: (i32, Rectangle<i32, Logical>),
     checked: Duration,
+    /// How many device pixels it is drawn higher than it is, for what is
+    /// lifted out of it (`qml::flight`).
+    strip: i32,
+    /// [`Self::sheet`].
+    sheet: crate::clip::Sheet,
     /// The last hit asked of the scene.
     /// `tests::a_cached_hit_follows_the_scene_once_qt_has_run`.
     hit_cache: std::cell::Cell<Option<CachedHit>>,
@@ -232,6 +239,32 @@ impl ShellSurface {
     /// `scripted::tests::a_surface_instance_is_hosted_on_its_monitor`.
     pub(crate) fn hosted(source: PathBuf, properties: &str, monitor: &str) -> Result<Self> {
         Self::with_monitor(source, properties, Some(monitor))
+    }
+
+    /// What is in the popout `id`, on `monitor` (`qml::popout`). Its scene is
+    /// written in another, so no file of its own is watched.
+    pub(crate) fn for_popout(id: u32, monitor: &str) -> Result<Self> {
+        qml::start()?;
+        let scene = qml::Scene::for_popout(id, monitor)?;
+        Ok(Self::around(
+            scene,
+            PathBuf::from("popout"),
+            Some(""),
+            "{}",
+            Some(monitor),
+            None,
+        ))
+    }
+
+    /// Its scene's open popouts.
+    pub(crate) fn popouts(&mut self) -> Vec<crate::qml::popout::Popout> {
+        self.scene.popouts()
+    }
+
+    /// How large its root item is, in whole logical pixels.
+    pub(crate) fn root_size(&self) -> Size<i32, Logical> {
+        let (width, height) = self.scene.root_size();
+        Size::from((width, height)).to_i32_ceil()
     }
 
     /// One of Solium's own lock's scenes, from `source`, on `monitor`
@@ -307,7 +340,10 @@ impl ShellSurface {
             monitor: monitor.map(str::to_owned),
             lock: false,
             newest,
+            stance: (0, Rectangle::default()),
             checked: Duration::ZERO,
+            strip: 0,
+            sheet: ((1, 1).into(), false),
             hit_cache: std::cell::Cell::new(None),
             scene_reserve: SceneReserve::default(),
         }
@@ -351,6 +387,44 @@ impl ShellSurface {
         self.scene.touch_event(local.x, local.y, event);
     }
 
+    /// Whether a `DropArea` of the scene is at a point in compositor
+    /// coordinates.
+    pub(crate) fn takes_drop(
+        &self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene.takes_drop(local.x, local.y)
+    }
+
+    /// A drag over the scene, and whether it is taken there.
+    pub(crate) fn drag(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        kind: crate::qml::exchange::DragKind,
+        dragged: &crate::qml::exchange::Dragged,
+        (buttons, modifiers): (u32, u32),
+    ) -> bool {
+        let local = location - area.loc.to_f64();
+        self.scene
+            .drag(local.x, local.y, kind, dragged, buttons, modifiers)
+    }
+
+    /// Two fingers on a touchpad over the scene.
+    pub(crate) fn pinch(
+        &mut self,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+        pinch: crate::qml::exchange::Pinch,
+        fingers: u32,
+        time: u64,
+    ) {
+        let local = location - area.loc.to_f64();
+        self.scene.pinch(local.x, local.y, pinch, fingers, time);
+    }
+
     /// What the scene claims at a point in compositor coordinates. One item
     /// walk per point until Qt next runs: the press, the pointer's shape and
     /// the cursor's every-frame check all ask, and a still pointer is walked
@@ -373,6 +447,11 @@ impl ShellSurface {
             hit,
         }));
         hit
+    }
+
+    /// Whether the scene shows a `SecretField`.
+    pub(crate) fn has_secret_field(&self) -> bool {
+        self.scene.has_secret_field()
     }
 
     /// The `SecretKeypad` key at a point in compositor coordinates, of the
@@ -420,6 +499,46 @@ impl ShellSurface {
 
     pub(crate) fn scene_reserve(&self) -> SceneReserve {
         self.scene_reserve
+    }
+
+    /// The scene's regions, when anything in it changed since they were last
+    /// read. `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`.
+    pub(crate) fn read_regions(&mut self) -> Option<Vec<crate::qml::region::Region>> {
+        self.scene.read_regions()
+    }
+
+    /// Tell a `Thumbnail` how large what it pictures is, or that it has none.
+    pub(crate) fn set_region_shown(&mut self, item: u32, of: crate::qml::region::Shown) {
+        self.scene.set_region_shown(item, of);
+    }
+
+    /// Lend a `Thumbnail` its picture as a texture.
+    pub(crate) fn set_region_texture(
+        &mut self,
+        item: u32,
+        buffer: &crate::qml::Target,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) -> anyhow::Result<()> {
+        self.scene.set_region_texture(item, buffer, fence)
+    }
+
+    /// How high it is drawn over the others of its monitor, and its place on
+    /// the monitor; kept for the scene a reload builds.
+    /// `qml::morph::tests::a_thing_lands_where_its_scene_begins`.
+    pub(crate) fn set_stance(&mut self, height: i32, place: Rectangle<i32, Logical>) {
+        self.stance = (height, place);
+        self.scene.set_stance(height, place);
+    }
+
+    /// [`Self::set_stance`], its place as it was.
+    pub(crate) fn set_height(&mut self, height: i32) {
+        self.set_stance(height, self.stance.1);
+    }
+
+    /// Tell an item whether something is drawn behind it.
+    /// `qml::region::tests::an_item_is_told_whether_its_material_is_drawn`.
+    pub(crate) fn set_region_drawn(&mut self, item: u32, drawn: bool) {
+        self.scene.set_region_drawn(item, drawn);
     }
 
     /// What the scene says of its grabs since it was last asked.
@@ -566,6 +685,8 @@ impl ShellSurface {
         ) {
             Ok(scene) => {
                 self.scene = scene;
+                self.strip = 0;
+                self.scene.set_stance(self.stance.0, self.stance.1);
                 self.hit_cache.set(None);
                 self.backing = match self.backing {
                     Backing::Memory { .. } => Backing::Memory {
@@ -636,7 +757,9 @@ impl ShellSurface {
         alpha: f32,
         raster: Raster,
     ) -> Drawn {
-        let (size, position) = raster.over(laid_out, drawn);
+        let (own, position) = raster.over(laid_out, drawn);
+        // With what is lifted out of it under it, which is not drawn here.
+        let size = (own.0, own.1 + self.strip);
         #[expect(clippy::cast_possible_truncation, reason = "a scene on this screen")]
         let drawn_size: Size<i32, Logical> =
             (drawn.size.w.round() as i32, drawn.size.h.round() as i32).into();
@@ -652,13 +775,14 @@ impl ShellSurface {
         Drawn::drawing(self, |this| {
             // Two fields of one struct, borrowed at once: the scene is what
             // renders and the backing is what holds the result.
+            let strip = this.strip;
             let Self { scene, backing, .. } = this;
             match backing {
-                Backing::Gpu(gpu) => gpu
-                    .element(
+                Backing::Gpu(gpu) => {
+                    let (element, texture) = gpu.element_above(
                         scene,
                         renderer,
-                        size,
+                        (size, strip),
                         scale,
                         Placement {
                             position,
@@ -666,10 +790,12 @@ impl ShellSurface {
                             alpha,
                             kind: Kind::Unspecified,
                         },
-                    )
-                    .map(Element::Screen),
+                    )?;
+                    this.sheet = texture;
+                    Some(Element::Screen(element))
+                }
                 Backing::Memory { .. } => this
-                    .in_memory(renderer, drawn_size, alpha, (scale, position), size)
+                    .in_memory(renderer, drawn_size, alpha, (scale, position), (size, own))
                     .map(Element::Chrome),
             }
         })
@@ -684,6 +810,88 @@ impl ShellSurface {
         self.scene.resize(size.0, size.1, scale);
     }
 
+    /// What the last element was drawn from.
+    pub(crate) const fn sheet(&self) -> crate::clip::Sheet {
+        self.sheet
+    }
+
+    /// Whether the thing `name` is at an item of this scene (or, with no name,
+    /// of a scene that is a window), and the parts in it.
+    /// `qml::flight::tests::a_lifted_item_is_drawn_under_the_scene_and_not_in_it`.
+    pub(crate) fn flight_parts(&mut self, name: &str) -> Option<Vec<String>> {
+        self.scene.flight_parts(name)
+    }
+
+    /// Lift the end `name` and the `parts` in it out of the scene, which is
+    /// laid out at `size` and drawn at `scale`, until [`Self::put_back`].
+    pub(crate) fn lift(
+        &mut self,
+        (name, parts): (&str, &[String]),
+        size: Size<i32, Logical>,
+        scale: f64,
+    ) -> Vec<qml::flight::Lifted> {
+        let own = Raster::at(scale).pixels(size);
+        // Where its items are at this size: a window that opens has not been
+        // drawn yet.
+        self.lay_out((own.0, own.1 + self.strip), scale);
+        let (lifted, strip) = self.scene.lift((name, parts), own, scale);
+        self.strip = strip;
+        lifted
+    }
+
+    /// Everything lifted out of it back in its own place.
+    pub(crate) fn put_back(&mut self) {
+        self.scene.put_back();
+        self.strip = 0;
+    }
+
+    /// How much of its window is out of the item it comes from.
+    pub(crate) fn set_way(&mut self, way: f64, flying: bool) {
+        self.scene.set_way(way, flying);
+    }
+
+    /// The whole picture as a texture, with what is lifted out of it, drawn
+    /// now if it has changed: its size in pixels too. Between frames, as
+    /// every draw of a scene is.
+    pub(crate) fn picture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Logical>,
+        scale: f64,
+    ) -> Option<(GlesTexture, (i32, i32))> {
+        use smithay::backend::renderer::{ImportMem as _, Texture as _};
+        let own = Raster::at(scale).pixels(size);
+        let whole = (own.0, own.1 + self.strip);
+        if let Backing::Gpu(gpu) = &mut self.backing {
+            let sampled = gpu.sample(&mut self.scene, renderer, whole, scale)?;
+            let held = sampled.texture.size();
+            return Some((sampled.texture.clone(), (held.w, held.h)));
+        }
+        // The CPU's picture, uploaded: what it is drawn from in its own place
+        // keeps its buffer.
+        self.lay_out(whole, scale);
+        let rendered = self.scene.render().ok()?;
+        let changed = rendered.changed;
+        let row = usize::try_from(whole.0).ok()? * 4;
+        let high = usize::try_from(whole.1).ok()?;
+        let mut pixels = Vec::with_capacity(row * high);
+        for line in rendered.pixels.chunks(rendered.stride).take(high) {
+            pixels.extend_from_slice(line.get(..row)?);
+        }
+        if pixels.len() < row * high {
+            return None;
+        }
+        let texture = renderer
+            .import_memory(&pixels, Fourcc::Argb8888, whole.into(), false)
+            .inspect_err(|err| tracing::warn!(?err, "could not upload a lifted item"))
+            .ok()?;
+        // What it has in its own place is older than this.
+        if changed && let Backing::Memory { size, .. } = &mut self.backing {
+            *size = (0, 0);
+        }
+        Some((texture, whole))
+    }
+
     /// The software path, unchanged: Qt rasterises into a `QImage` at
     /// `scale` and the compositor uploads it, placed at `position`
     /// ([`Raster::over`]).
@@ -693,7 +901,7 @@ impl ShellSurface {
         drawn: Size<i32, Logical>,
         alpha: f32,
         (scale, position): (f64, (f64, f64)),
-        size: (i32, i32),
+        (size, own): ((i32, i32), (i32, i32)),
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
         self.lay_out(size, scale);
 
@@ -746,13 +954,14 @@ impl ShellSurface {
             }
         }
 
+        self.sheet = (size.into(), false);
         // `src` is the whole buffer in its own pixels and `drawn` is the
         // logical destination, which the target's scale then takes to its
         // pixels: exactly these on a monitor, fewer in an xray cut below
         // scale 1 (`Raster`), and the window's presented size for a scene
         // standing in for one (`Self::element_over`). The position is
         // physical, in the target.
-        let source = Rectangle::from_size((f64::from(size.0), f64::from(size.1)).into());
+        let source = Rectangle::from_size((f64::from(own.0), f64::from(own.1)).into());
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             position,

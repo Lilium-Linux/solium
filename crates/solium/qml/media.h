@@ -60,6 +60,8 @@ class SoliumMediaPlayer : public SoliumRow
     Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY changed)
     Q_PROPERTY(bool canSeek READ canSeek NOTIFY changed)
     Q_PROPERTY(bool canControl READ canControl NOTIFY changed)
+    /* The ids of its windows, as `Windows` has them. */
+    Q_PROPERTY(QVariantList windows READ windows NOTIFY changed)
 public:
     using SoliumRow::SoliumRow;
     bool isPresent() const { return present; }
@@ -92,6 +94,7 @@ public:
     bool canGoPrevious() const { return value("canGoPrevious").toBool(); }
     bool canSeek() const { return value("canSeek").toBool(); }
     bool canControl() const { return value("canControl").toBool(); }
+    QVariantList windows() const { return value("windows").toList(); }
     void announce() override
     {
         emit changed();

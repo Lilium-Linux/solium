@@ -24,12 +24,20 @@
 //! behind the C ABI.
 
 pub(crate) mod buffers;
+pub(crate) mod data;
+pub(crate) mod drag;
+pub(crate) mod exchange;
+pub(crate) mod flight;
 pub(crate) mod hosted;
 pub(crate) mod keys;
+mod morph;
 pub(crate) mod paint;
 pub(crate) mod pointer;
+pub(crate) mod popout;
+pub(crate) mod region;
 pub(crate) mod renderer;
 mod target;
+pub(crate) use target::Target;
 pub(crate) mod wake;
 
 /// The largest a scene may be, per side.
@@ -39,6 +47,7 @@ pub(crate) mod wake;
 /// `decoration::canvas` is where an absurd number is first turned into a size,
 /// and it is the one place that can decline it before either path allocates —
 /// the software path has no [`target::allocate`] to refuse it.
+pub(crate) use morph::along;
 pub(crate) use target::MAX_SIDE;
 
 use std::{
@@ -186,6 +195,8 @@ mod ffi {
         pub(super) fn solium_qml_census_walks() -> u64;
         #[cfg(test)]
         pub(super) fn solium_qml_census_classes_found() -> c_int;
+        #[cfg(test)]
+        pub(super) fn solium_qml_property_lookups() -> u64;
         pub(super) fn solium_qml_scene_pointer(
             scene: *mut Scene,
             x: c_double,
@@ -348,6 +359,7 @@ fn import_path_for_qt() -> Result<CString> {
 
 #[expect(unsafe_code, reason = "calling into the Qt host")]
 fn start_with(gpu: bool) -> Result<()> {
+    morph::start();
     let path = import_path_for_qt()?;
 
     // Which scene graph this process came up on, decided once. Qt fixes that
@@ -392,6 +404,14 @@ static ALLOCATOR: OnceLock<GbmDevice<DrmDeviceFd>> = OnceLock::new();
 /// Hand the compositor's GBM device to the scenes. First caller wins.
 pub(crate) fn set_allocator(gbm: GbmDevice<DrmDeviceFd>) {
     let _ = ALLOCATOR.set(gbm);
+}
+
+/// A buffer the compositor draws into and a scene reads (`crate::lent`), or
+/// `None` where there are none.
+pub(crate) fn shared_buffer(width: i32, height: i32) -> Option<Target> {
+    target::allocate(allocator()?, width, height)
+        .inspect_err(|err| tracing::warn!(%err, "no buffer to lend a scene a window in"))
+        .ok()
 }
 
 /// The device scene buffers come from, or `None` on a backend that has none.
@@ -735,7 +755,7 @@ fn render_node() -> Option<PathBuf> {
 /// eglfs does not *need* master and cannot take one by asking. The kernel gives
 /// it away implicitly, to whoever opens the card node while nobody holds it —
 /// and Qt starts here, which on the hardware backend is before `open_gpu`: the
-/// scripts load first, and a `sol.surface` in a user's configuration builds a
+/// scripts load first, and a `surface` in a user's configuration builds a
 /// scene, which starts Qt. Qt's fd becomes master, logind's `SetMaster` then
 /// returns `EBUSY`, and the only thing said out loud about it is Smithay's
 /// `unable to become drm master`, which `tty.rs` correctly documents as benign
@@ -1003,6 +1023,7 @@ pub(crate) fn tick(elapsed: Duration) {
     // SAFETY: the host is started before any scene exists, and this touches
     // only process-global state.
     unsafe { ffi::solium_qml_tick(millis) }
+    morph::step(elapsed);
     note_the_clock();
 }
 
@@ -1636,6 +1657,16 @@ impl Scene {
         unsafe { ffi::solium_qml_scene_animating(self.scene, still) != 0 }
     }
 
+    /// The scene is not asked whether it moves this pass: a Transition seen
+    /// running is forgotten, since one that ended while nobody looked would
+    /// have its next run judged by the old one's start, and be called stuck.
+    /// `wake::tests::a_transition_not_asked_about_is_forgotten`.
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn animation_unasked(&self) {
+        // SAFETY: `self.scene` is non-null for the lifetime of `self`.
+        let _nothing = unsafe { ffi::solium_qml_scene_animating(self.scene, 1) };
+    }
+
     /// Keep the scene but stop it ticking, or start it again: its running
     /// Timers stopped and root animations paused, to start again when it is
     /// shown, and its changes asking for no frame. A native lock's scenes
@@ -1645,6 +1676,15 @@ impl Scene {
     pub(crate) fn set_quiet(&mut self, quiet: bool) {
         // SAFETY: `self.scene` is non-null for the lifetime of `self`.
         unsafe { ffi::solium_qml_scene_set_quiet(self.scene, c_int::from(quiet)) }
+    }
+
+    /// How many times a property's name has been looked up to read it, in this
+    /// process. `wake::tests::a_property_is_looked_for_once_and_read_every_time`.
+    #[cfg(test)]
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn property_lookups_for_test() -> u64 {
+        // SAFETY: reads one counter of the host's.
+        unsafe { ffi::solium_qml_property_lookups() }
     }
 
     /// How many scenes the census has walked in this process: what

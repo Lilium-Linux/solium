@@ -1,0 +1,11 @@
+# The curve: the window bent round a cylinder, its edges toward you or away,
+# and held so. Geometry in three dimensions: `curve.vert` answers each point's
+# depth, and Solium projects it.
+api = 2
+duration = 420
+easing = "inOutCubic"
+grid = { along = 32, across = 1 }
+mesh = "curve.vert"
+
+[params]
+amount = { default = 40, min = -170, max = 170 }   # how much of a circle it is bent into, in degrees; below 0 its middle comes forward

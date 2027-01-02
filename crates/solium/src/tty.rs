@@ -36,7 +36,7 @@ use smithay::{
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
         },
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::{Event as _, InputEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
@@ -46,7 +46,9 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
-            EventLoop, LoopHandle, LoopSignal,
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode as Polled, PostAction,
+            RegistrationToken,
+            generic::Generic,
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as _, Mode as DrmMode, ModeTypeFlags, connector, crtc},
@@ -59,7 +61,10 @@ use smithay::{
 };
 
 use smithay::backend::allocator::format::FormatSet;
-use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::{
+    wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Presented,
+    wayland_server::backend::GlobalId,
+};
 
 use crate::{
     power::{self, Lit, Step},
@@ -68,11 +73,9 @@ use crate::{
     state::{ClientState, Request, Solium},
 };
 
-/// What we ask the display for, in order of preference.
-const COLOR_FORMATS: [smithay::backend::allocator::Fourcc; 2] = [
-    smithay::backend::allocator::Fourcc::Argb8888,
-    smithay::backend::allocator::Fourcc::Xrgb8888,
-];
+mod cards;
+mod gamma;
+mod hdr;
 
 /// Each frame's user data is the lock it was built under, if any
 /// ([`Solium::lock_frame`]): `frame_submitted` hands back the user data of the
@@ -98,6 +101,16 @@ pub(crate) fn probe() -> Result<()> {
         .ok_or_else(|| anyhow!("no GPU on seat {seat}"))?;
     println!("seat        {seat}");
     println!("primary gpu {}", primary.display());
+    let cards = udev::all_gpus(&seat).unwrap_or_default();
+    for card in cards::all(&cards, std::path::Path::new("/sys/class/drm")) {
+        println!(
+            "  {} ({}){}{}",
+            card.path.display(),
+            card.driver,
+            if card.connected.is_empty() { "" } else { ": " },
+            card.connected.join(", ")
+        );
+    }
 
     // Deliberately *not* Smithay's `DrmDevice`: constructing one asks to become
     // DRM master, and on drop tries to restore modesetting state it never owned
@@ -160,6 +173,7 @@ pub(crate) fn probe() -> Result<()> {
                 )
             ),
         );
+        println!("    {}", State::said_by(&card, *handle));
         // Every mode it offers, in the form `mode` in the configuration takes,
         // because knowing what to write there is the whole reason to ask. One
         // line per resolution with its rates beside it: a monitor advertises
@@ -347,7 +361,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     tracing::info!(seat = seat_name, "session acquired");
 
     let mut solium = Solium::new(display_handle.clone());
+    solium.compose.read();
     solium.socket_name = start_socket(&mut event_loop, display)?;
+    crate::wm::link::set_wayland_socket(std::ffi::OsStr::new(&solium.socket_name));
 
     let loop_handle = event_loop.handle();
     solium.explicit_sync.sender = Some(crate::explicit_sync::install(
@@ -356,14 +372,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     )?);
     let x11_coming = crate::xwayland::start(&loop_handle, &display_handle);
 
-    let config = Scripts::config_path();
-    let scripts = match Scripts::load(&config) {
-        Ok(scripts) => Some(scripts),
-        Err(err) => {
-            tracing::error!(?err, config = %config.display(), "no scripts loaded");
-            None
-        }
-    };
+    let scripts = solium.first_scripts(crate::wm::Which::Chosen);
     // Here, with the configuration read and nothing drawn yet: every scene is
     // built after this, and one built undecided would start Qt on software.
     // See `qml::renderer::an_undecided_process_is_software`.
@@ -376,6 +385,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     // already bound. See `session.rs` and its tests.
     let settings = scripts.as_ref().map(Scripts::session).unwrap_or_default();
     signals.stop_timeout(settings.stop_timeout);
+    let gpu = settings.gpu.clone();
     solium.session = crate::session::Session::begin(
         settings,
         place,
@@ -387,7 +397,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         solium.session.x11(None);
     }
     // Before the scripts, same as the session: `lock.before_sleep`'s default
-    // (on) takes the inhibitor at once, and a `sol.lock` in the first dispatch
+    // (on) takes the inhibitor at once, and a `lock` in the first dispatch
     // (`start_scripts`, next) reconfigures it through `Command::Lock` like any
     // reload. `SOLIUM_LOGIND_BUS` names a bus to hear logind on instead of the
     // system bus, the same override `SOLIUM_SESSION_BUS` is for the session.
@@ -396,6 +406,9 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         crate::dev::logind_bus(),
         crate::logind::Settings::default(),
     );
+    solium.wm_watch = Some(crate::wm::Watch::new(loop_handle.clone(), |state| {
+        &mut state.solium
+    }));
     solium.start_scripts(scripts);
     // After the scripts, as nested: see `winit.rs` and `screensaver.rs`.
     solium.idle.serve_dbus(place, crate::dev::session_bus());
@@ -411,6 +424,12 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         .services
         .media
         .permit(place, crate::dev::session_bus());
+    solium.services.system.permit(
+        place,
+        crate::dev::system_bus(),
+        crate::dev::backlight(),
+        crate::dev::iio(),
+    );
 
     let qt = crate::qml::wake::Wake::insert(
         &event_loop.handle(),
@@ -535,6 +554,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         qt,
         session,
         renderer: None,
+        hdr_refused: HashMap::new(),
         screens: Vec::new(),
         gbm: None,
         node: None,
@@ -548,7 +568,12 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         handle: event_loop.handle(),
         active: true,
         chain: None,
+        look: None,
+        looking: false,
+        woken: Duration::ZERO,
+        watched: None,
     };
+    crate::calls::listen(&event_loop.handle(), &mut state, |state| &mut state.solium);
 
     // Whether the seat has been handed over yet.
     //
@@ -574,7 +599,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         );
     }
 
-    let drm_events = state.open_gpu(&seat_name)?;
+    let drm_events = state.open_gpu(&seat_name, gpu.as_deref())?;
     // The scripts loaded before the GPU was open, so this is the first moment
     // one can be told where the monitors are. See `Solium::monitors_ready`.
     state.solium.monitors_ready();
@@ -590,16 +615,24 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // apart, and answering the wrong one's clients with this one's
             // timestamp is exactly what presentation-time exists to prevent.
             DrmEvent::VBlank(crtc) => {
-                let Some(screen) = state
-                    .screens
-                    .iter_mut()
-                    .find(|screen| screen.crtc == crtc)
+                let Some(screen) = state.screens.iter_mut().find(|screen| screen.crtc == crtc)
                 else {
                     // A flip from a CRTC we do not drive. Nothing to do with
                     // it, and nothing to be alarmed about either.
                     return;
                 };
-                match screen.compositor.frame_submitted() {
+                // One the pipeline knows nothing of: a game's buffer, flipped
+                // in beside it (`tearing.rs`). Built under no lock, since
+                // nothing owns a monitor under one.
+                let own = screen.tearing.landed();
+                // Or its gamma table, set between two frames (`tty/gamma.rs`).
+                let table = screen.lut.as_mut().is_some_and(gamma::Lut::landed);
+                let submitted = if own.is_some() || table {
+                    Ok(None)
+                } else {
+                    screen.compositor.frame_submitted()
+                };
+                match submitted {
                     // The frame that has just reached the screen, and the lock
                     // it was built under. Not "a flip after the lock": a
                     // frame queued before the lock can be the first to flip
@@ -608,6 +641,7 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     // `a_flip_already_in_flight_at_the_lock_does_not_count`
                     // plays this sequence through `Solium`; this wiring needs
                     // a GPU, and no test reaches it.
+                    Ok(_) if own.is_some() || table => {}
                     Ok(frame) => {
                         state
                             .solium
@@ -648,7 +682,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                     // than answered with our own clock, because the client
                     // was told these timestamps are CLOCK_MONOTONIC and a
                     // realtime one would be off by the epoch.
-                    let Some(crate::pacing::Flip { seq: sequence, at: time }) = flip else {
+                    let Some(crate::pacing::Flip {
+                        seq: sequence,
+                        at: time,
+                    }) = flip
+                    else {
                         feedback.discarded();
                         screen.pending = false;
                         return;
@@ -669,7 +707,11 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                         time,
                         smithay::wayland::presentation::Refresh::fixed(refresh),
                         u64::from(sequence),
-                        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::Vsync,
+                        if own == Some(true) {
+                            Presented::empty()
+                        } else {
+                            Presented::Vsync
+                        },
                     );
                 }
                 // This screen's pipeline is free, and its clients may draw the
@@ -678,15 +720,31 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 screen.pending = false;
                 // The phase its vblanks keep, for a rest after a pass that
                 // queues nothing on it (`cadence.rs`).
-                screen.cadence.flipped(
-                    flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at),
-                );
+                let at = flip.map_or_else(crate::pacing::monotonic_now, |flip| flip.at);
+                screen.cadence.flipped(at);
+                if let Some(lut) = screen.lut.as_mut().filter(|_| !table) {
+                    lut.drew(at);
+                }
+                // And the phase a timed commit is let go on (#76): only the
+                // kernel's own flip time, never a guess at it.
+                if let Some(flip) = flip {
+                    crate::fifo::flipped(&screen.output, flip.at);
+                }
                 state.send_frames();
+                state.solium.follow_moving_effects();
+                // Before the next frame is drawn, which has the display until
+                // its own flip: on a screen that draws every refresh this is
+                // the one moment a gamma table that has waited long enough
+                // can go. This needs a display, and no test reaches it.
+                state.settle_gamma();
                 // `owed` as well as the usual two: this screen may have been
                 // skipped while it was busy, and nothing else is going to ask
                 // on its behalf. Not one that rests: the end of its rest asks.
                 let owed = state.owed_now(crate::pacing::monotonic_now());
                 if state.solium.redraw || state.animating || owed {
+                    // A window manager on the frame clock has this frame's
+                    // poses in it if they are here by now.
+                    state.solium.hear_for_frame();
                     state.chain = flip.map(|flip| (crtc, flip));
                     state.render();
                     state.chain = None;
@@ -744,6 +802,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 // VT, where we never hear it, so a binding repeating on it
                 // stops here.
                 state.solium.held_binding = None;
+                // And every other key and button held, the same way: what a
+                // binding or the window manager's own drag had of it is over.
+                crate::input::operation::let_go(&mut state.solium);
+                state.solium.buttons_down.clear();
                 // Every device has to be handed back, and each one has to be
                 // handed back by us. libinput keeps polling fds the kernel has
                 // revoked otherwise, and the DRM device keeps a master lock
@@ -751,6 +813,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 if let Some(input) = state.input.as_mut() {
                     input.suspend();
                 }
+                state.plain_gamma();
+                state.pause_hdr();
                 if let Some(drm) = state.drm.as_mut() {
                     drm.pause();
                 }
@@ -764,6 +828,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 for screen in &mut state.screens {
                     screen.pending = false;
                     screen.queued = None;
+                    screen.tearing.forget();
+                    if let Some(lut) = screen.lut.as_mut() {
+                        lut.forget();
+                    }
                 }
             }
             SessionEvent::ActivateSession => {
@@ -783,6 +851,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
                 {
                     tracing::error!(?err, "the GPU did not come back");
                 }
+                state.resume_hdr();
+                state.resume_gamma();
                 for screen in &mut state.screens {
                     if let Err(err) = screen.compositor.reset_state() {
                         tracing::warn!(
@@ -852,29 +922,52 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
         "solium is up on the hardware -- run clients with WAYLAND_DISPLAY set to this"
     );
 
+    crate::stillness::hang(&state.handle)?;
+
     // A first frame, then the vblank drives the rest.
     state.render();
 
     event_loop
-        .run(Some(Duration::from_millis(16)), &mut state, |state| {
+        // Woken by what happens, and by the timer `State::sleep` leaves for
+        // what has to be looked for. Ten seconds is for the case in which that
+        // timer could not be made.
+        .run(Some(Duration::from_secs(10)), &mut state, |state| {
             // Drawn when something has changed, and not otherwise. The test
             // used to be "is any window's drawn rect non-empty", which is true
             // of every mapped window forever: a completely still screen was
             // being redrawn every tick, on a 260 Hz panel, for nothing.
             //
             // Client damage arrives as an event, so the loop is already awake
-            // when it matters; the timeout only governs how long it sleeps when
-            // nothing at all is happening.
+            // when it matters; how long it sleeps when nothing at all is
+            // happening is `stillness.rs`.
             // Before the frame is decided: a drag that moved since the last
             // one is applied once, here, however many times the mouse
             // reported it. See `settle_resize`.
             // And a move drag's last motion, told once (#452).
-            crate::input::grab::settle_drags(&mut state.solium, false);
+            crate::input::operation::end_of_pass(&mut state.solium);
+            // A game that tears waits out no rest: its frame is shown as soon as
+            // there is one (`Tearing::fresh`).
+            for screen in &mut state.screens {
+                if screen.tearing.fresh() {
+                    screen.cadence.wake();
+                }
+            }
+            // What this pass told the window manager without waiting (its
+            // fingers, its drags), sent, and answered in time for the
+            // frame when one is about to be drawn: `wm::before_frame`.
+            let drawable = state.drawable_now(crate::pacing::monotonic_now());
+            crate::wm::before_frame(&mut state.solium, drawable);
             state.solium.settle_resize();
             // What the focused text field said since the last pass, told to the
             // configuration once, so a pill it moves to the caret is in this
             // frame: `text_input::tests::text_input_is_told_when_the_caret_moves_once_a_pass`.
             state.solium.settle_text_input();
+            crate::colour::settle(&mut state.solium);
+            // The clipboard and the drags scenes and applications share.
+            crate::exchange::settle(&mut state.solium, &state.handle);
+            crate::window_scene::settle(&mut state.solium, &state.handle, |state| {
+                &mut state.solium
+            });
             // And a Wayland client waiting on an X11 client's clipboard, as
             // the nested loop serves it (#362); see `settle_selection`.
             crate::xwayland::settle_selection(&mut state.solium, &state.handle);
@@ -898,6 +991,10 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             {
                 state.render();
             }
+            state.render_virtual();
+            // After the frames: a gamma table goes where none was needed. One
+            // that none of these passes left room for goes from the flip above.
+            state.settle_gamma();
             state.solium.space.refresh();
             // A window that appeared or went away is a different screen, whatever
             // route it took there. Smithay drops a dead client's element during
@@ -908,20 +1005,26 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             }
             state.solium.popups.cleanup();
             // Who has been idle long enough to be told about it. Once a frame
-            // rather than on a timer: both loops wake at least every 16 ms, and
-            // a notification that arrives up to one frame late is a notification
+            // rather than on a timer: a still loop looks once a second, and a
+            // notification that arrives up to a second late is a notification
             // about somebody having left the room.
             crate::idle::settle(&mut state.solium);
             // What logind's `Lock` and sleep signals ask for: see `logind.rs`.
             crate::logind::settle(&mut state.solium);
             crate::services::settle(&mut state.solium);
-            // What `sol.run{}`'s children said, and the timers due, on the
+            // What `run{}`'s children said, and the timers due, on the
             // same once-a-loop check (#472): `runs.rs`, `timers.rs`.
             crate::runs::settle(&mut state.solium);
             crate::timers::settle(&mut state.solium);
+            // And the commits held by fifo and commit timing that no refresh
+            // reached (#76): `fifo.rs`.
+            crate::fifo::settle(&mut state.solium);
             // What its reads, writes and watches came to, and its stores
             // saved when they changed (#473): `files.rs`.
             crate::files::settle(&mut state.solium);
+            // What the window manager answered after the compositor stopped
+            // waiting for it, and one that has stopped, started again: `wm`.
+            crate::wm::settle(&mut state.solium);
             // The native lock's password check: the one place its yes unlocks.
             crate::lock_auth::settle(&mut state.solium);
             // And the end of its exit, at `lock.exit_ms` whatever the scene
@@ -935,6 +1038,12 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // And a held binding that asked to repeat, on the same check
             // (#224). `input::tests::held`.
             state.solium.repeat_binding(now);
+            // And what every other person's hands are in the middle of.
+            state.solium.settle_other_seats(now);
+            // What any of the above asked of the backend, with no input event
+            // to serve it after. Before the rescan below, so a reload that
+            // turns a monitor off or on does so in this pass.
+            serve_request(state);
             // A screen that is off has no vblank to pace its windows, so they
             // are told here instead, throttled. See `power.rs`.
             state.solium.send_dark_frames(wall_clock());
@@ -942,12 +1051,21 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
             // takes, deliberately: it is the one that gets exercised, because
             // editing a configuration is something people do at a desk and
             // unplugging a monitor is something they do once.
-            if std::mem::take(&mut state.solium.rescan_outputs) {
+            //
+            // Not while another VT has the screen, where no monitor can be
+            // lit: it waits for the switch back. Asked for from there, as one
+            // does to get screens back that a virtual monitor was added
+            // `alone` over, it would light none of them and take the virtual
+            // one away as well.
+            if state.active && std::mem::take(&mut state.solium.rescan_outputs) {
                 state.resync_screens();
+                state.solium.displays_rescanned();
             }
-            let coming = state.frame_coming();
+            let coming = state.frame_coming()
+                || state.active && state.solium.virtual_wait(state.animating).is_some();
             state.qt.arm(coming);
             let _ = state.solium.display_handle.flush_clients();
+            state.sleep();
         })
         // The totals however the loop ended: a session that died is the one
         // whose numbers are wanted. This needs a session, and no test
@@ -961,6 +1079,8 @@ pub(crate) fn run(place: crate::session::Place) -> Result<()> {
     // landed, before the session goes (#473).
     crate::files::finish(&mut state.solium);
     crate::pacing::summary();
+    state.plain_gamma();
+    state.leave_hdr();
     state.solium.session.end();
     Ok(())
 }
@@ -1037,7 +1157,21 @@ struct Screen {
     /// The mode, rotation and variable refresh it was lit with: a screen
     /// the arrangement now wants lit otherwise is lit again (#51,
     /// `monitor::Arrangement::lit_as`).
-    lit_with: (DrmMode, Transform, Option<bool>),
+    lit_with: (DrmMode, Transform, Option<crate::vrr::Vrr>),
+    /// Variable refresh, as it is now. See [`Self::follow`].
+    vrr: crate::vrr::Live,
+    /// A game's frames shown as soon as they are finished, beside the
+    /// pipeline (#37).
+    tearing: crate::tearing::Tearing,
+    /// Makes a framebuffer of a client's buffer, for `tearing`; the one in
+    /// `compositor` is its own.
+    exporter: GbmFramebufferExporter<DrmDeviceFd>,
+    /// What the log last heard of how its frames reach it (`direct.rs`).
+    told_outcome: crate::direct::Told,
+    /// HDR and bits a channel, as it was lit (`tty/hdr.rs`).
+    light: hdr::Light,
+    /// Its gamma table, on a driver that has one (`tty/gamma.rs`).
+    lut: Option<gamma::Lut>,
 }
 
 impl Screen {
@@ -1045,6 +1179,88 @@ impl Screen {
     /// and it is not resting after a pass that queued nothing (`cadence.rs`).
     fn ready(&self, now: Duration) -> bool {
         !self.pending && !self.cadence.resting(now)
+    }
+
+    /// Switch variable refresh for a frame `owner` owns, or nobody does
+    /// (#243): on the very pass that draws it, so the change goes with the
+    /// frame. Whether this frame carries a switch. The rule is
+    /// `vrr::tests::it_is_switched_once_as_a_window_comes_and_once_as_it_goes`;
+    /// the switch needs a display, and no test reaches it.
+    fn follow(&mut self, owner: Option<&crate::owner::Owner>) -> bool {
+        let Some(on) = self.vrr.change(owner.map(|owner| owner.vrr)) else {
+            return self.vrr.switching();
+        };
+        match self.compositor.use_vrr(on) {
+            Ok(()) => {
+                tracing::info!(monitor = self.output.name(), on, "variable refresh rate");
+                self.vrr.switch(on);
+            }
+            Err(err) => {
+                // Not asked again until the monitor is lit again: it would be
+                // asked at every frame.
+                tracing::warn!(?err, monitor = self.output.name(), "could not set vrr");
+                self.vrr.asked = None;
+            }
+        }
+        self.vrr.switching()
+    }
+
+    /// The display refused a frame: whether that was for the switch of
+    /// variable refresh it carried, and is put right for the next frame. What
+    /// is done is `Live::refused`'s; the modeset is Smithay's, which makes one
+    /// of the next frame once what the display has is not what it is to have.
+    fn unswitch(&mut self) -> bool {
+        let Some(retry) = self.vrr.refused() else {
+            return false;
+        };
+        tracing::warn!(
+            monitor = self.output.name(),
+            ?retry,
+            "the display would not switch its variable refresh between two frames; from here it \
+             stays as vrr_modeset says"
+        );
+        if let crate::vrr::Retry::Back(on) = retry
+            && let Err(err) = self.compositor.use_vrr(on)
+        {
+            tracing::warn!(?err, monitor = self.output.name(), "could not set vrr back");
+        }
+        if let Err(err) = self.compositor.reset_state() {
+            tracing::warn!(
+                ?err,
+                monitor = self.output.name(),
+                "could not read the display's state"
+            );
+        }
+        true
+    }
+
+    /// A game's buffer put on the display past the pipeline, as `step` says.
+    fn flip(
+        &mut self,
+        game: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        buffer: smithay::backend::renderer::utils::Buffer,
+        step: crate::tearing::Step,
+    ) -> crate::tearing::Flip {
+        let plane = self.compositor.plane();
+        self.tearing.flip(
+            (self.compositor.surface().device_fd(), plane),
+            &self.exporter,
+            (game, buffer),
+            step,
+        )
+    }
+
+    /// Say how this frame reached the monitor: in the pass's `PACING` line
+    /// and record, and in the log when it has changed.
+    fn say(&mut self, outcome: &crate::direct::Outcome, now: Duration) {
+        if !crate::direct::wanted() {
+            return;
+        }
+        let name = self.output.name();
+        crate::pacing::scanned(&name, outcome);
+        if self.told_outcome.say(outcome, now) {
+            tracing::debug!(monitor = name, scanout = %outcome, "how this monitor is shown");
+        }
     }
 }
 
@@ -1090,6 +1306,10 @@ pub(crate) struct State {
     device_outputs: HashMap<String, Option<String>>,
     /// Held for the session's lifetime: dropping it closes the device.
     drm: Option<DrmDevice>,
+    /// The monitors whose driver refused HDR, each with the settings it was
+    /// refused under: not tried again until those change, or the monitor is
+    /// plugged in again.
+    hdr_refused: HashMap<String, crate::hdr::LitAs>,
     /// The buffer allocator and the node it belongs to.
     ///
     /// Locals in `open_gpu` until hotplug: a monitor plugged in later needs
@@ -1107,9 +1327,85 @@ pub(crate) struct State {
     /// The loop, for the timers that tell a screen's clients they may draw
     /// after a pass that queued nothing there ([`State::answer_unqueued`]).
     handle: LoopHandle<'static, State>,
+    /// The next look at what does not wake the loop by itself, and when, on
+    /// the monotonic clock ([`State::sleep`]).
+    look: Option<(RegistrationToken, Duration)>,
+    /// This pass is that look and nothing else.
+    looking: bool,
+    /// When the loop was last woken by anything else.
+    woken: Duration,
+    /// The configuration's file watches in the loop ([`State::hear_files`]).
+    watched: Option<RegistrationToken>,
 }
 
 impl State {
+    /// Have the loop wake for a change of a watched file, by the descriptor of
+    /// the watches there are now: a reload ends the old ones, and theirs goes
+    /// from the loop with them, since nothing reads it any more
+    /// (`files::tests::a_reload_takes_the_watches_descriptor_back`).
+    fn hear_files(&mut self) {
+        let Some(watched) = self.solium.files.take_watched() else {
+            return;
+        };
+        if let Some(old) = self.watched.take() {
+            self.handle.remove(old);
+        }
+        let Some(watched) = watched else {
+            return;
+        };
+        let heard = self.handle.insert_source(
+            Generic::new(watched, Interest::READ, Polled::Level),
+            // Read by `files::settle`, in this same pass.
+            |_, _, _| Ok(PostAction::Continue),
+        );
+        match heard {
+            Ok(token) => self.watched = Some(token),
+            Err(err) => {
+                tracing::warn!(err = %err.error, "file changes are heard once a second");
+            }
+        }
+    }
+
+    /// Before the loop waits again: leave a timer for the next look at what
+    /// does not wake it by itself. How long is `stillness::sleep`'s and
+    /// `stillness::tests`'; the timer needs a session, and no test reaches it.
+    fn sleep(&mut self) {
+        self.hear_files();
+        let now = crate::pacing::monotonic_now();
+        if !std::mem::take(&mut self.looking) {
+            self.woken = now;
+        }
+        let drawing = self.active
+            && (self.solium.redraw
+                || self.animating
+                || self.screens.iter().any(|screen| screen.owed));
+        let sleep = crate::stillness::sleep(
+            drawing || self.solium.waits_on_ticks(),
+            now.saturating_sub(self.woken),
+            self.solium.next_due(),
+        );
+        let until = now + sleep;
+        // One sooner than needed is kept: it looks, and sleeps anew. So a
+        // busy loop arms one timer a tick and not one a pass.
+        if self.look.is_some_and(|(_, at)| at <= until) {
+            return;
+        }
+        if let Some((later, _)) = self.look.take() {
+            self.handle.remove(later);
+        }
+        let armed =
+            self.handle
+                .insert_source(Timer::from_duration(sleep), |_, (), state: &mut State| {
+                    state.look = None;
+                    state.looking = true;
+                    TimeoutAction::Drop
+                });
+        match armed {
+            Ok(token) => self.look = Some((token, until)),
+            Err(err) => tracing::warn!(err = %err.error, "could not arm the loop's next look"),
+        }
+    }
+
     /// Drive one connector: a DRM surface, an output, a display pipeline.
     ///
     /// Split out of `open_gpu` for hotplug. A monitor plugged in while the
@@ -1148,6 +1444,33 @@ impl State {
             "driving this connector"
         );
 
+        // A rotation makes the logical size portrait -- `output_geometry`
+        // applies the transform to the mode -- so layouts and work areas
+        // follow it without knowing about it, and the display pipeline
+        // does the turning.
+        let transform = self
+            .solium
+            .arrangement
+            .transform(&name)
+            .unwrap_or(Transform::Normal);
+
+        // Told what it will be sent while it is dark, before the surface:
+        // see `crate::hdr::signal`.
+        let colour = self.solium.arrangement.colour(&name);
+        let size = transform.transform_size((i32::from(width), i32::from(height)).into());
+        let refused = self.hdr_refused.get(&name) == Some(&colour.lit_as());
+        if !refused {
+            self.hdr_refused.remove(&name);
+        }
+        let mut light = hdr::light(
+            drm,
+            self.renderer.as_mut(),
+            connector.handle(),
+            (&name, size),
+            &colour,
+            refused,
+        );
+
         // Each connector gets its own surface on its own CRTC. A failure
         // here loses *one* monitor rather than the session: on a two-screen
         // desk, a compositor that refuses to start because the second
@@ -1157,6 +1480,7 @@ impl State {
             Ok(surface) => surface,
             Err(err) => {
                 tracing::error!(?err, monitor = name, "no DRM surface for this connector");
+                hdr::put_back(drm, connector.handle(), &name, &light);
                 return false;
             }
         };
@@ -1187,15 +1511,6 @@ impl State {
         // The returned `GlobalId` is a handle, not a guard: dropping it
         // does not remove the global, which is why nothing keeps it.
         let global = output.create_global::<Solium>(&self.solium.display_handle);
-        // A rotation makes the logical size portrait -- `output_geometry`
-        // applies the transform to the mode -- so layouts and work areas
-        // follow it without knowing about it, and the display pipeline
-        // does the turning.
-        let transform = self
-            .solium
-            .arrangement
-            .transform(&name)
-            .unwrap_or(Transform::Normal);
         // The scale is applied by `place_outputs`, once, for both
         // backends -- see `Solium::scale_outputs`. It changes only the
         // logical size and needs no modeset, unlike the mode and the
@@ -1225,57 +1540,78 @@ impl State {
         // so both get the same layout from the same configuration.
         self.solium.space.map_output(&output, (0, 0));
 
-        let compositor = match DrmCompositor::new(
-            &output,
-            surface,
-            planes,
-            GbmAllocator::new(
-                gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            ),
-            // The exporter turns a rendered buffer into something the
-            // display can scan out; the GBM device alone is not that.
-            GbmFramebufferExporter::new(gbm.clone(), node.into()),
-            COLOR_FORMATS,
-            formats.clone(),
-            drm.cursor_size(),
-            Some(gbm.clone()),
-        ) {
+        let cursor_size = drm.cursor_size();
+        let pipeline = |surface, planes, colours: Vec<_>| {
+            DrmCompositor::new(
+                &output,
+                surface,
+                planes,
+                GbmAllocator::new(
+                    gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                ),
+                // The exporter turns a rendered buffer into something the
+                // display can scan out; the GBM device alone is not that.
+                GbmFramebufferExporter::new(gbm.clone(), node.into()),
+                colours,
+                formats.clone(),
+                cursor_size,
+                Some(gbm.clone()),
+            )
+        };
+        let mut built = pipeline(surface, planes, light.formats());
+        // It tests the mode and the format with HDR already on, so a driver
+        // that cannot do the three together says so here, and the monitor is
+        // lit as it would have been without.
+        if let Err(err) = &built
+            && light.hdr()
+        {
+            tracing::warn!(?err, monitor = name, "no HDR pipeline; it stays SDR");
+            self.hdr_refused.insert(name.clone(), colour.lit_as());
+            hdr::put_back(drm, connector.handle(), &name, &light);
+            light = hdr::light(drm, None, connector.handle(), (&name, size), &colour, true);
+            match drm.create_surface(crtc, mode, &[connector.handle()]) {
+                Ok(surface) => {
+                    built = pipeline(surface, drm.planes(&crtc).ok(), light.formats());
+                }
+                Err(err) => tracing::error!(?err, monitor = name, "no DRM surface a second time"),
+            }
+        }
+        let compositor = match built {
             Ok(compositor) => compositor,
             Err(err) => {
                 tracing::error!(?err, monitor = name, "no display pipeline for this monitor");
+                hdr::put_back(drm, connector.handle(), &name, &light);
                 self.solium.space.unmap_output(&output);
                 return false;
             }
         };
 
+        let mut lut = gamma::Lut::new(drm, crtc);
         // Variable refresh rate, when asked for and when the monitor and
         // the driver both agree. Reported either way: a monitor sold on
         // having VRR and not offering it over the cable in use is a thing
         // that happens, and hearing so from a log beats inferring it from
         // stutter.
-        let mut compositor = compositor;
-        if let Some(vrr) = self.solium.arrangement.vrr(&name) {
-            match compositor.vrr_supported(connector.handle()) {
-                Ok(VrrSupport::NotSupported) if vrr => tracing::warn!(
-                    monitor = name,
-                    "asked for vrr and this connector does not offer it"
-                ),
-                Ok(support) => match compositor.use_vrr(vrr) {
-                    Ok(()) => {
-                        tracing::info!(
-                            monitor = name,
-                            vrr,
-                            modeset = support == VrrSupport::RequiresModeset,
-                            "variable refresh rate"
-                        );
-                    }
-                    Err(err) => tracing::warn!(?err, monitor = name, "could not set vrr"),
-                },
-                Err(err) => tracing::warn!(?err, monitor = name, "could not ask about vrr"),
-            }
-        }
+        let vrr = self.light_vrr(&compositor, connector.handle(), &name);
+        let tearing = crate::tearing::Tearing::new(
+            compositor.surface().device_fd(),
+            compositor.plane(),
+            compositor.surface().is_legacy(),
+        );
+        tracing::info!(monitor = name, tearing = tearing.able(), "page flips");
 
+        let white = light.hdr().then_some(colour.sdr_white);
+        let table = self.solium.gamma.light(
+            &name,
+            lut.as_ref().map(|lut| lut.hardware(white)),
+            self.solium.clock.now(),
+            crate::gamma::night::wall,
+        );
+        if let Some(lut) = lut.as_mut() {
+            lut.set_dark(table, &name);
+        }
+        self.solium.colour.lit(&name, light.panel());
         self.screens.push(Screen {
             output,
             crtc,
@@ -1291,9 +1627,59 @@ impl State {
             told: None,
             answering: false,
             cadence: crate::cadence::Cadence::default(),
-            lit_with: (mode, transform, self.solium.arrangement.vrr(&name)),
+            lit_with: (mode, transform, vrr.asked),
+            vrr,
+            tearing,
+            exporter: GbmFramebufferExporter::new(gbm.clone(), node.into()),
+            told_outcome: crate::direct::Told::default(),
+            light,
+            lut,
         });
         true
+    }
+
+    /// What the monitor `name` is asked for and offers of variable refresh,
+    /// off to begin with: the first frame switches it ([`Screen::follow`]).
+    /// The questions are the driver's, and no test reaches them; what is made
+    /// of the answers is `vrr::tests`'.
+    fn light_vrr(
+        &self,
+        compositor: &Compositor,
+        connector: connector::Handle,
+        name: &str,
+    ) -> crate::vrr::Live {
+        use crate::vrr::{Offer, When};
+        let asked = self.solium.arrangement.vrr(name);
+        let mut live = crate::vrr::Live::new(asked);
+        let Some(vrr) = asked.filter(|vrr| vrr.when != When::Never) else {
+            return live;
+        };
+        live.offer = match compositor.vrr_supported(connector) {
+            Ok(VrrSupport::NotSupported) => {
+                tracing::warn!(
+                    monitor = name,
+                    "asked for vrr and this connector does not offer it"
+                );
+                Offer::No
+            }
+            Ok(VrrSupport::RequiresModeset) => {
+                if vrr.when == When::Fullscreen {
+                    tracing::info!(
+                        monitor = name,
+                        on = vrr.fallback_on,
+                        "vrr = \"fullscreen\": this display goes dark at every switch, so it \
+                         stays as vrr_modeset says"
+                    );
+                }
+                Offer::Modeset
+            }
+            Ok(VrrSupport::Supported) => Offer::Yes,
+            Err(err) => {
+                tracing::warn!(?err, monitor = name, "could not ask about vrr");
+                Offer::No
+            }
+        };
+        live
     }
 
     /// Stop driving one screen and take it out of the session.
@@ -1321,11 +1707,22 @@ impl State {
         let screen = self.screens.remove(index);
         tracing::info!(monitor = screen.output.name(), "monitor gone");
         self.solium
-            .display_handle
-            .remove_global::<Solium>(screen.global.clone());
-        self.solium.space.unmap_output(&screen.output);
-        crate::layer::close_all(&screen.output);
-        drop(screen);
+            .monitor_gone(&screen.output, screen.global.clone());
+        let Screen {
+            output,
+            connector,
+            compositor,
+            light,
+            ..
+        } = screen;
+        // Dark first, then told SDR: nothing in PQ is ever shown as sRGB.
+        drop(compositor);
+        let monitor = output.name();
+        self.solium.colour.lit(&monitor, None);
+        self.solium.gamma.lit(&monitor, None);
+        if let Some(drm) = self.drm.as_ref() {
+            hdr::put_back(drm, connector, &monitor, &light);
+        }
     }
 
     /// Make the screens match what is actually plugged in.
@@ -1376,6 +1773,8 @@ impl State {
         // Descending, so removing one does not shift the next one's index out
         // from under it.
         for index in gone(&mine, &theirs) {
+            // Another monitor may be plugged in there next.
+            self.hdr_refused.remove(&self.screens[index].output.name());
             self.drop_screen(index);
             changed = true;
         }
@@ -1391,12 +1790,14 @@ impl State {
                 found.iter().any(|(connector, _, mode)| {
                     let name = screen.output.name();
                     connector.handle() == screen.connector
-                        && screen.lit_with
+                        && (screen.lit_with
                             != (
                                 *mode,
                                 arrangement.transform(&name).unwrap_or(Transform::Normal),
                                 arrangement.vrr(&name),
                             )
+                            || screen.light.wanted() != arrangement.colour(&name).lit_as()
+                            || (screen.light.hdr() && self.hdr_refused.contains_key(&name)))
                 })
             })
             .map(|(index, _)| index)
@@ -1405,7 +1806,7 @@ impl State {
         for index in relit {
             tracing::info!(
                 monitor = self.screens[index].output.name(),
-                "lit again with a new mode, rotation or vrr"
+                "lit again with a new mode, rotation, vrr or colour"
             );
             self.drop_screen(index);
             changed = true;
@@ -1477,10 +1878,22 @@ impl State {
     }
 
     /// Open the GPU, pick a connector, and set up its output.
-    fn open_gpu(&mut self, seat: &str) -> Result<DrmDeviceNotifier> {
-        let path: PathBuf = udev::primary_gpu(seat)
+    fn open_gpu(&mut self, seat: &str, asked: Option<&str>) -> Result<DrmDeviceNotifier> {
+        let primary: PathBuf = udev::primary_gpu(seat)
             .context("asking udev for the primary GPU")?
             .ok_or_else(|| anyhow!("no GPU on seat {seat}"))?;
+        let cards = udev::all_gpus(seat).unwrap_or_default();
+        let cards = cards::all(&cards, std::path::Path::new("/sys/class/drm"));
+        let path = cards::choose(&cards, primary, asked);
+        for (monitor, card) in cards::dark(&cards, &path) {
+            tracing::warn!(
+                monitor,
+                card = %card.display(),
+                using = %path.display(),
+                "a monitor in another graphics card stays dark: one card runs \
+                 the desktop, and session.gpu says which"
+            );
+        }
         let node = DrmNode::from_path(&path).context("reading the DRM node")?;
         // The primary node is the one that can modeset; falling back to the
         // node we opened is right for a card that has only one.
@@ -1513,7 +1926,16 @@ impl State {
         // compositor below.
         #[expect(unsafe_code, reason = "EGLDisplay::new is unsafe by contract")]
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("creating the EGL display")?;
-        let context = EGLContext::new(&egl).context("creating the EGL context")?;
+        // At high priority, so a game with the GPU to itself does not hold up
+        // the frame that shows it: a hint, which a driver without
+        // `EGL_IMG_context_priority` never hears and another may refuse. A
+        // refused one is asked for again without it.
+        let context = EGLContext::new_with_priority(&egl, ContextPriority::High)
+            .or_else(|err| {
+                tracing::info!(?err, "no high-priority EGL context; an ordinary one");
+                EGLContext::new(&egl)
+            })
+            .context("creating the EGL context")?;
         #[expect(unsafe_code, reason = "GlesRenderer::new is unsafe by contract")]
         let mut renderer =
             unsafe { GlesRenderer::new(context) }.context("creating the renderer")?;
@@ -1558,6 +1980,8 @@ impl State {
             match DmabufFeedbackBuilder::new(render.dev_id(), formats).build() {
                 Ok(feedback) => {
                     tracing::info!(node = %render, "advertising dmabuf with feedback");
+                    self.solium.capture_gpu =
+                        crate::capture_target::Offered::by(&renderer, render.dev_id());
                     self.solium.dmabuf_global = Some(
                         self.solium
                             .dmabuf_state
@@ -1594,11 +2018,15 @@ impl State {
         self.solium.output_management.dark = switched_off(&device, &self.solium.arrangement);
         self.drm = Some(device);
 
+        // With no display connected, or none wanted, a virtual monitor is
+        // enough to start on. With one connected that will not light it is
+        // not: that is a session nobody can see, on the seat.
+        let dark = !found.is_empty() || self.solium.arrangement.virtuals().next().is_none();
         for (connector, crtc, mode) in found {
             self.add_screen(&connector, crtc, mode, &formats);
         }
 
-        if self.screens.is_empty() {
+        if self.screens.is_empty() && dark {
             return Err(anyhow!("no connected display could be driven"));
         }
         tracing::info!(monitors = self.screens.len(), "displays up");
@@ -1659,7 +2087,7 @@ impl State {
         let now = self.solium.clock.now();
         // Cleared before drawing, not after: a client that commits while we
         // are rendering has damaged the *next* frame, not this one.
-        self.solium.redraw = false;
+        self.solium.take_redraw();
 
         // What each screen does this frame, decided before anything is built:
         // `None` for one whose flip is still pending, and otherwise its step
@@ -1738,7 +2166,10 @@ impl State {
         // a capture binds a framebuffer of its own.
         if pictures {
             let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
-            crate::screencopy::settle(&mut self.solium, renderer, &prepared);
+            let here: Vec<Output> = self.solium.displays().cloned().collect();
+            crate::screencopy::settle(&mut self.solium, renderer, &prepared, |output| {
+                here.contains(output)
+            });
         }
 
         for index in 0..self.screens.len() {
@@ -1757,6 +2188,11 @@ impl State {
                 }
                 continue;
             };
+            // Every commit applied by now is in what this pass draws here,
+            // whatever step it takes (#76): `fifo::latch`.
+            if let Some(screen) = self.screens.get(index) {
+                crate::fifo::latch(&screen.output, ready_at);
+            }
             match step {
                 Step::Draw => {}
                 Step::Rest => {
@@ -1782,6 +2218,8 @@ impl State {
                     // plays the step; the modeset needs a GPU).
                     if let Some(screen) = self.screens.get_mut(index) {
                         screen.compositor.reset_buffers();
+                        screen.tearing.forget();
+                        screen.light.relit();
                         screen.lit = power::after(Step::Wake, true);
                         tracing::info!(monitor = screen.output.name(), "display on");
                     }
@@ -1818,9 +2256,66 @@ impl State {
                 render::Picture::screen(area, scale),
             );
 
+            let owner = self.solium.owner_on(area, now);
             let Some(screen) = self.screens.get_mut(index) else {
                 continue;
             };
+            let switched = screen.follow(owner.as_ref());
+            // The one frame that may be shown past the pipeline: a game's own
+            // buffer and nothing else (`tearing.rs`). A change of variable
+            // refresh is the pipeline's to commit, so not on that frame.
+            let game = owner
+                .as_ref()
+                .filter(|owner| owner.tearing && owner.scanout && !switched)
+                // Nothing converts its values past the pipeline, and a display
+                // in HDR reads them as PQ: the pipeline hands it the ones that
+                // already are (`colour::draw::untouched`).
+                .filter(|_| screen.tearing.able() && !screen.light.hdr())
+                .and_then(|owner| {
+                    let buffer = crate::tearing::whole(&elements, renderer, &output)?;
+                    Some((owner.surface.clone(), buffer))
+                });
+            let mut step = screen.tearing.step(game.as_ref().map(|(game, _)| game));
+            if matches!(
+                step,
+                crate::tearing::Step::Show | crate::tearing::Step::Tear
+            ) && let Some((game, buffer)) = game
+            {
+                let _commit = crate::pacing::span(crate::pacing::Phase::Commit);
+                match screen.flip(&game, buffer, step) {
+                    crate::tearing::Flip::Queued => {
+                        screen.owed = false;
+                        screen.pending = true;
+                        // Not judged late: a frame that waits for no blank
+                        // has missed none.
+                        screen.queued = None;
+                        screen.pending_feedback = Some(self.solium.presentation_feedback(&output));
+                        screen.say(
+                            &if step == crate::tearing::Step::Tear {
+                                crate::direct::Outcome::Torn
+                            } else {
+                                crate::direct::Outcome::Direct
+                            },
+                            now,
+                        );
+                        pace.drew();
+                        continue;
+                    }
+                    // Nothing new of the game's: a rest, as after any pass
+                    // that queues nothing, or a game standing still would have
+                    // a pass drawn for every event of a mouse. Its next frame
+                    // ends it (`Tearing::fresh`).
+                    crate::tearing::Flip::Same => {
+                        screen.owed = false;
+                        self.answer_unqueued(index);
+                        self.rest(index);
+                        continue;
+                    }
+                    crate::tearing::Flip::Refused => {
+                        step = screen.tearing.step(None);
+                    }
+                }
+            }
             // Drawn now, whatever the outcome: an empty result means there was
             // nothing on this screen to draw, which settles the debt as surely
             // as a queued frame does.
@@ -1832,6 +2327,7 @@ impl State {
             // tracking would otherwise leave alone.
             if built_under.is_some() {
                 screen.compositor.reset_buffers();
+                screen.light.forget();
             }
             // `render_frame` builds and finishes a `GlesFrame` inside itself,
             // so the mark brackets the call rather than a scope of ours, and is
@@ -1848,22 +2344,73 @@ impl State {
             // `SOLIUM_FULL_REDRAW`: every frame drawn whole, as a capture is,
             // so a picture that differs between the screen and a capture can
             // be pinned on damage or ruled out (#436).
-            if full_redraw() {
+            if full_redraw() || step == crate::tearing::Step::Back {
                 screen.compositor.reset_buffer_ages();
+                screen.light.forget();
             }
             // Nothing on an overlay plane under a live backdrop (#209): its
             // cut is drawn from the elements, and an element scanned out
             // beneath the composited frame -- an underlay, with its
             // holepunch -- would show through the blur unblurred.
-            let flags = if self.solium.xrays.live_on(&screen.output.name()) {
+            let mut flags = if self.solium.xrays.live_on(&screen.output.name()) {
                 FrameFlags::DEFAULT.difference(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT)
             } else {
                 FrameFlags::DEFAULT
             };
-            let rendered =
+            // A window that has the monitor to itself: its buffer whatever
+            // its format, where the display reads it, rather than only in the
+            // one the pipeline draws in (#244); and nothing showing round it.
+            let alone = owner.as_ref().is_some_and(|owner| owner.scanout);
+            if alone {
+                flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
+            }
+            if screen.vrr.pointer_waits(owner.is_some()) {
+                flags |= FrameFlags::SKIP_CURSOR_ONLY_UPDATES;
+            }
+            // A switch of variable refresh goes with a frame of the pipeline's
+            // own, so that one the display refuses was refused for the switch:
+            // over a window's buffer, the buffer would take the blame and not
+            // be tried again.
+            if switched {
+                flags.remove(
+                    FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
+                        | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY,
+                );
+            }
+            if step == crate::tearing::Step::Enter {
+                flags = FrameFlags::empty();
+            }
+            let ground = if alone {
+                [0.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.05, 0.05, 0.06, 1.0]
+            };
+            // Encoded for a monitor in HDR, and left alone for any other:
+            // `tty/hdr.rs`.
+            let framed = if screen.light.hdr() {
+                let white = self.solium.arrangement.colour(&output.name()).sdr_white;
                 screen
-                    .compositor
-                    .render_frame(renderer, &elements, [0.05, 0.05, 0.06, 1.0], flags);
+                    .light
+                    .frame(renderer, elements, &output, (white, ground), flags)
+            } else {
+                Some((elements, flags))
+            };
+            let Some((elements, flags)) = framed else {
+                drop(gles);
+                drop(frame);
+                if let (Some(timer), Some(stamp)) = (self.solium.timer.as_mut(), stamp) {
+                    timer.close(renderer, stamp);
+                }
+                pace.drew();
+                self.not_in_hdr(index);
+                self.answer_unqueued(index);
+                self.rest(index);
+                continue;
+            };
+            let mut refused = false;
+            let rendered = screen
+                .compositor
+                .render_frame(renderer, &elements, ground, flags);
             drop(gles);
             drop(frame);
             if let (Some(timer), Some(stamp)) = (self.solium.timer.as_mut(), stamp) {
@@ -1876,6 +2423,29 @@ impl State {
             // whether it can put this buffer on that plane -- and a single
             // number covering both would name the wrong one half the time.
             let _commit = crate::pacing::span(crate::pacing::Phase::Commit);
+            // How it reached the monitor, asked before the frame is queued:
+            // the answer borrows the pipeline.
+            let outcome = match &rendered {
+                Ok(result) if !result.is_empty && crate::direct::wanted() => Some(
+                    if step == crate::tearing::Step::Enter || (switched && owner.is_some()) {
+                        crate::direct::Outcome::Drawn(crate::direct::Why::Entering)
+                    } else {
+                        crate::direct::judge(
+                            owner.as_ref(),
+                            crate::direct::Planes {
+                                converted: matches!(
+                                    elements.as_slice(),
+                                    [render::Element::Encoded(_)]
+                                ),
+                                ..crate::direct::Planes::of(result, &elements)
+                            },
+                            |owner| self.solium.over_owner(owner, area, now),
+                        )
+                    },
+                ),
+                _ => None,
+            };
+            let empty = matches!(&rendered, Ok(result) if result.is_empty);
             let queued = match rendered {
                 Ok(result) if !result.is_empty => {
                     // `SOLIUM_SCANOUT_DUMP`: this frame as the display gets
@@ -1893,6 +2463,8 @@ impl State {
                     }
                     match screen.compositor.queue_frame(built_under) {
                         Ok(()) => {
+                            screen.vrr.took();
+                            screen.light.landed();
                             screen.pending = true;
                             screen.queued = Some(crate::pacing::Queued {
                                 at: crate::pacing::monotonic_now(),
@@ -1916,6 +2488,10 @@ impl State {
                                 monitor = output.name(),
                                 "could not queue a frame"
                             );
+                            refused = screen.light.refused();
+                            if screen.unswitch() {
+                                self.solium.redraw = true;
+                            }
                             false
                         }
                     }
@@ -1923,9 +2499,19 @@ impl State {
                 Ok(_) => false,
                 Err(err) => {
                     tracing::warn!(?err, monitor = output.name(), "rendering failed");
+                    refused = screen.light.refused();
                     false
                 }
             };
+            // An empty result is a display that already shows this frame, so
+            // a game may follow it as it may one that was queued. Not so after
+            // `Back`, which must put another buffer in the place of the game's.
+            if queued || (empty && step != crate::tearing::Step::Back) {
+                screen.tearing.drawn(step);
+            }
+            if let Some(outcome) = outcome.filter(|_| queued) {
+                screen.say(&outcome, now);
+            }
             // A pass that queued nothing has no flip coming to tell this
             // screen's clients they may draw, so it tells them itself, a
             // refresh after they were last told: a commit that carried no new
@@ -1937,6 +2523,9 @@ impl State {
             // `state::tests::real_client::lock_focus::frames::a_commit_that_draws_nothing_is_still_told_when_it_may_draw`,
             // `tests::a_pass_that_queued_nothing_tells_its_clients_a_refresh_after_the_last`;
             // the timer needs a GPU, and no test reaches it.
+            if refused {
+                self.not_in_hdr(index);
+            }
             if !queued {
                 self.answer_unqueued(index);
                 self.rest(index);
@@ -1947,11 +2536,62 @@ impl State {
             crate::explicit_sync::submitted(&mut self.solium, renderer, source_buffers);
         }
 
+        // When the frame after this one will be seen, to a window manager
+        // that asked: this one at the next vblank, and that a refresh later.
+        // This needs a display; `Solium::frame_drawn`'s test plays the rest.
+        if !self.solium.frame_clocks.idle() {
+            for (screen, step) in self.screens.iter().zip(&steps) {
+                if matches!(step, Some(Step::Draw | Step::Wake)) {
+                    let interval = frame_interval(&screen.output);
+                    let seen = screen.cadence.next(ready_at, interval) + interval;
+                    let after = seen.saturating_sub(crate::pacing::monotonic_now());
+                    self.solium.frame_drawn(&screen.output, after, interval);
+                }
+            }
+        }
+
         {
             let _settle = crate::pacing::span(crate::pacing::Phase::Settle);
             self.animating = self.solium.settle(now);
         }
         pace.finish(self.solium.panes.len());
+    }
+
+    /// Pass over the monitors with no connector that are due, and wake the
+    /// loop for the next that will be (`virtual_monitors.rs`).
+    fn render_virtual(&mut self) {
+        if !self.active {
+            return;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        if let Some(animating) =
+            crate::virtual_monitors::pass(&mut self.solium, renderer, self.animating)
+        {
+            self.animating = animating;
+            self.solium.follow_moving_effects();
+        }
+        let Some(wait) = self.solium.virtual_wait(self.animating) else {
+            return;
+        };
+        let at = crate::pacing::monotonic_now() + wait;
+        if let Some(armed) = self.solium.virtual_monitors.armed
+            && armed <= at
+        {
+            return;
+        }
+        // Only to wake the loop, which comes by here each time round.
+        let armed =
+            self.handle
+                .insert_source(Timer::from_duration(wait), |_, (), state: &mut State| {
+                    state.solium.virtual_monitors.armed = None;
+                    TimeoutAction::Drop
+                });
+        match armed {
+            Ok(_) => self.solium.virtual_monitors.armed = Some(at),
+            Err(err) => tracing::warn!(?err, "could not pace a virtual monitor"),
+        }
     }
 
     /// A flip landed and nothing is to be drawn: what has flipped has
@@ -2022,6 +2662,9 @@ impl State {
             }
         };
         screen.pending = queued;
+        if queued {
+            screen.tearing.drawn(crate::tearing::Step::Back);
+        }
         screen.lit = power::after(Step::Blank, queued);
         if !queued {
             // No flip is coming to ask for the next step, so the loop does:
@@ -2671,34 +3314,16 @@ fn handle_input(
         _ => {}
     }
 
+    // Asked before the event is given away.
+    let blanket = asks_for_a_frame(&event);
+
     // The same entry point the nested backend uses: a binding, a profile or a
     // grab must not behave differently because libinput is underneath.
     crate::input::handle(&mut state.solium, region, event);
 
-    // Things the input layer cannot do itself, because only a backend has a
-    // session to do them with.
-    if let Some(request) = state.solium.request.take() {
-        match request {
-            Request::Vt(vt) => {
-                tracing::info!(vt, "switching virtual terminal");
-                if let Err(err) = state.session.change_vt(vt) {
-                    tracing::warn!(?err, vt, "could not switch to that terminal");
-                }
-            }
-            Request::Quit => {
-                tracing::info!("stopping: asked to by a key");
-                state.signal.stop();
-            }
-            Request::Reload => {
-                state.solium.reload();
-                // The scripted half: `commands.rs` already stored whatever
-                // the new `config.lua` says in `state.solium.input`. This is
-                // the half only a backend can do, since only it holds real
-                // libinput devices to hand the new settings to.
-                reapply_input_settings(state);
-            }
-        }
-    }
+    // Served here, event by event, so two requests in one pass are both
+    // answered: `Solium::request` holds one.
+    serve_request(state);
 
     // Input changes what is on screen, and the vblank has no way to know that,
     // so it asks for a frame -- drawn by the loop once this pass's input is all
@@ -2707,11 +3332,63 @@ fn handle_input(
     // `settle_resize`, and the client heard where an edge was dragged that much
     // later: a frame of the glass style is 2.5 to 6.5 ms in the 2026-10-16 TTY
     // trace. This wiring needs a GPU, and no test reaches it.
-    state.solium.redraw = true;
+    if blanket {
+        state.solium.redraw = true;
+    }
+}
+
+/// Whether an event asks for a frame whatever came of it.
+///
+/// Every one but a mouse's movement, which asks for its own when the pointer
+/// moved (`input::pointer_relative`): a game that has locked the pointer has
+/// nothing drawn for it here, and a frame asked for on its behalf found
+/// nothing to draw and held the monitor until its next vblank, with the
+/// game's own frame behind it.
+/// `tests::a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does`,
+/// `state::tests::real_client::follow::a_mouse_moving_under_a_locked_pointer_asks_for_no_frame`.
+fn asks_for_a_frame<B: smithay::backend::input::InputBackend>(event: &InputEvent<B>) -> bool {
+    !matches!(event, InputEvent::PointerMotion { .. })
+}
+
+/// Answer what a key or a script asked of the backend: another terminal, the
+/// end of the session, or the configuration read again. Things the rest of
+/// the compositor cannot do itself, because only a backend has a session and
+/// real devices to do them with.
+///
+/// Called after each input event, and once a pass of the loop for a request
+/// made with no input behind it: a reload or a quit from a timer,
+/// a watch or a finished run, which otherwise waited for the next key or
+/// motion. The nested loop looks once a pass too. This needs a session, and no
+/// test reaches it.
+fn serve_request(state: &mut State) {
+    let Some(request) = state.solium.request.take() else {
+        return;
+    };
+    match request {
+        Request::Vt(vt) => {
+            tracing::info!(vt, "switching virtual terminal");
+            state.switch_hdr();
+            if let Err(err) = state.session.change_vt(vt) {
+                tracing::warn!(?err, vt, "could not switch to that terminal");
+            }
+        }
+        Request::Quit => {
+            tracing::info!("stopping: asked to by a key or a script");
+            state.signal.stop();
+        }
+        Request::Reload => {
+            state.solium.reload();
+            // The scripted half: `commands.rs` already stored whatever
+            // the new `config.lua` says in `state.solium.input`. This is
+            // the half only a backend can do, since only it holds real
+            // libinput devices to hand the new settings to.
+            reapply_input_settings(state);
+        }
+    }
 }
 
 /// What a device got, for the log -- the issue's own "log what each device
-/// got", and the only thing that stands in for `sol.input_devices()` today:
+/// got", and the only thing that stands in for `input_devices` today:
 /// a device's settings are told to the log, not yet to Lua (#157's own
 /// deliberate cut, see the PR this lands in).
 fn log_device(info: &crate::input::devices::DeviceInfo, report: &crate::input::devices::Report) {
@@ -2869,6 +3546,23 @@ pub(crate) fn answer_in(
 #[cfg(test)]
 mod tests {
     use super::{gone, nothing_in_flight, on_first_pass};
+
+    /// **A mouse's movement asks for its own frame, and no other event
+    /// does**: a button, and a device arriving, are drawn for whatever the
+    /// input path made of them.
+    #[test]
+    fn a_mouses_movement_asks_for_its_own_frame_and_no_other_event_does() {
+        use crate::synth::{Synthetic, events_for_test};
+        let [motion, button] = events_for_test();
+        let arrived = smithay::backend::input::InputEvent::<Synthetic>::DeviceAdded {
+            device: crate::synth::SynthDevice,
+        };
+        assert_eq!(
+            [&motion, &button, &arrived].map(super::asks_for_a_frame),
+            [false, true, true],
+            "(a mouse moved, a button pressed, a device plugged in)"
+        );
+    }
 
     #[test]
     fn device_lifecycle_is_routed_without_outputs_but_positional_input_is_not() {

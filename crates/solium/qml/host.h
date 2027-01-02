@@ -149,6 +149,13 @@ int solium_qml_scene_cursor_hotspot(const SoliumQmlScene *scene, double *x, doub
  * `qml::pointer::tests::a_published_pointer_reaches_solium_cursor`. */
 int solium_qml_pointer_publish(const char *json);
 
+/* What is dragged as `Solium.drag` reads it, as one JSON object: `state`,
+ * `action`, `mimeTypes`, `icon`, `width`, `height`, `margin`, `velocity`
+ * (`{ x, y }`) and `progress`. Returns 0 when Qt has not started, so the
+ * compositor sends it again.
+ * `qml::drag::tests::a_published_drag_reaches_solium_drag`. */
+int solium_qml_drag_publish(const char *json);
+
 /* A scene that renders into a buffer we allocated.
  *
  * `dmabuf_fd` is borrowed for the call — EGL takes its own reference on the
@@ -453,6 +460,10 @@ int solium_qml_scene_set_json(SoliumQmlScene *scene, const char *path, const cha
  */
 int solium_qml_scene_get_int(const SoliumQmlScene *scene, const char *name);
 
+/* How many times this process has looked a property's name up to read it, for
+ * the test that it does so once a name and not once a read. */
+unsigned long long solium_qml_property_lookups(void);
+
 /* Read a bool property. Non-clearing: this is state QML owns and we observe.
  * Path-aware, exactly as solium_qml_scene_get_int is and for the same reason. */
 int solium_qml_scene_get_bool(const SoliumQmlScene *scene, const char *name);
@@ -637,6 +648,28 @@ int solium_qml_scene_take_action(SoliumQmlScene *scene, const char **action,
 #define SOLIUM_QML_ROWS_MEDIA 10
 /* `Audio.streams` (#416, audio.h). */
 #define SOLIUM_QML_ROWS_AUDIO_STREAMS 11
+/* The machine's services' lists (#167, system.h). */
+#define SOLIUM_QML_ROWS_NETWORK_DEVICES 12
+#define SOLIUM_QML_ROWS_ACCESS_POINTS 13
+#define SOLIUM_QML_ROWS_VPNS 14
+#define SOLIUM_QML_ROWS_BLUETOOTH_DEVICES 15
+#define SOLIUM_QML_ROWS_BATTERIES 16
+#define SOLIUM_QML_ROWS_PANELS 17
+#define SOLIUM_QML_ROWS_INHIBITORS 18
+#define SOLIUM_QML_ROWS_END 19
+
+/* One of those services' own values, as a JSON object (`Which`'s number):
+ * 1 when Qt took it. And an action it refused. And which of them a scene has
+ * read, as bits: `qml::hosted::tests::a_service_is_wanted_once_a_scene_reads_it`. */
+int solium_qml_set_service(int service, const char *json);
+void solium_qml_service_failed(int service, const char *action, const char *error);
+int solium_qml_system_wanted(void);
+/* What a `SecretField` in a session's scene shows of what is typed for a
+ * network's password: how much, whether it is all selected, and whether it
+ * is taken now. And whether a scene shows one.
+ * `input::tests::a_network_password_is_typed_past_the_scene`. */
+int solium_qml_set_typed(int length, int selected, int accepting);
+int solium_qml_scene_has_secret_field(const SoliumQmlScene *scene);
 
 /* Apply one batch of row operations, rendered by `crate::models::diff::render`,
  * to a model: in order, every row's values written before any row is
@@ -666,6 +699,22 @@ int solium_qml_set_dirs_desktop(const char *text);
 
 #ifdef __cplusplus
 }
+
+/* A scene asks the compositor for something that changes none of its own
+ * pixels, a material's param say: the next drain reports it, so a frame is
+ * asked for. `qml::region::tests::a_changed_material_asks_for_a_frame`. */
+void solium_qml_touched();
+
+struct SoliumHosting;
+/* Whether the process draws its scenes on the GPU. */
+bool solium_qml_by_gpu();
+/* Have the scene of a hosting record drawn again, or its items laid out. */
+void solium_hosting_ask(SoliumHosting *hosting);
+void solium_hosting_polish(SoliumHosting *hosting);
+
+/* The one JavaScript engine every scene is in, or null before it starts. */
+class QJSEngine;
+QJSEngine *solium_qml_js_engine();
 #endif
 
 #endif /* SOLIUM_QML_HOST_H */

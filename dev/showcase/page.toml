@@ -62,5 +62,13 @@ Lua, a frame at a time.
 shots = ["aurora"]
 
 [[section]]
+title = "Bent in three dimensions"
+intro = """
+Any part that is drawn can stand bent on the mesh of an effect folder, and is
+used where it is seen. Nothing is until `effects.bend` says so.
+"""
+shots = ["ball", "drum"]
+
+[[section]]
 title = "The pointer and the keyboard"
 shots = ["cursor", "pill"]

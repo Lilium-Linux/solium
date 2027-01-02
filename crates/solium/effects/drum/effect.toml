@@ -1,0 +1,16 @@
+# The drum: a menu on a cylinder lying on its side, turned by the wheel, the
+# item in front the size it is when flat. Geometry in three dimensions, and a
+# frag that darkens what turns away.
+api = 2
+duration = 320
+easing = "outCubic"
+inputs = ["self"]
+grid = [1, 96]
+mesh = "drum.vert"
+frag = "drum.frag"
+
+[params]
+front = { default = 24, min = -100000, max = 100000 }   # which line of the menu is in front, in pixels from its top
+around = { default = 220, min = 20, max = 360 }         # how much of the way round the menu goes, in degrees
+stand = { default = 0.5, min = 0, max = 1 }             # where the drum stands in the menu's height: 0 at its top, 1 at its foot
+shade = { default = 0.75, min = 0, max = 1 }            # how dark what turns away gets

@@ -472,15 +472,24 @@ mod bus {
             "Next song".clone_into(&mut state.title);
             state.position = 1_000_000;
         }
-        let sent = Value::from(zbus::zvariant::Dict::from(super::metadata(
-            "Next song",
-            "https://example.org/a.jpg",
-        )));
-        bus.changed(HashMap::from([("Metadata".to_owned(), sent)]), &[]);
+        let track = || {
+            Value::from(zbus::zvariant::Dict::from(super::metadata(
+                "Next song",
+                "https://example.org/a.jpg",
+            )))
+        };
+        bus.changed(HashMap::from([("Metadata".to_owned(), track())]), &[]);
         let next = read(&server);
         assert_eq!(next.props.title, "Next song");
         assert_eq!(next.props.identity, "Fake", "kept from the first read");
         assert_eq!(next.position.map(|(micros, _)| micros), Some(1_000_000));
+
+        // A track that comes without a status, from a player that came up
+        // stopped: what it does with it is asked.
+        lock(&bus.state).status = "Paused".to_owned();
+        bus.changed(HashMap::from([("Metadata".to_owned(), track())]), &[]);
+        assert_eq!(read(&server).props.status, Status::Paused);
+        lock(&bus.state).status = "Playing".to_owned();
 
         // A status said to have changed, without saying to what: asked.
         lock(&bus.state).status = "Paused".to_owned();

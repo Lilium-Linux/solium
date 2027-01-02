@@ -1,0 +1,15 @@
+[package]
+name = "solium-bodies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Solium's bodies: rectangles with mass, springs, walls and collisions, with no compositor attached."
+
+[lints]
+workspace = true
+
+# Deliberately empty, as `solium-animation`'s is: a solver that can only be
+# tried by launching a compositor is one nobody tests.
+[dependencies]

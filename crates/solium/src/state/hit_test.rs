@@ -3,6 +3,7 @@
 //! under it, whether the pointer is over a pane, and the cursor asserted over the chrome.
 
 use super::*;
+use crate::ray::{Plane, Touch};
 use crate::stack::{Band, Owner};
 
 /// Whether `point` is somewhere a window living at `slot` could be drawn: on a
@@ -52,7 +53,7 @@ pub(super) fn shown_at(
 ///
 /// **One question for "is this window under this point", whether Rust or a
 /// script is asking.** [`Solium::window_under`] asks it of every pane in its walk,
-/// and `sol.window_at` of every window in the snapshot, which carries the
+/// and `window-at` of every window in the snapshot, which carries the
 /// slot, the frame and the screens for the purpose (`script::Drawn`). Until
 /// #134's fourth review the script's half asked only whether the drawn
 /// rectangle held the point, and so found what the Rust half had already
@@ -68,7 +69,7 @@ pub(super) fn shown_at(
 /// is every pane; the snapshot leaves out a pane that is not managed, one
 /// whose application has not arrived when `loading.reserves_a_slot` is off,
 /// and one scripts have been told has gone. Where the Rust walk stops at one
-/// of those, `sol.window_at` sees through it to the window behind. Older than
+/// of those, `window-at` sees through it to the window behind. Older than
 /// #134 and left as it stands:
 /// `sol_window_at_sees_through_the_panes_the_snapshot_leaves_out`. What is
 /// left of a window whose client has gone is seen through by both: the
@@ -374,7 +375,7 @@ pub(crate) enum Claim {
     /// overlay. What it does with the press is the script's business and the
     /// compositor has nothing to say about it.
     Surface,
-    /// A mode owns input — `sol.grab(true)`, which is overview. Every press is
+    /// A mode owns input — `grab(true)`, which is overview. Every press is
     /// the mode's, whatever is drawn under the pointer.
     Mode,
     /// The compositor's own chrome: a frame's band, or a resize border.
@@ -475,6 +476,18 @@ pub(crate) fn on_frame(
     pane.contains(local) && !client.contains(local)
 }
 
+/// Where a touch of a bent window is on its flat rectangle.
+fn on_rect(drawn: &Frame, touched: crate::warp::Touched) -> Touch {
+    Touch {
+        at: (
+            drawn.rect.loc.x + touched.uv.0 * drawn.rect.size.w,
+            drawn.rect.loc.y + touched.uv.1 * drawn.rect.size.h,
+        )
+            .into(),
+        near: touched.near,
+    }
+}
+
 impl Solium {
     /// Whether the pointer is over a pane, frame included.
     ///
@@ -499,7 +512,7 @@ impl Solium {
         // Never over a window that has gone: a close button lighting up as
         // the cursor crosses a pane fading out offers a press that nothing
         // will take (`a_window_that_left_is_nobodys_to_find`).
-        if self.panes.get(id).is_some_and(Pane::ghost) {
+        if self.panes.get(id).is_some_and(Pane::out_of_reach) {
             return false;
         }
         let Some(outer) = self.pane_outer_of(id) else {
@@ -508,7 +521,19 @@ impl Solium {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
-        outer.to_f64().contains(pointer.current_location())
+        let at = pointer.current_location();
+        // One drawn in three dimensions is somewhere else on the screen.
+        if self.presented.in_space()
+            && let Some(pane) = self.panes.get(id)
+        {
+            let drawn = self.drawn_at(pane, outer, self.clock.now());
+            if self.in_space(pane, &drawn) {
+                return self
+                    .touched(pane, &drawn, at)
+                    .is_some_and(|touch| drawn.covers(touch.at));
+            }
+        }
+        outer.to_f64().contains(at)
     }
 
     /// The compositor's own chrome under `location`, if any.
@@ -626,10 +651,16 @@ impl Solium {
         // `on_two_monitors_a_press_on_the_right_monitor_reaches_what_it_draws`
         // asks both. Nor has what is left of a window whose client has gone:
         // `a_window_that_left_is_nobodys_to_find`.
-        if !shown_at(outer, pane.ghost(), location, screens) {
+        if !shown_at(outer, pane.out_of_reach(), location, screens) {
             return PaneHit::Miss;
         }
         let drawn = self.drawn_at(pane, outer, now);
+        // Where on the flat window the point on the bent or tilted one is:
+        // off it, and off the border round it, it has no chrome there.
+        let Some(Touch { at: location, .. }) = self.touched_or_beside(pane, &drawn, location)
+        else {
+            return PaneHit::Miss;
+        };
         let in_outer = present::to_window_space(drawn, outer, location) - outer.loc.to_f64();
 
         // Only a *built* frame has a band to press. A pane reserving room for
@@ -697,6 +728,95 @@ impl Solium {
         })
     }
 
+    /// Where a point on the screen is on a window drawn in three dimensions:
+    /// the point of the flat window, in `drawn`'s rectangle, whose picture is
+    /// there, and how near the viewer. Through the mesh the last pass bent it
+    /// with (`Presented`), or through the matrix that tilts it or poses it in
+    /// a group ([`Plane`]); the point itself for a window drawn flat, which
+    /// costs one look into a map that is empty then and one at a matrix.
+    ///
+    /// Its chrome, its client, its frame and its popups' parent are all asked
+    /// at the answer, and so is a press held on it (`input::held`). What is
+    /// not: the window manager's own `window-at`, which goes by the rectangle;
+    /// `effects/README.md` says so.
+    /// `tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`,
+    /// `tests::real_client::reflow_on_close::scene3d::a_press_on_a_tilted_window_lands_on_what_is_drawn_there`.
+    pub(crate) fn touched(
+        &self,
+        pane: &Pane,
+        drawn: &Frame,
+        location: Point<f64, Logical>,
+    ) -> Option<Touch> {
+        if let Some(there) = self.through_flight(pane.id(), drawn, location) {
+            return there.map(|at| Touch { at, near: 0.0 });
+        }
+        if let Some(bent) = self.presented.bent(pane.id()) {
+            return bent.touched(location).map(|on| on_rect(drawn, on));
+        }
+        match Plane::of(drawn) {
+            Some(plane) => plane.touched(location),
+            None => Some(Touch {
+                at: location,
+                near: 0.0,
+            }),
+        }
+    }
+
+    /// [`Self::touched`], and where a bent window's own edge ends, as far as
+    /// a resize border hangs outside it. A plane goes on past its edge
+    /// without being asked. Not round the outline of a window curved away,
+    /// where what is beside the picture is more of the window and no edge.
+    fn touched_or_beside(
+        &self,
+        pane: &Pane,
+        drawn: &Frame,
+        location: Point<f64, Logical>,
+    ) -> Option<Touch> {
+        self.touched(pane, drawn, location).or_else(|| {
+            let bent = self.presented.bent(pane.id())?;
+            let beside = bent.beside(location, f64::from(resize::RESIZE_BORDER))?;
+            let inside = |at: f64| (0.0..=1.0).contains(&at);
+            (!(inside(beside.uv.0) && inside(beside.uv.1))).then(|| on_rect(drawn, beside))
+        })
+    }
+
+    /// [`Self::touched`] for the window's menus: on a mesh of their own while
+    /// it is bent, and otherwise on its plane, which they lie in.
+    /// `tests::real_client::reflow_on_close::scene3d::a_press_on_a_bent_windows_menu_lands_on_the_item_drawn_there`.
+    fn menu_touched(
+        &self,
+        pane: &Pane,
+        drawn: &Frame,
+        location: Point<f64, Logical>,
+    ) -> Option<Touch> {
+        match self.presented.over(pane.id()) {
+            Some(bent) => bent.touched(location).map(|on| on_rect(drawn, on)),
+            None if self.presented.bent(pane.id()).is_some() => Some(Touch {
+                at: location,
+                near: 0.0,
+            }),
+            None => self.touched(pane, drawn, location),
+        }
+    }
+
+    /// Whether `pane` owns the pixel at `location`: [`owns`], asked where
+    /// [`Self::touched`] puts the point.
+    fn drawn_under(
+        &self,
+        pane: &Pane,
+        location: Point<f64, Logical>,
+        now: Duration,
+        screens: &[Rectangle<i32, Logical>],
+    ) -> bool {
+        let outer = self.pane_outer(pane);
+        if !shown_at(outer, pane.out_of_reach(), location, screens) {
+            return false;
+        }
+        let drawn = self.drawn_at(pane, outer, now);
+        self.touched(pane, &drawn, location)
+            .is_some_and(|touch| drawn.covers(touch.at))
+    }
+
     /// A point in a pane's own space, through the transform it is drawn
     /// with, as [`Self::pane_chrome`] puts a press into it: where its frame's
     /// layers hear the pointer. Wherever the point is, on the pane or not.
@@ -708,6 +828,9 @@ impl Solium {
         let pane = self.panes.get(id)?;
         let outer = self.pane_outer(pane);
         let drawn = self.drawn_at(pane, outer, self.clock.now());
+        let location = self
+            .touched_or_beside(pane, &drawn, location)
+            .map_or(location, |touch| touch.at);
         Some(present::to_window_space(drawn, outer, location) - outer.loc.to_f64())
     }
 
@@ -759,7 +882,6 @@ impl Solium {
         }
         let screens = self.screens();
         for pane in self.panes_front_first(location) {
-            let outer = self.pane_outer(pane);
             // `covers`, not `rect.contains`: a pane drawn at opacity zero is
             // not on screen and owns no pixel, however solid the rectangle it
             // would be drawn at. See [`present::Frame::covers`], and #127's
@@ -771,17 +893,12 @@ impl Solium {
             // a hidden workspace carried over the next monitor covers pixels
             // that monitor never drew it on (#134's third review).
             //
-            // Both through [`owns`], which is also what `sol.window_at` asks,
+            // Both through [`owns`], which is also what `window-at` asks,
             // so a script and this walk put the same question to each window --
             // `on_two_monitors_sol_window_at_answers_what_the_right_monitor_draws`.
             // And never of what is left of a window whose client has gone.
-            if !owns(
-                outer,
-                pane.ghost(),
-                self.drawn_at(pane, outer, now),
-                location,
-                &screens,
-            ) {
+            // A bent window owns what it is bent over, [`Self::drawn_under`].
+            if !self.drawn_under(pane, location, now, &screens) {
                 continue;
             }
             // Covered. A pane whose application has not arrived has no window
@@ -920,7 +1037,10 @@ impl Solium {
         local: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         layer::surface_taking(output, layer, local, |surface| {
-            self.layer_shell.input_below.takes(surface.namespace())
+            self.layer_shell
+                .input_below
+                .takes(surface.namespace())
+                .then(|| self.on_layer(output, surface, local))?
         })
     }
 
@@ -953,7 +1073,7 @@ impl Solium {
         // `on_two_monitors_a_press_on_the_right_monitor_reaches_what_it_draws`
         // is this walk. Nor anything of a window whose client has gone:
         // `a_window_that_left_is_nobodys_to_find`.
-        if !shown_at(outer, pane.ghost(), location, screens) {
+        if !shown_at(outer, pane.out_of_reach(), location, screens) {
             return PaneSurface::Miss;
         }
         let frame = self.drawn_at(pane, outer, now);
@@ -975,6 +1095,41 @@ impl Solium {
         // (`PopupPointerGrab::button`). So a visible pane that does not
         // cover the point is still asked about its popups, and only about
         // those. `a_menu_past_its_parents_tile_takes_the_press` pins it.
+        //
+        // A window drawn in three dimensions is asked at the place on the
+        // flat one the point on it is, and everything below reads that; its
+        // menus likewise, which a bent one has on a mesh of their own, so
+        // they are asked first and apart from it.
+        // `tests::real_client::reflow_on_close::scene3d::a_press_on_a_tilted_window_lands_on_what_is_drawn_there`,
+        // `tests::real_client::reflow_on_close::transitions::a_press_on_a_bent_window_lands_on_what_is_drawn_there`.
+        let pointer = location;
+        // So are menus that stand bent each by themselves.
+        // `tests::real_client::reflow_on_close::bends::a_menu_stands_bent_and_a_press_lands_on_the_item_drawn_there`.
+        let apart = pane
+            .client()
+            .and_then(|window| self.bent_menu_at(window, pointer));
+        let bent = self.presented.bent(pane.id()).is_some() || apart.is_some();
+        let menus = match apart {
+            Some(at) => at.map(|at| Touch { at, near: 0.0 }),
+            None => self.menu_touched(pane, &frame, pointer),
+        };
+        if bent
+            && frame.shows()
+            && let Some(on) = menus
+            && let Some(window) = pane.client()
+            && let PaneSurface::Surface(surface, origin) = self.client_surface_at(
+                (pane, window),
+                (&frame, outer),
+                (pointer, on.at),
+                WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE,
+            )
+        {
+            return PaneSurface::Surface(surface, origin);
+        }
+        let touched = self.touched(pane, &frame, pointer);
+        let Some(Touch { at: location, .. }) = touched else {
+            return PaneSurface::Miss;
+        };
         let covered = frame.covers(location);
         // Where a grab its frame holds reaches over the client, the frame
         // has the pointer, and the client none of it (#417).
@@ -987,6 +1142,11 @@ impl Solium {
             return PaneSurface::Covered;
         }
         let (window, kind) = match pane.client() {
+            Some(window) if covered && bent => (
+                window,
+                WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+            ),
+            Some(_) if bent => return PaneSurface::Miss,
             Some(window) if covered => (window, WindowSurfaceType::ALL),
             // A popup and its own subsurfaces, and not the toplevel's tree.
             Some(window) if frame.shows() => (
@@ -1001,7 +1161,61 @@ impl Solium {
             None if covered => return PaneSurface::Covered,
             _ => return PaneSurface::Miss,
         };
+        // One that flies is drawn whole at its own proportions, and not fitted
+        // to what it is drawn in: pressed as it is where it rests.
+        // `tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`.
+        let (frame, location) = if self.flies(pane.id()) {
+            (
+                Frame::real(outer),
+                present::to_window_space(frame, outer, location),
+            )
+        } else {
+            (frame, location)
+        };
+        self.client_surface_at((pane, window), (&frame, outer), (pointer, location), kind)
+    }
 
+    /// The surface of `window`'s, of `kind`, under `location`, a point of the
+    /// pane as it is flat in `frame`'s rectangle, and the origin to measure
+    /// the pointer itself from, so `pointer - origin` is the point in it.
+    fn client_surface_at(
+        &self,
+        (pane, window): (&Pane, &Window),
+        (frame, outer): (&Frame, Rectangle<i32, Logical>),
+        (pointer, location): (Point<f64, Logical>, Point<f64, Logical>),
+        kind: WindowSurfaceType,
+    ) -> PaneSurface {
+        let (in_buffer, cut) = self.in_buffer((pane, window), (frame, outer), location);
+        // **And what the fit cuts away is not drawn, so it is not pressed.**
+        // A picture larger than its rectangle is cut to it, and since #233 an
+        // anchored one can be cut on its top or left, under the titlebar or
+        // a border: a point there maps into the buffer, onto pixels nobody
+        // sees. Only the popups, which are drawn uncut, are asked there.
+        // `a_press_on_what_an_anchored_picture_cuts_away_is_not_the_clients`.
+        let kind = if cut {
+            kind & (WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE)
+        } else {
+            kind
+        };
+        match window.surface_under(in_buffer, kind) {
+            Some((surface, surface_offset)) => {
+                let in_surface = in_buffer - surface_offset.to_f64();
+                PaneSurface::Surface(surface, pointer - in_surface)
+            }
+            None => PaneSurface::Miss,
+        }
+    }
+
+    /// `location`, a point of the pane as it is flat in `frame`'s rectangle, in
+    /// the coordinates of its client's buffer, and whether the client's
+    /// picture is cut away there. Anywhere, on the client or off it: a press
+    /// held on it goes on being heard past its edge (`input::held`).
+    pub(crate) fn in_buffer(
+        &self,
+        (pane, window): (&Pane, &Window),
+        (frame, outer): (&Frame, Rectangle<i32, Logical>),
+        location: Point<f64, Logical>,
+    ) -> (Point<f64, Logical>, bool) {
         // Into the client's own space through the very fit its picture is
         // drawn with (#133): off the buffer's drawn corner, and divided by
         // what the buffer was scaled by. A point in the titlebar lands
@@ -1030,19 +1244,8 @@ impl Solium {
         // stretched from the pane's outer size to the drawn rect, so
         // `pane_chrome` keeps it.
         let placed =
-            crate::render::place_client(self, pane, &frame, outer.size, window.geometry().size);
-        // **And what the fit cuts away is not drawn, so it is not pressed.**
-        // A picture larger than its rectangle is cut to it, and since #233 an
-        // anchored one can be cut on its top or left, under the titlebar or
-        // a border: a point there maps into the buffer, onto pixels nobody
-        // sees. Only the popups, which are drawn uncut, are asked there.
-        // `a_press_on_what_an_anchored_picture_cuts_away_is_not_the_clients`.
-        let kind = match placed.fit.crop {
-            Some(crop) if !crop.contains(location) => {
-                kind & (WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE)
-            }
-            _ => kind,
-        };
+            crate::render::place_client(self, pane, frame, outer.size, window.geometry().size);
+        let cut = placed.fit.crop.is_some_and(|crop| !crop.contains(location));
         let undo = |drawn: f64, factor: f64| {
             if factor.abs() > f64::EPSILON {
                 drawn / factor
@@ -1079,15 +1282,7 @@ impl Solium {
         //
         // Zero for a client with no decorations of its own, so a terminal
         // never noticed.
-        let in_buffer = in_window + window.geometry().loc.to_f64();
-
-        match window.surface_under(in_buffer, kind) {
-            Some((surface, surface_offset)) => {
-                let in_surface = in_buffer - surface_offset.to_f64();
-                PaneSurface::Surface(surface, location - in_surface)
-            }
-            None => PaneSurface::Miss,
-        }
+        (in_window + window.geometry().loc.to_f64(), cut)
     }
 
     /// What is topmost at a point among the bands above the windows:
@@ -1110,11 +1305,19 @@ impl Solium {
         let lifted = self.lifted_on(geometry);
         let now = self.clock.now();
         let screens = self.screens();
+        if scripts.is_some()
+            && let Some(item) = self.item_flying_at(&output, location, now)
+        {
+            return Some(item);
+        }
         crate::stack::above(lifted.is_some()).find_map(|band| match band {
             Band::Layer(layer, Owner::Client) => {
                 // A layer map's geometry is in its own output's coordinates.
-                layer::surface_under(&output, layer, location - geometry.loc.to_f64())
-                    .map(|(surface, origin)| Above::Client(surface, origin + geometry.loc.to_f64()))
+                let local = location - geometry.loc.to_f64();
+                layer::surface_under(&output, layer, local, |surface| {
+                    self.on_layer(&output, surface, local)
+                })
+                .map(|(surface, origin)| Above::Client(surface, origin + geometry.loc.to_f64()))
             }
             Band::Layer(layer, Owner::Script) => scripts
                 .and_then(|asking| self.script_at(&output, geometry, layer, location, asking))
@@ -1142,6 +1345,17 @@ impl Solium {
             self.topmost_above(location, Some(Asking::Press)),
             Some(Above::Client(..) | Above::Script(..))
         )
+    }
+
+    /// The window the pointer is over, by its id, as the window manager is
+    /// told it: none under something over the windows, nor behind the lock.
+    pub(crate) fn window_pointed(&self) -> Option<u64> {
+        let at = self.seat.get_pointer()?.current_location();
+        if self.lock.is_some() || self.pointed_above(at) {
+            return None;
+        }
+        self.window_under(at)
+            .map(|(window, _)| self.window_id(&window))
     }
 
     /// Whether the window frames are kept from the pointer at `location`:
@@ -1174,17 +1388,11 @@ impl Solium {
         let now = self.clock.now();
         let screens = self.screens();
         self.panes_front_first(location).any(|pane| {
-            let outer = self.pane_outer(pane);
-            owns(
-                outer,
-                pane.ghost(),
-                self.drawn_at(pane, outer, now),
-                location,
-                &screens,
-            ) || !matches!(
-                self.pane_surface_at(pane, location, now, &screens),
-                PaneSurface::Miss
-            )
+            self.drawn_under(pane, location, now, &screens)
+                || !matches!(
+                    self.pane_surface_at(pane, location, now, &screens),
+                    PaneSurface::Miss
+                )
         })
     }
 
@@ -1200,16 +1408,101 @@ impl Solium {
     /// takes it away is still drawing it: a press there reaches what is under
     /// it. `lifted_on` lifts no minimized window either.
     /// `tests::real_client::reflow_on_close::minimize::a_press_on_a_minimized_window_reaches_what_is_under_it`.
+    ///
+    /// **Nearest first, as they are drawn**: a present's `z` and a group's pose
+    /// put one window in front of another whatever the stack says, and a press
+    /// takes the one it sees. With neither, the stack's own order, and nothing
+    /// is sorted.
+    /// `tests::real_client::reflow_on_close::scene3d::the_nearest_of_two_posed_windows_takes_the_press`.
     fn panes_front_first(&self, location: Point<f64, Logical>) -> impl Iterator<Item = &Pane> {
         let lifted = monitor::at(&self.space, location)
             .and_then(|output| self.space.output_geometry(&output))
             .and_then(|screen| self.lifted_on(screen));
-        lifted.and_then(|id| self.panes.get(id)).into_iter().chain(
-            self.panes
-                .iter()
-                .rev()
-                .filter(move |pane| Some(pane.id()) != lifted && !pane.minimized()),
-        )
+        let layered = self.layered(location, lifted);
+        let plain = layered.is_none();
+        lifted
+            .and_then(|id| self.panes.get(id))
+            .into_iter()
+            .chain(layered.into_iter().flatten())
+            .chain(
+                self.panes
+                    .iter()
+                    .rev()
+                    .filter(move |_| plain)
+                    .filter(move |pane| Some(pane.id()) != lifted && !pane.minimized()),
+            )
+    }
+
+    /// The panes but `lifted`, topmost first, when their depths put them in
+    /// another order than the stack's; `None` when they do not, which is asked
+    /// of no window's frame while none is presented and none is in a group.
+    fn layered(
+        &self,
+        location: Point<f64, Logical>,
+        lifted: Option<crate::pane::PaneId>,
+    ) -> Option<Vec<&Pane>> {
+        if self.groups.is_empty() && !self.panes.iter().any(present::transformed) {
+            return None;
+        }
+        let now = self.clock.now();
+        let depth = |pane: &Pane| self.drawn_at(pane, self.pane_outer(pane), now).z;
+        let mut first = None;
+        if self
+            .panes
+            .iter()
+            .all(|pane| (depth(pane) - *first.get_or_insert_with(|| depth(pane))).abs() < 1e-6)
+            && !(self.effect_settings.depth.is_some() && self.presented.in_space())
+        {
+            return None;
+        }
+        let mut layered: Vec<(&Pane, f32)> = self
+            .panes
+            .iter()
+            .rev()
+            .filter(|pane| Some(pane.id()) != lifted && !pane.minimized())
+            .map(|pane| (pane, depth(pane)))
+            .collect();
+        crate::render::by_depth(&mut layered);
+        if self.effect_settings.depth.is_some() {
+            self.nearest_at(location, &mut layered);
+        }
+        Some(layered.into_iter().map(|(pane, _)| pane).collect())
+    }
+
+    /// Each run of windows in three dimensions, drawn as one scene with depth
+    /// (`crate::scene3d`), in the order the ray through `location` meets
+    /// them: which of two that cross is in front is another on each side of
+    /// the line.
+    /// `tests::real_client::reflow_on_close::scene3d::of_two_windows_that_cross_the_nearer_there_takes_the_press`.
+    fn nearest_at(&self, location: Point<f64, Logical>, layered: &mut [(&Pane, f32)]) {
+        let now = self.clock.now();
+        let met: Vec<Option<f64>> = layered
+            .iter()
+            .map(|(pane, _)| {
+                let drawn = self.drawn_at(pane, self.pane_outer(pane), now);
+                self.in_space(pane, &drawn).then(|| {
+                    self.touched(pane, &drawn, location)
+                        .filter(|touch| drawn.covers(touch.at))
+                        .map_or(f64::MIN, |touch| {
+                            touch.near + f64::from(crate::render::lift_of(&drawn))
+                        })
+                })
+            })
+            .collect();
+        let mut from = 0;
+        while from < met.len() {
+            let run = met[from..].iter().take_while(|near| near.is_some()).count();
+            if run > 1 {
+                let mut order: Vec<usize> = (from..from + run).collect();
+                // Within a hair of each other they are on one plane, in the
+                // order they are drawn in.
+                let near = |at: usize| (met[at].unwrap_or(f64::MIN) * 8.0).round();
+                order.sort_by(|a, b| near(*b).total_cmp(&near(*a)));
+                let sorted: Vec<(&Pane, f32)> = order.iter().map(|at| layered[*at]).collect();
+                layered[from..from + run].copy_from_slice(&sorted);
+            }
+            from += run.max(1);
+        }
     }
 
     /// Who a press at `location` would belong to.
@@ -1252,8 +1545,8 @@ impl Solium {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(crate::scripted::SurfaceId, Output)> {
-        if let Some(grab) = &self.hosted_grab {
-            return Some((grab.surface, grab.output.clone()));
+        if let Some((grab, _)) = self.grab_at(location) {
+            return Some((grab.surface, grab.output));
         }
         match self.topmost_above(location, Some(Asking::Press)) {
             Some(Above::Script(output, id, _)) => Some((id, output)),
@@ -1370,7 +1663,7 @@ impl Solium {
             // `a_point_is_on_a_window_only_on_a_monitor_that_draws_it`. A pane
             // with a built frame needs Qt, which this binary's tests cannot
             // start, so this walk is not driven by one.
-            if !shown_at(outer, pane.ghost(), location, &screens) {
+            if !shown_at(outer, pane.out_of_reach(), location, &screens) {
                 return None;
             }
             let drawn = self.drawn_at(pane, outer, now);
@@ -1379,6 +1672,7 @@ impl Solium {
             // wrong is a hover state on a window that is not there rather than
             // a lost click -- but it is the same question as the other three
             // walks and it gets the same answer. See `present::Frame::covers`.
+            let location = self.touched(pane, &drawn, location)?.at;
             if !drawn.covers(location) {
                 return None;
             }

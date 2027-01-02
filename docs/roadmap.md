@@ -47,7 +47,8 @@ Tracking: [hosted desktop](https://github.com/Lilium-Linux/solium/issues/169),
 ## Effects and presentation
 
 User-authored effect folders and shipped blur, glass, shade and genie already
-exist, and so does minimize with its way back (#30). Continue work on live
+exist, and so do minimize with its way back (#30) and effects a window opens,
+closes, moves and changes size through (#197). Continue work on live
 tuning, effect quality and performance, an effects-driven minimize (#202),
 live anchors, and cross-scene flights/morphs. A shared QML engine
 enables shared data and components; it does not by itself implement morphing.

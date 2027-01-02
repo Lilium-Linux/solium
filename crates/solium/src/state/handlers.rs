@@ -5,10 +5,15 @@
 //! popup configures, validating a move's start, `goes_with` and `decorate`.
 
 use super::*;
+use smithay::{
+    reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
+    wayland::selection::data_device::default_action_chooser,
+};
 
 impl CompositorHandler for Solium {
     fn new_surface(&mut self, surface: &WlSurface) {
         self.explicit_sync.surface(surface);
+        crate::fifo::surface(surface);
     }
 
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -29,14 +34,20 @@ impl CompositorHandler for Solium {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // When, for which refresh may clear the fifo barrier it sets (#76).
+        crate::fifo::applied(surface);
         // Before the buffer is taken below: whether this commit gives a new
         // one to a surface a window that went is still drawn from.
         self.let_go_of_reused(surface);
+        // And whether it is a frame from a client that was asked to close.
+        self.note_redraw_after_close(surface);
         // Imports the client's attached buffer into renderer-visible state.
         // Without it every surface is silently empty: the window maps, the
         // client draws, and the compositor renders nothing.
         crate::explicit_sync::before_import(self, surface);
         on_commit_buffer_handler::<Self>(surface);
+        // A drag's icon: where its client moved it, and its size now.
+        self.drag_committed(surface);
 
         // A client committing is the screen changing. Nothing else says so --
         // and on the hardware, where drawing waits to be asked, nothing else
@@ -52,7 +63,14 @@ impl CompositorHandler for Solium {
         // client that only knows `wl_surface.preferred_buffer_scale` would
         // otherwise draw at 1x on a 2x screen and be scaled up.
         if let Some(output) = self.output_for_surface(surface) {
-            let scale = output.current_scale().integer_scale();
+            let mut scale = output.current_scale().integer_scale();
+            // Seen near in three dimensions, more than its monitor's
+            // (`effects.detail`).
+            if self.effect_settings.detail.is_some() {
+                #[expect(clippy::cast_possible_truncation, reason = "a monitor's scale")]
+                let near = self.fractional_scale_for(surface).ceil() as i32;
+                scale = scale.max(near);
+            }
             let transform = output.current_transform();
             with_states(surface, |states| {
                 smithay::wayland::compositor::send_surface_state(surface, states, scale, transform);
@@ -67,8 +85,13 @@ impl CompositorHandler for Solium {
             }
             if let Some(window) = self.window_for(&root) {
                 window.on_commit();
+                // This may be the answer a placement, or a fullscreen
+                // change, holds the window for: weighed now, so a client
+                // that has answered is drawn as it answered from this
+                // commit, as a window nothing holds is.
+                self.settle_answer_of(&window);
                 // Ahead of the first show, so that a window launched with
-                // `sol.spawn` whose first limits come with its first frame is
+                // `spawn` whose first limits come with its first frame is
                 // still one that has not been shown when the layouts hear of
                 // them -- which is when `tiling.lua` may place it again. For
                 // a window its application opened, the show is its `open`, and
@@ -243,10 +266,14 @@ impl XdgShellHandler for Solium {
         &mut self.xdg_shell_state
     }
 
+    fn client_pong(&mut self, client: smithay::wayland::shell::xdg::ShellClient) {
+        self.close_read(&client);
+    }
+
     fn new_toplevel(&mut self, surface: smithay::wayland::shell::xdg::ToplevelSurface) {
-        surface.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Activated);
-        });
+        // Activated from its first configure, since a new window is given the
+        // keyboard at its first frame; one that is not is told so then.
+        self.opens_activated(&surface);
 
         // Every commit of the window passes a round first: one answering a
         // size a layout's drag told it together with its neighbours is held
@@ -257,10 +284,11 @@ impl XdgShellHandler for Solium {
         );
 
         let window = Window::new_wayland_window(surface.clone());
-        self.map_stacked(window.clone(), (0, 0), true);
+        self.map_stacked(window.clone(), (0, 0), false);
         // On the same line as the map, so nothing can observe a mapped window
         // that has no pane -- `trigger_open` is about to ask for its id.
-        self.adopt_or_open(window);
+        let pane = self.adopt_or_open(window);
+        self.host_scene(&surface, pane);
         // A client may not attach a buffer until it has been configured once.
         // After the adoption, which configures a window arriving in a
         // launch's pane with the pane's size: that is then its first
@@ -280,6 +308,18 @@ impl XdgShellHandler for Solium {
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         self.decide_frame(&surface);
         self.refresh_inhibitors();
+        if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.tell_renamed(&window);
+        }
+    }
+
+    /// A window's title changed: told to a window manager that listens for
+    /// it, with the window's row.
+    /// `tests::real_client::fullscreen_glides::a_window_manager_that_listens_is_told_a_windows_new_title`.
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.tell_renamed(&window);
+        }
     }
 
     /// Which configure a toplevel has acknowledged, remembered for the commit
@@ -421,9 +461,15 @@ impl XdgShellHandler for Solium {
     /// return below happens before `set_grab` is called, except the one that
     /// has already called `ungrab` to undo what `grab_popup` recorded.
     fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
             return;
         };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| state.grab(surface, asked, serial));
+            return;
+        }
         let popup = PopupKind::Xdg(surface);
 
         // The root is computed here rather than left to `grab_popup`, and this
@@ -463,6 +509,18 @@ impl XdgShellHandler for Solium {
                 surface.send_popup_done();
             }
             tracing::debug!("refused a popup grab: the session is locked");
+            return;
+        }
+
+        // And a grab takes the keyboard from whoever has it, so a window that
+        // has not got it may take it only with the user's hand (#136).
+        if !self.grab_by_hand(&root, serial) {
+            if let PopupKind::Xdg(surface) = &popup {
+                surface.send_popup_done();
+            }
+            tracing::debug!(
+                "refused a popup grab: its window has neither the keyboard nor a press"
+            );
             return;
         }
 
@@ -562,20 +620,17 @@ impl XdgShellHandler for Solium {
             return;
         };
         let output = wl_output.as_ref().and_then(Output::from_resource);
-        self.fullscreen(&window, output);
+        self.client_fullscreen(&window, output);
     }
 
     /// A client asking to be minimized: `xdg_toplevel.set_minimized`, its
-    /// own button for it. Done as `sol.minimize` does it (#30). xdg has no
+    /// own button for it. Done as `minimize` does it (#30). xdg has no
     /// request to come back; a minimized window is shown again by
     /// focusing it or by a script.
     /// `tests::real_client::reflow_on_close::minimize::a_client_asking_to_be_minimized_is_minimized`.
     fn minimize_request(&mut self, surface: ToplevelSurface) {
-        if let Some(pane) = self
-            .window_for(surface.wl_surface())
-            .and_then(|window| self.panes.id_of(&window))
-        {
-            self.minimize(pane);
+        if let Some(window) = self.window_for(surface.wl_surface()) {
+            self.client_minimize(&window);
         }
     }
 
@@ -613,16 +668,22 @@ impl XdgShellHandler for Solium {
     /// And asking for it back: `Solium::unfullscreen`.
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for(surface.wl_surface()) {
-            self.unfullscreen(&window);
+            self.client_unfullscreen(&window);
         }
     }
 
     /// A client asking to be dragged — what client-side decorations send when
     /// their own titlebar is grabbed.
     fn move_request(&mut self, surface: ToplevelSurface, seat: WlSeat, serial: Serial) {
-        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
             return;
         };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| state.move_request(surface, asked, serial));
+            return;
+        }
         let Some(start_data) = self.drag_start_data(&seat, surface.wl_surface(), serial) else {
             return;
         };
@@ -636,8 +697,72 @@ impl XdgShellHandler for Solium {
             return;
         };
 
+        if self.offer(&window, solium_wm_protocol::Request::Move) {
+            return;
+        }
         MoveGrab::start(self, &pointer, start_data, window, location, serial);
         // Its `begin`, told before the client's next motion can move it.
+        crate::input::grab::settle_drags(self, true);
+    }
+
+    /// And asking to be resized by an edge, as one that draws its own borders
+    /// does when they are pressed: by the same drag the compositor's own
+    /// border starts. Not a fullscreen or maximised window, whose size is
+    /// not the pointer's to say.
+    /// `tests::real_client::follow::operation::a_client_resizes_itself_by_an_edge`.
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: WlSeat,
+        serial: Serial,
+        edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) {
+        let Some(name) = crate::input::touch::edge_name(edges) else {
+            return;
+        };
+        let asked = seat;
+        let Some(seat) = Seat::<Self>::from_resource(&asked) else {
+            return;
+        };
+        // Another person's is theirs to do (`crate::seats`).
+        if self.seat != seat {
+            self.on_seat(&seat, |state| {
+                state.resize_request(surface, asked, serial, edges)
+            });
+            return;
+        }
+        let Some(start_data) = self.drag_start_data(&seat, surface.wl_surface(), serial) else {
+            return;
+        };
+        let Some(window) = self.window_for(surface.wl_surface()) else {
+            return;
+        };
+        let Some(pointer) = seat.get_pointer() else {
+            return;
+        };
+        let states = window_state::states(&window);
+        if states.fullscreen || states.maximized {
+            return;
+        }
+        if self.offer(
+            &window,
+            solium_wm_protocol::Request::Resize(name.to_owned()),
+        ) {
+            return;
+        }
+        let Some(outer) = self.outer_geometry(&window) else {
+            return;
+        };
+        if crate::input::resize::busy(self) {
+            return;
+        }
+        if self
+            .pointer
+            .assert(Some(crate::input::resize::cursor(edges)))
+        {
+            self.redraw = true;
+        }
+        crate::input::resize::start(self, &pointer, start_data, (window, outer), edges, serial);
         crate::input::grab::settle_drags(self, true);
     }
 
@@ -1143,14 +1268,14 @@ impl XdgActivationHandler for Solium {
         }
 
         // Anyone else's: a window asking for focus, which is what the protocol
-        // is for, and honoured whoever minted the token. **That is not focus-
-        // stealing prevention, and there is none.** This comment used to say a
-        // client could not mint a token for itself; it can. `token_created` is
-        // not overridden, and smithay's default keeps every token a client asks
-        // for -- with no input serial and no surface -- so any client can make
-        // one and bring itself forward:
-        // `a_client_can_mint_itself_an_activation_token_and_take_the_keyboard_with_it`
-        // pins that as it stands.
+        // is for. **Any client can make a token**, so one counts only with the
+        // user's hand behind it, which `activation.rs` tells: Solium's own,
+        // made for a notification's action or a tray item, or a client's with
+        // the serial of a press it was just given (#136). Any other leaves the
+        // keyboard where it is and the window urgent, and the scripts are told
+        // `refused`, so that none follows it:
+        // `asking::a_token_a_client_mints_itself_does_not_take_the_keyboard`.
+        // So does a window that waits for the hand itself (`focus-by-hand`).
         //
         // **A window on a workspace nobody is looking at is refused before it
         // is focused**, and it is refused rather than focused and handed back.
@@ -1193,12 +1318,15 @@ impl XdgActivationHandler for Solium {
         // `workspaces.lua` shows the window's workspace and focuses it, as a
         // dock does for a running application
         // (`relaunch::relaunching_an_application_whose_window_is_on_another_workspace_keeps_it_there_and_brings_it_into_view`).
-        // For any other token it does nothing more, since any client can make
-        // one: a click on a notification for a window on a hidden desk still
-        // changes nothing on screen, and the typing does not go with it
+        // For any other token it does nothing more: a click on a notification
+        // for a window on a hidden desk still changes nothing on screen, and
+        // the typing does not go with it
         // (`relaunch::a_genuine_activation_is_told_as_a_request_and_the_view_stays_where_it_is`).
         if let Some(window) = self.window_for(&surface) {
             let pane = self.panes.id_of(&window);
+            let refused = claimed == Claimed::Ordinary
+                && (!self.asked_by_hand(&data)
+                    || pane.is_some_and(|pane| self.by_hand.contains(&pane.get())));
             if pane
                 .and_then(|pane| self.panes.get(pane))
                 .is_some_and(Pane::leaving)
@@ -1206,6 +1334,16 @@ impl XdgActivationHandler for Solium {
                 tracing::debug!(
                     "a window being closed asked to be brought forward, and the keyboard stayed \
                      where it was"
+                );
+            } else if refused {
+                // A window that has the keyboard already wants nothing more.
+                if let Some(pane) = pane.filter(|_| !self.is_focused(&window)) {
+                    self.urgent.insert(pane.get());
+                    self.redraw = true;
+                }
+                tracing::debug!(
+                    "a window asked to be brought forward with no press of the user's behind \
+                     it, and the keyboard stayed where it was"
                 );
             } else if pane.is_some_and(|pane| self.carried_by_a_selection(pane)) {
                 // That refusal is this window wanting you: it is urgent until
@@ -1244,7 +1382,7 @@ impl XdgActivationHandler for Solium {
                 }
             }
             if let Some(pane) = pane {
-                self.trigger_activate(pane, claimed);
+                self.trigger_activate(pane, if refused { "refused" } else { claimed.why() });
             }
         }
         self.activation_state.remove_token(&token);
@@ -1376,17 +1514,24 @@ impl SeatHandler for Solium {
     /// picture genuinely did not change. It is now the main visible path of the
     /// whole feature, and a feature that only works while the mouse is moving
     /// reads as a broken one.
-    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.pointer.show(image);
+    ///
+    /// On the seat it names: another person's pointer has a picture of its
+    /// own (`crate::seats`).
+    fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
+        self.on_seat(seat, |state| state.pointer.show(image));
         self.redraw = true;
     }
     /// Text-input focus follows the keyboard's:
     /// `text_input::tests::a_field_whose_window_loses_the_keyboard_is_gone`.
     /// So do the shortcuts a window asked for (#58): see `shortcuts_inhibit`.
-    fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        self.remember_layer_focus(focused);
-        self.text_input_focus(focused);
-        self.settle_inhibitors(focused);
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.on_seat(seat, |state| {
+            state.remember_layer_focus(focused);
+            if state.first_seat_acts() {
+                state.text_input_focus(focused);
+                state.settle_inhibitors(focused);
+            }
+        });
     }
 }
 
@@ -1431,7 +1576,7 @@ impl DmabufHandler for Solium {
 delegate_dmabuf!(Solium);
 
 impl SelectionHandler for Solium {
-    type SelectionUserData = ();
+    type SelectionUserData = crate::exchange::Held;
 
     /// A Wayland client has copied something. Tell the X11 side it exists.
     ///
@@ -1445,10 +1590,40 @@ impl SelectionHandler for Solium {
         source: Option<SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        let mimes = source.map(|source| source.mime_types());
+        if matches!(ty, SelectionTarget::Clipboard) {
+            self.clipboard_changed(mimes.clone(), false);
+        }
+        self.offer_to_x11(ty, mimes);
+    }
+
+    /// Something asks for a selection the compositor offers: an X11 client's,
+    /// recorded here and carried out by the backend (see
+    /// `pending_selection`), or what a scene copied.
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        held: &crate::exchange::Held,
+    ) {
+        match held {
+            crate::exchange::Held::X11 => self.pending_selection.push_back((ty, mime_type, fd)),
+            crate::exchange::Held::Scene(text) => {
+                self.exchange
+                    .write(fd, std::sync::Arc::from(text.as_bytes()));
+            }
+        }
+    }
+}
+
+impl Solium {
+    /// Tell the X11 side who has a selection now, and in which formats.
+    pub(crate) fn offer_to_x11(&mut self, ty: SelectionTarget, mimes: Option<Vec<String>>) {
         let Some(xwm) = self.xwm.as_mut().map(|xwm| &mut xwm.wm) else {
             return;
         };
-        let mimes = source.map(|source| source.mime_types());
         if let Err(err) = xwm.new_selection(ty, mimes) {
             tracing::warn!(?err, ?ty, "could not offer a selection to X11");
             return;
@@ -1471,20 +1646,6 @@ impl SelectionHandler for Solium {
         // is the point.
         let _ = xwm.get_randr_primary_output();
     }
-
-    /// A Wayland client wants to read a selection an X11 client owns.
-    ///
-    /// Recorded here and carried out by the backend: see `pending_selection`.
-    fn send_selection(
-        &mut self,
-        ty: SelectionTarget,
-        mime_type: String,
-        fd: std::os::fd::OwnedFd,
-        _seat: Seat<Self>,
-        (): &(),
-    ) {
-        self.pending_selection.push_back((ty, mime_type, fd));
-    }
 }
 
 impl OutputHandler for Solium {}
@@ -1492,6 +1653,15 @@ impl OutputHandler for Solium {}
 impl DataDeviceHandler for Solium {
     fn data_device_state(&self) -> &DataDeviceState {
         &self.data_device_state
+    }
+
+    /// What smithay would choose, kept as it is chosen: what a drag would do
+    /// is one of the things its scenes and its effects read
+    /// (`crate::drag::offer`).
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        let chosen = default_action_chooser(available, preferred);
+        self.drag.chose(chosen);
+        chosen
     }
 }
 impl PrimarySelectionHandler for Solium {
@@ -1516,7 +1686,7 @@ impl smithay::wayland::selection::ext_data_control::DataControlHandler for Soliu
 
 impl ClientDndGrabHandler for Solium {
     /// A client has started a drag, and this is the only moment its icon is
-    /// offered. See [`Solium::dnd_icon`] for why nothing can ask for it later.
+    /// offered. See `Solium::drag` for why nothing can ask for it later.
     ///
     /// `icon` is `None` for a drag the client chose not to illustrate, which is
     /// ordinary and not a failure — a text selection dragged inside one window
@@ -1552,30 +1722,25 @@ impl ClientDndGrabHandler for Solium {
     /// than hypothetical: [`Solium::new`] calls `seat.add_touch()`, and
     /// `input::handle` routes `TouchDown` into it.
     ///
-    /// It costs nothing today because a finger moves no pointer. Both guarded
+    /// It costs nothing because a finger moves no pointer. Both guarded
     /// writes sit on the pointer motion paths, so a touch drag reaches neither
     /// unless a mouse is moved alongside the finger — and at that point the
     /// pointer honestly is not the thing dragging, so describing what is under
-    /// it is the right answer rather than a missed one. What a touch drag does
-    /// get wrong is the icon, which `render::elements` puts at the pointer
-    /// because the pointer is the only position it has; re-deriving that from
-    /// the touch grab is the work touch support will bring, and the cursor
-    /// rules here are the pointer's and stay the pointer's.
+    /// it is the right answer rather than a missed one. The icon is the
+    /// finger's for the whole drag (`crate::drag::Carrier`).
     fn started(
         &mut self,
-        _source: Option<WlDataSource>,
+        source: Option<WlDataSource>,
         icon: Option<WlSurface>,
         _seat: Seat<Self>,
     ) {
-        self.dnd_icon = icon;
-        // The icon appears at the pointer on the next frame and nothing else
-        // on screen has changed, so without this a drag started without moving
-        // the mouse would draw nothing until something unrelated redrew.
-        self.redraw = true;
+        self.application_drags(source.as_ref());
+        self.drag_started(source.as_ref(), icon);
     }
 
     /// The buttons came up. Whether the drop was accepted or refused, the icon
-    /// stops being drawn now.
+    /// stops being drawn now, or once what the configuration's `drag.drop` or
+    /// `drag.refused` plays is over.
     ///
     /// **This is the reliable end of a drag, and the only one.** `DnDGrab`
     /// implements `PointerGrab::unset` (and `TouchGrab::unset`) as a call to
@@ -1583,16 +1748,41 @@ impl ClientDndGrabHandler for Solium {
     /// something else, a cancelled touch, and an ordinary button release all
     /// arrive here. Clearing anywhere else would leave the icon painted over
     /// the session after the gesture that owned it was over.
-    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
-        self.dnd_icon = None;
-        // The icon was drawn last frame and will not be this one. Nothing else
-        // damages that region, so a drop onto a still window would otherwise
-        // leave the icon on screen until the next unrelated frame.
-        self.redraw = true;
+    fn dropped(&mut self, target: Option<WlSurface>, validated: bool, _seat: Seat<Self>) {
+        // One let go over a scene that takes drops is dropped there: no
+        // application took it, and it has not been refused.
+        let taken = validated || self.drag_over_scene();
+        self.drag_let_go();
+        self.drag_ended(target.as_ref(), taken);
     }
 }
 
-impl ServerDndGrabHandler for Solium {}
+/// A drag a scene began (`crate::exchange`).
+impl ServerDndGrabHandler for Solium {
+    fn action(
+        &mut self,
+        action: smithay::reexports::wayland_server::protocol::wl_data_device_manager::DndAction,
+        _seat: Seat<Self>,
+    ) {
+        self.drag_chose(action);
+    }
+
+    fn dropped(&mut self, _seat: Seat<Self>) {
+        self.drag_let_go();
+    }
+
+    fn cancelled(&mut self, _seat: Seat<Self>) {
+        self.application_drag_ended(false);
+    }
+
+    fn send(&mut self, mime_type: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>) {
+        self.serve_drag(&mime_type, fd);
+    }
+
+    fn finished(&mut self, _seat: Seat<Self>) {
+        self.application_drag_ended(true);
+    }
+}
 
 /// `xdg_dialog_v1` -- a client saying a toplevel is a modal dialog.
 ///

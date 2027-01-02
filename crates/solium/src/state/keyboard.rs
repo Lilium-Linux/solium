@@ -233,8 +233,9 @@ impl Solium {
     ///
     /// Every candidate is a window [`Self::settle_focus`] could always hand
     /// the keyboard to: not on its way out, not minimized -- even while the
-    /// present taking it away is still on screen (#30) -- and headed
-    /// somewhere on screen. `"pointer"` asks `window_under_at`, which walks
+    /// present taking it away is still on screen (#30) -- headed somewhere on
+    /// screen, and not one that waits for the user's hand
+    /// (`Self::by_hand`, #56). `"pointer"` asks `window_under_at`, which walks
     /// no minimized window.
     /// `"neighbour"` and `"recent"` keep to the monitor the closed window was
     /// on -- the rectangle it stood in, by its centre, as every window is
@@ -251,13 +252,15 @@ impl Solium {
         match word {
             Successor::Pointer => at
                 .and_then(|at| self.window_under_at(at, landed))
-                .map(|(window, _)| window),
+                .map(|(window, _)| window)
+                .filter(|window| !self.waits_for_the_hand(self.panes.id_of(window))),
             Successor::Topmost => self
                 .panes
                 .iter()
                 .rev()
                 .filter(|pane| !pane.leaving() && !pane.minimized())
                 .filter(|pane| self.on_stage(pane, screens, landed))
+                .filter(|pane| !self.waits_for_the_hand(Some(pane.id())))
                 .find_map(|pane| pane.client().cloned()),
             Successor::Recent => {
                 let (gone, stood) = left?;
@@ -281,6 +284,13 @@ impl Solium {
         }
     }
 
+    /// Whether a window gets the keyboard only by the user's hand, which a
+    /// window closing is not.
+    /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_is_not_settled_on`.
+    fn waits_for_the_hand(&self, pane: Option<crate::pane::PaneId>) -> bool {
+        pane.is_some_and(|pane| self.by_hand.contains(&pane.get()))
+    }
+
     /// The windows that could take the keyboard from `gone`, on the monitor
     /// it stood on: those focused before, most recently first, and then the
     /// rest, topmost first. Where each is laid out is where it is going, so a
@@ -298,6 +308,7 @@ impl Solium {
             pane.id() != gone
                 && !pane.leaving()
                 && !pane.minimized()
+                && !self.waits_for_the_hand(Some(pane.id()))
                 && pane.client().is_some()
                 && self.on_stage(pane, screens, landed)
                 && self.output_of(self.laid_out_at(pane)) == monitor
@@ -432,7 +443,7 @@ impl Solium {
         // left to `give_keyboard` to refuse halfway through. A focus that is
         // refused must not restack a window behind the lock, activate an X11
         // window, or tell a layout that something is focused when nothing is.
-        // Scripts (`sol.focus`), layouts' event handlers, xdg-activation and
+        // Scripts (`focus`), layouts' event handlers, xdg-activation and
         // `settle_focus` all arrive here, and all of them can while locked.
         if !self.may_focus(window) {
             tracing::debug!("refused window focus by the seat policy");
@@ -440,9 +451,9 @@ impl Solium {
         }
         // **A minimized window is shown again before it is focused** (#30):
         // it may never hold the keyboard minimized, and focusing one -- a
-        // click in an overview, `sol.focus`, an activation -- is asking for
+        // click in an overview, `focus`, an activation -- is asking for
         // it back. After the lock's rule above, so a focus behind the lock
-        // shows nothing and reflows nothing, as `sol.act("windows.unminimize")`
+        // shows nothing and reflows nothing, as `act("windows.unminimize")`
         // is answered `locked` there.
         // `tests::real_client::reflow_on_close::minimize::focusing_a_minimized_window_shows_it_first`,
         // `tests::real_client::lock_focus::focusing_a_minimized_window_behind_the_lock_leaves_it_minimized`.
@@ -463,25 +474,27 @@ impl Solium {
         // went, by `settle_focus`'s choice or by anyone else's.
         self.keyboard_left = None;
         // Any explicit focus ends a scene's hold on the keyboard, a click on a
-        // window and `sol.focus` among them (Ruling 14).
+        // window and `focus` among them (Ruling 14).
         // `tests::real_client::reflow_on_close::hosted::clicking_a_window_ends_the_shells_hold`,
         // `tests::real_client::reflow_on_close::hosted::sol_focus_ends_the_shells_hold`.
         self.end_keyboard_hold(false);
         // Frames are drawn differently focused and unfocused, and restacking
         // changes what covers what. Both are the screen changing.
         self.redraw = true;
-        // `true` restacks: a clicked window comes to the front.
-        self.map_stacked(window.clone(), location, true);
+        // A restack: a clicked window comes to the front.
+        self.map_stacked(window.clone(), location, false);
 
         if self.seat.get_keyboard().is_some() {
             // The window's own surface, so this works for an X11 window as
             // well as an xdg one.
             let surface = window.wl_surface().map(|surface| surface.into_owned());
+            self.note_went_to(surface.as_ref(), source);
             self.give_keyboard(surface.clone(), serial);
             // X11 wants telling separately, in its own terms: a window that
             // has keyboard focus but was never activated draws itself
             // unfocused however much typing goes into it.
             crate::xwayland::activate(self, surface.as_ref());
+            self.settle_activated();
         }
 
         // Most recently focused first, for `Windows`' `focusOrder`, and a
@@ -490,6 +503,12 @@ impl Solium {
         // `tests::real_client::reflow_on_close::hosted::focus_order_is_most_recent_first`,
         // `tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`,
         // `tests::real_client::reflow_on_close::keyboard_at_open::a_refused_activation_marks_the_window_urgent_until_it_is_focused`.
+        // What another person looks at is not where the session's keyboard was,
+        // and no layout follows it.
+        // `tests::real_client::lock_focus::seats::two_people_type_into_two_windows`.
+        if !self.first_seat_acts() {
+            return;
+        }
         let id = self.window_id(window);
         let panes = &self.panes;
         let open = |each: &u64| {
@@ -501,6 +520,11 @@ impl Solium {
         self.focus_history.insert(0, id);
         self.urgent.remove(&id);
         self.urgent.retain(open);
+        self.by_hand.retain(open);
+        // As long as anything of it is drawn, its way out included.
+        // `tests::real_client::reflow_on_close::rules::a_private_window_stays_private_as_it_closes`.
+        self.private
+            .retain(|each| panes.by_script_id(*each).is_some());
 
         // A layout may want to follow: a scroller brings the focused column
         // fully into view, which is the difference between clicking a window

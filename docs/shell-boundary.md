@@ -404,29 +404,40 @@ the models `Windows` ("Windows, live", below), `Workspaces` ("Workspaces, as
 the configuration has them", below), `Apps` and `Folder`, which every scene
 reads by name, but which are no singletons: Solium's own lock scenes and
 the pointer's scene, the scenes drawn over the lock, read empty ones under
-the same names, a `Tray` with no items and a `Media` with no players
+the same names, a `Tray` with no items and a `Media` with no players, and a
+`Network`, a `Bluetooth` and a `Session` that name nothing ("The machine's
+own services, live", below)
 (`lock_auth::tests::a_lock_scene_reads_only_what_a_lock_may_show`,
 `lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`); the types `Grab` ("Popups that hold the
 pointer", above), `WindowList` ("Windows, live") and `WorkspaceList`
 ("Workspaces, as the configuration has them"); the pane-style types
-`PaneStyle` and `Layer`, and the keyboard pill's `KeyboardPill` and
-`KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
-`Solium` object, which any item can read, with exactly ten members:
+`PaneStyle` and `Layer`, `Thumbnail` ([below](#thumbnails)), `Popout` ([below](#popouts)), and the keyboard
+pill's `KeyboardPill` and `KeyboardPillLayer` (the [panes README](../crates/solium/qml/panes/README.md)); and the attached
+`Solium` object, which any item can read, with exactly seventeen members:
 `Solium.monitor`, the monitor this instance of the scene is on (below);
 `Solium.input`, `true`, `false` or `"hover"` (above);
 `Solium.surface.reserve.top`, `right`, `bottom` and `left` ("Room of its own",
 below); `Solium.keyboard.wants` and `claims` (above); `Solium.status`,
 the text `sol.status` set ("Workspaces, as the configuration has them",
-below); `Solium.send(action, data)`, what it asks Lua to do
+below); `Solium.groups`, each group's pose this frame, by its name
+([below](#a-world-the-window-manager-moves)); `Solium.send(action, data)`,
+what it asks Lua to do
 ([below](#what-a-hosted-shell-is-given)); `Solium.cursor`, the pointer, and
 the hotspot a pointer scene sets
 ([What a pointer scene is given](#what-a-pointer-scene-is-given));
-and `Solium.region`, `Solium.material` and `Solium.materialState`, which
-every item accepts and nothing reads until materials exist
-([#199](https://github.com/Lilium-Linux/solium/issues/199)), `materialState`
-reading `"off"` till then
-(`qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`,
-`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+`Solium.drag`, what an application is dragging
+([What a drag's scene is given](#what-a-drags-scene-is-given));
+`Solium.startDrag(data, callback)`, a drag out of the scene
+([Fingers, files and the clipboard](#exchange));
+`Solium.data` and `Solium.request(action, data, callback)`, what the
+configuration tells a scene and answers it
+("[Data of your own](#data)", below);
+`Solium.region`, `Solium.radius`, `Solium.material` and
+`Solium.materialState`, an effect drawn behind an item
+("[Materials](#materials)", below);
+and `Solium.morph`, an item that becomes an item of another scene
+([below](#morphs))
+(`qml::hosted::tests::the_attached_type_shares_the_solium_uri_with_the_shipped_module`).
 Nothing else is public: `Insets`, `ClientTreatment` and `ClientShadow` are
 internal, and the row types have no name, so a shell's own `Monitor.qml` is
 not shadowed
@@ -461,6 +472,671 @@ reserves nothing, and `Solium.keyboard` and a `Grab` hold nothing
 `Solium.input` changes nothing there either, since what reaches a pane's
 layers is decided by the pane, not by the scene's item tree. `Theme` and
 `Keyboard` are the same in every scene.
+
+<a id="exchange"></a>
+### Fingers, files and the clipboard
+
+What Qt Quick does with input it does here, with nothing to set up:
+
+- **An item outside its parent's bounds** hears the pointer: a menu that is a
+  child of the button that opens it, drawn above the bar's row, is pressed
+  and hovered where it is drawn. An ancestor that clips ends it, as in Qt, and
+  so does the edge of the surface itself
+  (`qml::exchange::tests::a_child_outside_its_parents_bounds_hears_presses_and_hover`).
+- **Fingers** reach `TapHandler`, `DragHandler`, `Flickable`,
+  `MultiPointTouchArea` and the rest, each finger for itself, and two of them
+  a `PinchHandler`, on a touchscreen or on a touchpad. A pinch on a touchpad
+  is the scene's under the pointer as it begins, until the fingers lift
+  (`qml::exchange::tests::two_fingers_on_a_touchscreen_pinch`,
+  `state::tests::real_client::exchange::a_touchpad_pinch_is_the_scenes_it_began_over`).
+- **Dead keys and the compose key** type into a field what they type into an
+  application, with the sequences of the locale (`LC_ALL`, `LC_CTYPE`, then
+  `LANG`) and of `~/.XCompose`, and into the password of Solium's own lock. A
+  sequence part of the way shows nothing
+  (`input::tests::a_dead_key_types_its_letter_into_the_scene_once`).
+- **The clipboard** is the session's. While a scene has the keyboard, the text
+  an application copied is in Qt's clipboard before the paste that asks for
+  it, and what a field copies, or a `TextEdit.copy()` does, is offered to
+  applications, clipboard managers among them. An application is asked for
+  nothing while no scene has the keyboard, a text longer than
+  `clipboard.max_text` is not taken, and behind the lock there is no clipboard
+  at all
+  (`state::tests::real_client::exchange::what_an_application_copied_is_in_a_scenes_clipboard_before_it_pastes`,
+  `state::tests::real_client::exchange::nothing_of_the_clipboard_is_behind_the_lock`).
+
+**Something dragged out of an application** is dropped on a `DropArea`:
+
+```qml
+DropArea {
+    anchors.fill: parent
+    onDropped: drop => Solium.send("open", { files: drop.urls.map(String), text: drop.text })
+}
+```
+
+`drag.formats`, `drag.hasUrls` and `drag.hasText` are known as it enters, so
+`keys: ["text/uri-list"]` takes files and nothing else; `urls` and `text` are
+there as it is dropped, which waits for the application to have written them.
+Files and text are what is read; of any other format a scene knows only that it
+is offered. The application is told its drag was called off, since it is no
+other application that took it: a file is copied here, never moved.
+
+**Something dragged out of a scene** goes to whatever takes it, an application
+or another scene's `DropArea`:
+
+```qml
+DragHandler {
+    target: null
+    onActiveChanged: if (active)
+        Solium.startDrag({ uris: ["file:///home/me/a.png"], text: "a.png" },
+                         how => { if (how === "move") entry.remove() })
+}
+```
+
+It is asked for while the item is pressed, with the pointer or a finger, and
+takes the press from the scene, which hears it cancelled. The function is
+called once with `"copy"`, `"move"`, or `""` when nothing took it, and with an
+error when no drag began
+(`state::tests::real_client::exchange::a_file_dragged_out_of_a_scene_is_dropped_on_an_application`).
+
+<a id="thumbnails"></a>
+### Live thumbnails
+
+`Thumbnail` is a window, a monitor or a workspace, as it is this frame, at the
+size of the item:
+
+```qml
+WindowList { id: windows }
+Repeater {
+    model: windows
+    Thumbnail {
+        required property var model
+        window: model.id
+        width: 240; height: width * sourceHeight / Math.max(1, sourceWidth)
+        radius: 12
+    }
+}
+```
+
+| | |
+|---|---|
+| `window` | a window's `id`, its frame with it and no menus |
+| `monitor` | a monitor's `name`, when `window` is not given |
+| `workspace` | a workspace's `id`, when neither is: its windows where their layout has them, in view or not, over its monitors' background |
+| `radius` | the corners it is cut to, or `Solium.radius` for four of them |
+| `color` | what is under a window that is see-through; the desktop under the scene when it is not given |
+| `shown` | whether there is a picture: `false` for what is not there, and for a private window. A window still loading has one, of its loading scene |
+| `sourceWidth`, `sourceHeight` | the size of what it pictures, and the item's implicit size |
+| `place` | where what it pictures is, in the scene's own coordinates |
+| `fit` | `"stretch"`, or `"cover"`: in its own proportions, from its top, whatever shape the item has (`thumbnail::tests::a_picture_that_covers_its_item_keeps_its_shape`) |
+| `instead` | the item *is* the window: see [below](#window-card) |
+| `source` | the part of the window the item shows, in the window's own logical pixels; all of it when not given |
+| `texture` | the scene draws the window itself, on anything: see [below](#window-material) |
+
+It is an item like any other: turned, scaled, clipped and faded, over what the
+scene draws before it and under what it draws after it. The compositor draws
+the picture through a hole the item keeps in its scene, so a window that draws
+is drawn again in its thumbnails in the same frame and Qt draws nothing. The
+picture is made once however many items show it, and again only when the window
+draws; an item that is hidden or clipped away costs nothing, and a still
+desktop with thumbnails on it sleeps
+(`qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`,
+`state::tests::real_client::thumbnails::only_an_item_that_is_drawn_wants_its_picture`).
+
+A window marked private, with `private = true` in a window rule or
+`sol.private(id)`, is in no thumbnail, not of its monitor either, and behind
+the lock there are none
+(`state::tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`,
+`state::tests::real_client::thumbnails::nothing_is_pictured_behind_the_lock`).
+A scene that pictures a monitor or a workspace is itself left out of those
+pictures, which would otherwise hold themselves.
+
+What a picture does not have: the glass or blur behind a translucent window in
+a picture of that window alone, where `color` is, and the materials of other
+scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
+sees the hole and not the picture, unless it is a [`texture`](#window-material).
+On a card, a `Rectangle` of one colour the
+item is in, nothing of the desktop shows through the edge of the picture or
+through one whose own `opacity` is below 1
+(`thumbnail::tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`);
+over anything else the scene draws under it, a little does.
+
+<a id="window-material"></a>
+### A window to draw on anything
+
+With `texture: true` a `Thumbnail` is a texture of its scene, with the live
+window in it. Whatever Qt can draw with a texture, it can draw with a window: a
+`ShaderEffect`, a `layer.effect`, an `Image`'s place in a particle system, a
+mesh of your own, a room in Qt Quick 3D. With `instead: true` beside it that is
+the window, and there is no other on the screen. So a motion nothing here has
+thought of is a scene:
+
+```qml
+property real t: 0    // 0 the window where it is, 1 wherever you take it
+Behavior on t { SpringAnimation { spring: 3; damping: 0.4 } }
+
+Thumbnail {
+    id: live
+    window: scene.held
+    visible: false        // what is made of it is seen, and not the item
+    texture: true
+    instead: true
+}
+ShaderEffect {
+    x: live.place.x; y: live.place.y
+    width: live.place.width; height: live.place.height
+    visible: live.ready
+    property var source: live
+    property real t: scene.t
+    fragmentShader: "wave.frag.qsb"
+}
+```
+
+and in three dimensions, `Texture { sourceItem: live }` in any material.
+[examples/window-material](https://github.com/Lilium-Linux/solium/tree/stage/examples/window-material)
+is a whole one: a window that rolls up into a ball, is turned in the hand and
+opens again, in one QML file and two short shaders. A `CustomMaterial` takes its
+shaders as they are written; a `ShaderEffect` wants them made ready once, with
+`qsb --glsl "300 es,330" --hlsl 50 --msl 12 -o wave.frag.qsb wave.frag`.
+
+What makes one good is what goes wrong in it, and that is the same for all:
+
+- **The start and the end are the window.** At `t` 0 draw it at `place`, where it
+  is in the scene, pixel for pixel. The window goes from the desktop once the
+  scene has the texture and not before, and is back in the frame the item no
+  longer pictures it or is not `instead`
+  (`state::tests::real_client::thumbnails::a_window_lent_to_a_scene_goes_once_the_scene_has_it`).
+  Show what you draw by `ready`, which is that same frame.
+- **One number, and nothing waits for it.** A motion that is a function of `t`
+  is turned round, caught by a hand or sent elsewhere at any moment, by changing
+  where `t` is going. Two animations one after another are not.
+- **The window changes meanwhile.** It goes on drawing, and the texture with it. It
+  may take another size: `place` is where and how large it is now, so lay out by
+  it and not by what it was at the start.
+- **It may close meanwhile.** Then `closed` is true, `shown` is false, and the
+  last picture stays for you to end with, until the item is given another
+  window, is no `texture` any more or goes. A window that became private, or the
+  lock, leaves none
+  (`state::tests::real_client::thumbnails::an_item_hears_that_its_window_has_closed`).
+- **It may have no texture.** A scene drawn without a GPU is lent none: `ready`
+  stays false, the window stays where it is, and an item that is `visible`
+  shows it as any other `Thumbnail` does
+  (`qml::region::tests::a_thumbnail_asked_for_as_a_texture_says_so`).
+
+What it costs: the window is copied once in a frame it drew in, and never
+otherwise, and the scene is drawn again for it, which a `Thumbnail` without
+`texture` does not ask. The scene has the window as it was a frame ago. So for a
+picture in a rectangle, leave `texture` out. The item takes no input for the
+window: a press on what you draw is your scene's.
+
+<a id="window-card"></a>
+### An item that is a window
+
+A dock's icon, a player in a bar, a tile of a launcher: an item that grows into
+a window and comes back to be the item, in the hand or by itself. There is one
+of it. `WindowCard` is such an item:
+
+```qml
+import QtQuick
+import Solium
+
+Row {
+    spacing: 8
+    WindowList { id: windows; monitor: Solium.monitor.name }
+    Repeater {
+        model: windows
+        WindowCard {
+            id: card
+            required property var model
+            width: 48; height: 48; radius: 12
+            window: model.id
+            Image {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, parent.height); height: width
+                source: "image://solium/icon/" + Apps.get(card.model.appId).icon + "?size=128"
+                opacity: 1 - 3 * card.progress
+            }
+        }
+    }
+}
+```
+
+A tap opens it, a pull takes it out under the hand, and let go it flies on with
+the hand's speed to the end it is nearer. It can be caught on its way and turned
+round. Whatever puts the window away, a key, its own button, the application,
+brings it back here, and a window that is opened from here comes out of here
+while it is still loading
+(`qml::hosted::tests::a_window_card_goes_between_its_item_and_its_window`).
+
+**Nothing in it is timed, and nothing in yours should be.** The card's size is
+a spring's, and its content is laid out by the size it has in this frame and by
+`progress`. So say what is there at each size, and not when. What is drawn in the
+card is over the window's picture, so have it gone before the window is to be
+read, and nobody sees the one through the other.
+
+| | |
+|---|---|
+| `window` | the window's `id`; `0`, and it is an item like any other |
+| `radius`, `windowRadius` | its corners as the item, and as the window |
+| `progress` | how much of it is the window, 0 to 1 |
+| `stops`, `stage` | places it also stops at on the way, `{ x, y, width, height, radius }` in the scene, such as a bar's player before its application; and where along them it is, 0 the item |
+| `color`, `material` | what is under it. With the material your windows have, nothing changes as the card becomes the window |
+| `pinAt`, `pinTo` | a square of the card and the square of the window held to it: see [below](#window-card-pin) |
+| `pinned` | where the two are in the card in this frame |
+| `spread` | how much the card has of the window's size, 0 to 1, past the item's and every stop's |
+| `shown` | how much of the window's picture is there, by `spread` when not given |
+| `view`, `viewRadius` | where in the card the whole window is laid, by the pin when not given, and its corners there |
+| `stiffness`, `backStiffness` | the springs out and back |
+| `pull`, `tapOpens` | how far a hand pulls it from a stop to the next, 0 for not at all; whether a tap opens it |
+| `over` | the item it is laid over on its way; the scene when not given |
+| `moving`, `held`, `away` | it is on its way, it is in a hand, it is the window and its place here is empty |
+| `open()`, `close()`, `go(stop)` | send it |
+| `take(x, y)`, `carry(x, y)`, `release(vx, vy)` | for a gesture of your own, in the scene's coordinates |
+| `tapped`, `arrived` | signals |
+
+Four things to know:
+
+- **A window has one card, for as long as it lives.** Settle which item is its
+  own once: a delegate that is made again on the way starts again. A launched
+  window's row says its `appId` from its first frame
+  (`state::tests::real_client::reflow_on_close::hosted::a_launched_window_says_its_application_while_it_loads`).
+- The surface must cover where the card goes: one over the whole monitor, which
+  takes presses only where an item does, and which is declared before a bar it
+  is to be drawn over.
+- What `stops` are made of must not go by the size the card has now, such as the
+  height of a text that grows with it: each would change the other, with no end
+  to it, and a scene that never finishes its frame holds up the desktop. Measure
+  by what it is at that stop.
+- What the configuration itself plays as a window is minimized or shown again
+  is not seen, as the window is not there to play it. The same window is not
+  also given a [morph](#window-morph).
+
+[`examples/dock`](../examples/dock/README.md) is a dock made so, to copy.
+
+<a id="window-card-pin"></a>
+**Hold a place of the card and a place of the window together.** An icon is in
+the dock and in the header your frames draw. Say where each has it, and the
+window is laid in the card so that the two are one place in every frame
+(`qml::hosted::tests::a_window_card_holds_a_place_of_its_window_to_one_of_its_own`):
+
+```qml
+WindowCard {
+    id: card
+    width: 48; height: 48; radius: 12
+    window: model.id
+    color: "#202226"
+    pinAt: Qt.rect(body.width / 2 - 24, body.height / 2 - 24, 48, 48)
+    pinTo: Qt.rect(12, 8, 20, 20)       // in the window, in its logical pixels
+    Image {
+        source: program.icon
+        x: card.pinned.x; y: card.pinned.y
+        width: card.pinned.width; height: width
+    }
+}
+```
+
+The window opens round the icon and closes round it. What is at `pinTo` is the
+scene's to know: the compositor looks at no window's content. Not given, the
+middle of the window is held.
+
+- What you draw at `pinned` is over the same thing in the window, so it need not
+  fade.
+- Give the card an opaque `color` until it is nearly the window. A half-there
+  picture is then seen on the card and not on the desktop.
+- Have the item's words gone before the window's come: say both by `spread`,
+  one after the other.
+
+**A transition of your own** needs only the one thing `WindowCard` stands on, a
+`Thumbnail` with `instead`:
+
+```qml
+Thumbnail {
+    window: model.id
+    instead: true
+    visible: turning.running        // while it is there, the window is not
+    // `place` is where the window is: begin or end there.
+    x: place.x; y: place.y; width: place.width; height: place.height
+    fit: "cover"
+    rotation: turning.angle
+}
+```
+
+While the item is drawn, the window is drawn nowhere else and takes no press; in
+the frame the item goes, the window is in its place. The compositor settles both
+after the scene is laid out and before anything of the frame is drawn, so no
+frame has both and none has neither
+(`state::tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_is_drawn_nowhere_else`,
+`state::tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`).
+So there is nothing to agree on with the window: end where `place` is
+(`state::tests::real_client::thumbnails::a_thumbnail_hears_where_its_window_is`),
+with the corners and the material of your windows, and hide the item. Turn it,
+bend it, cut it in pieces on the way: it is an item.
+
+A window that is put away by `Solium.send("windows.minimize", { id })` and
+brought by `"windows.focus"` keeps its picture either way.
+
+Where `Solium.morph` below is enough, it is less to write: name an item and a
+window, and the compositor flies between them. It is not for the hand, and the
+flight is the compositor's and not yours.
+
+<a id="morphs"></a>
+### One thing in two scenes
+
+A bar's clock that becomes the calendar, a pill that grows into a launcher, a
+dock's icon that opens as a card: two items of two scenes, or of one, which are
+the same thing. Give both the same name, and say when the thing is at the
+second:
+
+```qml
+// In the bar.
+Rectangle { color: "#4014161c"; radius: 16; Solium.material: "glass"
+    Solium.morph.name: "launcher" }
+
+// In the launcher's own scene, on another layer.
+Rectangle { color: "#5014161c"; radius: 28; Solium.material: "glass"
+    Solium.morph.name: "launcher"
+    Solium.morph.active: Solium.data.launcher ?? false }
+```
+
+| | |
+|---|---|
+| `Solium.morph.name` | what the thing is called, on this monitor |
+| `Solium.morph.active` | whether it may be here; `true` when not given. It is at the end that became active last, and an end that says so comes before one that is only by default |
+| `Solium.morph.keep` | the item stays drawn and takes input while the thing is elsewhere, as a dock's icon does under its launcher |
+| `Solium.morph.stiffness`, `damping`, `mass` | the spring that brings it here; 300, 34.65 and 1, which arrives without passing its end |
+| `Solium.morph.progress` | how much of it is here, 0 to 1, to fade a backdrop or move the rest of the scene by |
+| `Solium.morph.flying` | whether it is on its way here or away |
+
+It goes as one box. Its place, size, turn, corners, colour and opacity go from
+the one item's to the other's, the two items' pictures dissolve inside it, each
+live, and its material goes with it in the same frame. It sets out looking
+exactly as the item it leaves and lands exactly as the one it reaches
+(`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
+`qml::morph::tests::a_material_goes_with_the_thing`). Sent back half way, it
+turns round from where it is with the speed it has
+(`qml::morph::tests::a_thing_sent_back_half_way_keeps_its_speed`), and sent on
+to a third item it goes there with what of that speed is toward it
+(`qml::morph::tests::a_thing_sent_on_to_a_third_keeps_its_speed`). Both ends may
+move meanwhile. A spring that never comes to rest is ended after ten seconds.
+
+The item the thing is not at is not drawn and takes no press or key, so it
+needs no `visible` or `opacity` of its own, and while the thing is on its way
+neither takes a press
+(`qml::morph::tests::an_end_the_thing_is_not_at_takes_no_press`); the keyboard
+is the one's it goes to from the first frame. Nothing of this costs anything
+while nothing is on its way.
+
+What it goes by, and what it does not do:
+
+- The two are on one monitor. A thing active on every monitor is one on each.
+- Each scene draws its own end, so a box outside a scene's surface, one
+  declared `on` a rect, is cut off there.
+- The box takes the item's `color` when the item is a `Rectangle`; any other
+  item only dissolves into the other.
+- What is drawn outside the item's own bounds, a shadow, is not in the picture.
+- A scene that is taken away or reloaded takes its end with it: the thing is
+  then at once where it still has an item. Keep both surfaces declared.
+- Drawing QML in software, the pictures are cut to the box and not to its
+  rounded corners.
+
+[`examples/shell`](../examples/shell/README.md) is a bar and a window switcher
+made so, with materials and live thumbnails.
+
+<a id="window-morph"></a>
+### A widget that opens as a window
+
+One of the two may be a window: a bar's player that becomes one, a dock's icon
+its application comes out of. The item is named as above, and the window by the
+configuration:
+
+```lua
+-- A scene of yours, as an ordinary window.
+sol.window("clock", { scene = "Clock.qml", w = 300, h = 360, morph = "clock" })
+-- Any application's, as it opens, or by a window rule's `morph`.
+sol.on("open", function(id) sol.morph(id, "clock") end)
+```
+
+```qml
+// In the bar.
+Rectangle { radius: 16; color: "#1b1d24"
+    Solium.morph.name: "clock"
+    Face { width: 20; Solium.morph.part: "face" } }
+
+// In Clock.qml.
+Face { width: 200; Solium.morph.part: "face" }
+```
+
+The window opens out of the item, and closing or minimizing it takes it back
+there; the item's place is empty meanwhile. All the way it is one body: one
+rectangle that goes from the item's place, size and corners to the window's,
+leaning a little as it does, with the window's glass, border and shadow round
+it. The item's picture and the window's lie in it, each at the body's width and
+its own proportions, and blend for a while near the item. Its height is a
+little ahead of its width, so a text beside a picture in the one is soon beneath
+it in the other, and passes under it where the two meet. Items of both with
+one `part` are one item that goes from its place in the one picture to its place
+in the other, drawn once: it is there soon after the pictures have blended, and
+from then on the window is one sheet. A text too long for the room it has on the
+way fades before its end. The first frame is the item and the last one the window, to
+the pixel
+(`state::tests::real_client::reflow_on_close::flights::a_window_comes_out_of_its_item_and_goes_back`).
+
+| | |
+|---|---|
+| `Solium.morph.part` | in the named item, and anywhere in a window of yours: what the item is a part of the thing as |
+| `Solium.morph.fit` | how a part's picture lies in a place of another shape: `"cover"`, `"start"` (its height kept, from its left) or `"stretch"`; an `Image` covers, a `Text` starts and anything else stretches when not given |
+| `Solium.morph.progress`, `flying` | in the item, how much of the thing is there; in any item of the window with a `part`, how much is the window |
+
+It can change its mind. Closed half way out, or opened half way back, it turns
+round where it is with the speed it has
+(`state::tests::real_client::reflow_on_close::flights::a_flight_is_turned_round_where_it_is`). It goes back from wherever the
+window is by then (`state::tests::real_client::reflow_on_close::flights::a_moved_window_goes_back_from_where_it_is`), and a
+close the application refuses brings it out again
+(`state::tests::real_client::reflow_on_close::flights::a_refused_close_brings_the_window_out_again`). A press on the way is the
+item's on the first half and the window's on the second, at what is drawn there
+(`state::tests::real_client::reflow_on_close::flights::a_press_in_flight_lands_on_the_nearer_end`). With the item gone by then
+it fades where it is, and a window whose item is not on its monitor opens and
+closes as any other
+(`state::tests::real_client::reflow_on_close::flights::with_the_item_gone_the_window_fades_on_its_way_back`).
+
+`config.morph` is how long each way takes, when the pictures blend, how far its
+height is ahead and how far the body leans: see [ricing.md](ricing.md#widget-window).
+
+A window of `sol.window` is a window in everything: a layout places it, rules
+match its `app_id` (`"solium."` and its name when it has none of its own), it is
+in `sol.windows()` and the switcher, in your frame, and closed as any is
+(`state::tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`).
+What its scene sends with `Solium.send` is a `surface` event under its name, and
+while it has the keyboard its focused item has the keys
+(`state::tests::real_client::reflow_on_close::window_scenes::a_focused_scene_window_has_the_keys`).
+
+What it does not do:
+
+- An application's window has no parts: its one picture blends with the item's.
+- A window that stands in space, in a group with a pose, or bent, opens and
+  closes as any other.
+- A window that is on screen before its application has said its name cannot be
+  matched by it yet: a rule's `morph` takes such a one back, and for it to come
+  out too, name it in an `open` handler, which hears of it first.
+- `Solium.material` in the scene of such a window draws nothing. Its glass is
+  its frame's, and rules with `part = "pane"` and `"client"` apply to it.
+- A part is drawn as the scene draws it. A rule that replaces the `client` of
+  the window with something else, a transparency say, is not applied to a part
+  until it lands, so leave such a window out of it.
+- Name an item on a surface that covers where the item is drawn, and nothing of
+  the item outside its bounds.
+
+[`examples/widget-window`](../examples/widget-window/README.md) is a bar's clock
+that opens so, in three short files.
+
+<a id="popouts"></a>
+### A menu that leaves its scene
+
+A bar is a strip, and its menu is not: what is in a `Popout` is a scene of its
+own, as large as it is, which the compositor puts beside an item and over every
+window and every other surface, whatever the bounds of the scene it is written
+in.
+
+```qml
+Rectangle {
+    id: button
+    property bool menu: false
+    TapHandler { onTapped: button.menu = true }
+
+    Popout {
+        open: button.menu || (item?.opacity ?? 0) > 0
+        edge: "bottom"; align: "end"; gap: 8
+        onDismissed: button.menu = false
+
+        Rectangle { width: 240; height: 320; radius: 16
+            color: "#50101218"; Solium.material: "glass"
+            opacity: button.menu ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+        }
+    }
+}
+```
+
+| | |
+|---|---|
+| `open` | whether it is there. Its scene is made when it opens and goes when it closes, so one that fades away stays open until it has, as above |
+| `anchor` | the item it is beside; the one it is written in when not given. It follows it, in the same frame |
+| `edge` | the side of the anchor it is on: `"bottom"` (the default), `"top"`, `"left"` or `"right"` |
+| `align` | where along that side: `"start"` (the default), `"center"` or `"end"` |
+| `gap` | how far from the anchor, in pixels |
+| `side` | the side it came to be on, to point an arrow or to grow from |
+| `grab` | whether it holds the pointer while it is open; `true` when not given |
+| `dismissed` | a press fell outside it, and the scene closes it or does not |
+| `item` | what is in it, while it is open |
+
+It is on its monitor whole. With no room on the side it asks for it goes to the
+other, when there is more there, and along the monitor's edges it slides until
+it fits
+(`state::popouts::tests::a_popout_flips_and_slides_to_stay_on_its_monitor`).
+
+What is in it is written in the scene round it and reads everything of it, its
+ids and its properties, and is otherwise a scene like any: materials,
+thumbnails, `Solium.send`, which Lua hears from the surface it is written in,
+and the keyboard
+(`qml::popout::tests::what_is_in_a_popout_is_a_scene_of_its_own`,
+`state::tests::real_client::reflow_on_close::hosted::a_popout_speaks_as_the_surface_it_is_written_in`).
+The surface's own `outside_click` says what becomes of a press that dismisses
+it. A popout in a popout is a submenu: it has no grab of its own, since a press
+in it is inside the first one's
+(`state::tests::real_client::reflow_on_close::hosted::a_press_in_a_popout_of_a_popout_is_inside_the_first_ones_grab`).
+
+What is drawn outside its root item's bounds, a shadow, is cut off, and so is a
+morph on its way into it: give the root room for either. A window's frame and
+the lock's scenes open none.
+
+<a id="data"></a>
+**Data of your own.** `sol.publish(name, value)` in Lua is
+`Solium.data.<name>` in every scene, on every monitor and in every window
+frame ([#474](https://github.com/Lilium-Linux/solium/issues/474)): a table is
+the object or the list it is, and a name nothing has published is
+`undefined`, so a scene can be written before the Lua that feeds it. Only the
+bindings that read a name run when it changes, in the next frame, and a value
+equal to the one before it changes nothing
+(`qml::data::tests::only_what_reads_a_name_hears_it_change`,
+`models::data::tests::only_a_changed_value_is_told`). A reload starts with
+none, and a value the new configuration publishes again, the same, was never
+gone
+(`models::data::tests::a_reload_takes_away_what_is_not_published_again`).
+A scene drawn over the lock reads none of them.
+
+A scene asks with `Solium.request(action, data, callback)`, and
+`sol.answer(action, fn)` in Lua answers it, at once or later:
+
+```lua
+sol.publish("uptime", { days = 3 })
+sol.answer("files.recent", function(data, reply)
+    sol.read(data.list, function(text, err) reply(text, err) end)
+end)
+```
+
+```qml
+Text { text: (Solium.data.uptime?.days ?? 0) + " days" }
+Button { onClicked: Solium.request("files.recent", { list: "~/recent" },
+                                   (text, error) => view.text = error ?? text) }
+```
+
+The callback hears the value, or `undefined` and what went wrong: the
+function raised an error, nothing answers that action, or the configuration
+was loaded again first
+(`qml::data::tests::a_request_is_queued_and_its_callback_hears_the_answer`,
+`script::tests::scenes::a_scenes_request_is_answered_now_or_later`,
+`state::tests::scenes::a_request_nothing_answers_is_refused`). An item that is
+gone by then hears nothing. A window manager that is no Lua has the same
+([window-managers.md](window-managers.md#values-for-the-scenes)).
+
+<a id="materials"></a>
+**Materials.** An item names an effect, and the compositor draws it behind
+the item, inside the item's own rounded shape
+([#199](https://github.com/Lilium-Linux/solium/issues/199)):
+
+```qml
+Rectangle {
+    id: card
+    radius: 24
+    color: Solium.materialState === "full" ? "#30ffffff" : "#e0202020"
+    Solium.region: "quick-settings"
+    Solium.material: ({ effect: "glass", tint: Qt.rgba(0, 0, 0, root.shade) })
+}
+```
+
+`Solium.material` is what a rule's `effect` is: a name, `"blur"`; a name with
+its params; or a list of them, a chain
+(`effect::rules::tests::a_material_is_read_as_a_rules_effect_is`). Any folder
+of `~/.config/solium/effects/` will do as well as the shipped `glass` and
+`blur`, and a QML colour is the four numbers a colour param takes
+(`qml::region::tests::a_materials_colour_is_four_numbers`). `{ effect: "blur",
+source: "live" }` reads the windows under the item and not only the
+wallpaper. A material is behind its item and never sees the scene's own
+pixels; an effect that reads `self` is refused. What is wrong with one is on
+the problems overlay under its surface and its region
+(`state::tests::real_client::regions::a_material_that_does_not_bind_is_a_problem_and_off`).
+
+It is drawn where the scene draws the item in the same frame: after the
+frame's animations have moved and the items are laid out, before anything is
+drawn. A card that slides, grows, fades, turns, or is carried or clipped by
+what it is in has its glass with it
+(`qml::region::tests::a_region_is_where_its_item_is_drawn`,
+`state::tests::real_client::regions::a_material_is_drawn_behind_its_item`).
+Its corners are the item's own `radius`, or its `topLeftRadius` and the rest;
+`Solium.radius`, a number or a list of four (top-left, top-right,
+bottom-right, bottom-left), says them for an item that has none
+(`qml::region::tests::an_items_radius_is_its_regions`). A param bound to
+something that animates costs the effect's run and nothing else: no file is
+read and no shader compiled
+(`state::tests::real_client::regions::a_material_whose_param_moves_keeps_its_slot`).
+A hidden item costs nothing, and a still scene draws no frame.
+
+`Solium.materialState` is `"full"` while something is drawn behind the item
+and `"off"` while it is not: there is no such effect, it failed, a rule took
+it away, or the session has no GPU. Bind the plain colour to it, as above, and
+the item is never text over nothing; it is told in the frame the change is in
+(`state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`).
+
+`Solium.region` names the item for your rules, which beat its material:
+
+```lua
+sol.effects({ rules = {
+    { match = { surface = "shell" }, part = "region:quick-settings", slot = "behind",
+      effect = { "glass", tint = { 0.1, 0.1, 0.1, 0.4 } } },
+    -- nothing behind it while a window fills the monitor
+    { match = { surface = "shell", fullscreen = true }, part = "region:*",
+      slot = "behind", effect = false },
+} })
+```
+
+A named item needs no material of its own to be given one, or to have
+something drawn in `front` of it
+(`state::tests::real_client::regions::a_users_rule_replaces_a_material_or_takes_it_away`,
+`state::tests::real_client::regions::a_rule_turns_a_material_off_over_a_fullscreen_window`).
+An item of a scene with no monitor, a pane's layer, the lock and the
+pointer's among them, has no material: `materialState` stays `"off"`
+(`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+Nor has one in a scene that a group turns in three dimensions, while it is
+turned.
 
 **Its monitor, live.** `Solium.monitor` is the row of the monitor this
 instance is on: `name`, `whole` and `area` (rectangles in the global space,
@@ -499,7 +1175,8 @@ published, and `power` reads `"off"` only while another monitor is drawn.
 
 **Windows, live.** `Windows` is every window, a list model built from the
 compositor's own panes and updated in place once per frame: `id`, `title`,
-`appId`, `pid`, `xwayland`, `monitor`, `workspace`, `focused`, `focusOrder`
+`appId` (while it loads, the entry it was launched from), `pid`, `xwayland`,
+`monitor`, `workspace`, `focused`, `focusOrder`
 (0 is the most recently focused, and a window that closes leaves no gap),
 `urgent` (it asked for attention nobody could see, until it is focused),
 `fullscreen` and `maximized` (as the compositor last set them, without
@@ -592,6 +1269,24 @@ the log names each once
 `models::workspaces::tests::a_workspace_declared_twice_is_one_row`,
 `models::workspaces::tests::a_workspace_of_a_group_left_out_is_not_logged_as_declared_twice`).
 
+### A world the window manager moves
+
+`Solium.groups` is every group a window manager declared, by its name, each
+with the numbers its `present-group` has it at this frame: its pose (`x`,
+`y`, `z`, `rotateX`, `rotateY`, `rotateZ`, `scale`, `originX`, `originY`,
+`originZ`, `perspective`), its displacement (`dx`, `dy`) and its `opacity`.
+They are read at the instant the frame is drawn at, the one the compositor
+draws the groups' windows at, so a scene that builds a world from them (a
+room in Qt Quick 3D whose camera is where the window manager's camera groups
+are) has its walls where the windows the groups hang on them are, through
+every frame of a spring
+(`models::groups::tests::a_groups_pose_is_its_numbers_at_the_instant_asked`,
+`qml::hosted::tests::a_published_group_reaches_solium_groups`).
+`examples/space/qml/Room/Room.qml` reads four groups so. Qt Quick 3D needs
+QML on the GPU: on the hardware that is the default, and nested it is
+`SOLIUM_QML=gpu`, which renders scenes into buffers from the host's render
+node.
+
 **Installed applications, and their icons.** `Apps` (03 §3.2.13) is every
 installed, visible application (`NoDisplay` and `Hidden` entries are left out
 at the source, not filtered in a scene), a row model like `Windows` and
@@ -601,8 +1296,8 @@ that is never null, with `valid` false for an id nothing installed answers --
 so a pinned app that was removed is a ghost, not a hole, the same Ruling 17
 convention `Windows` and `Workspaces` already keep. `Apps.ready` is false
 until the first scan completes. A row: `id` (the desktop file id), `name`,
-`genericName`, `icon` (an `image://solium/icon/...` URL, ready for an
-`Image`), `categories`, `keywords`. A scene launches one with
+`genericName`, `icon` (its name, which `"image://solium/icon/" + icon` draws in
+an `Image`), `categories`, `keywords`. A scene launches one with
 `Solium.send("apps.launch", { id })`, routed to the compositor's existing
 spawn path (`launch.rs`) the same way `windows.focus` is; a running app is
 found by joining `Windows`' `appId` to an `Apps` row's `id` in the scene or in
@@ -697,7 +1392,8 @@ with `origin = "scene"`. The lock's scenes read a `Tray` with no items.
 on the session bus: `players`, a row model in the order they appeared,
 `active` (the player the media keys reach: the one playing, else the last
 that played; a facade that is never null and reads `present: false` with no
-player), `available` and `positionInterval`. A player has `id`, `service`,
+player), `available` and `positionInterval`. A player has `id`, `windows` (the
+ids of its windows, as `Windows` has them), `service`,
 `identity`, `desktopEntry`, `icon`, `status`, `playing`, `active`, `title`,
 `artist`, `album`, `art` (`image://solium/media/<id>/<revision>`: a local
 file or `data:` URI the player named, read, decoded and capped by Solium),
@@ -711,6 +1407,75 @@ flags. Its calls (`playPause`, `play`, `pause`, `next`, `previous`,
 service, which makes them on the bus. The lock's scenes read a `Media` with
 no players. [ricing.md](ricing.md#now-playing) has a now-playing card and
 the Lua side.
+
+**The machine's own services, live** (#167, #69). Six singletons for what a
+shell's quick settings show. Each has `available`, false on a machine without
+the service and while it is not running; one that starts, stops or restarts is
+followed. Each has a signal `failed(action, error)` for what the service
+refused. **None is followed until a scene or Lua reads it**, and none is
+polled: a shell that shows no battery opens no connection for one. All of it
+runs on threads of its own, and a service that takes half a minute over a
+pairing holds up no frame.
+A configuration's own `Network.qml` or `Session.qml` beside a scene is still
+what that name means there.
+
+- `Network` (NetworkManager): `state`, `online`, `connectivity`, `kind`,
+  `name`, `signal`, `hasWifi`, `wifi`, `wifiBlocked`, `wired`, `airplane`,
+  `scanning`, `asking`, and the row models `devices`, `accessPoints` (one row
+  a network, by its strongest access point) and `vpns`. `scan()`,
+  `connect(id)`, `connectHidden(ssid, secured)`, `answer()`, `cancel()`,
+  `disconnect(id)`, `forget(id)`, `setWifi(on)`, `setAirplane(on)` and
+  `setVpn(id, on)`.
+- `Bluetooth` (BlueZ): `name`, `powered`, `discovering`, `discoverable`,
+  `connected` (how many), `asking`, and `devices` with `name`, `icon`,
+  `paired`, `trusted`, `connected`, `near`, `busy` and `battery`.
+  `setPowered(on)`, `setDiscovering(on)`, `setDiscoverable(on)`,
+  `answer(value)`, `cancel()`, and a device's `connect()`, `disconnect()`,
+  `pair()`, `remove()` and `setTrusted(on)`.
+- `Power` (UPower and power-profiles-daemon; either is enough): `onBattery`,
+  `hasBattery`, `level` from 0 to 1, `state`, `charging`, `timeToFull` and
+  `timeToEmpty` in seconds, `hasLid`, `lidClosed`, `profile`, `profiles`,
+  `degraded`, and `batteries`, the machine's own first and then its
+  peripherals'. `setProfile(name)`.
+- `Brightness` (the kernel's backlight, set through logind): `level`, and
+  `panels`. `set(level)` and `adjust(by)`. An animation may call `set` every
+  frame: only the newest level is sent when the last one is done. It never
+  goes all the way to dark.
+- `Session` (logind): `canSuspend`, `canHibernate`, `canRestart`,
+  `canPowerOff`, `canLogOut`, and `inhibitors`, who keeps the machine from
+  sleeping or going down. `suspend()`, `hibernate()`, `restart()`,
+  `powerOff()` and `logOut()`.
+- `NightLight` (Solium's own): `on`, `byHand`, `scheduled`, `temperature`,
+  `day`, `now`, `from`, `to`, and `others`, the monitors a program such as
+  gammastep holds. `setOn(on)`, `followSchedule()`, `setTemperature(kelvins)`.
+  `available` is false where no monitor has a gamma table: a nested run, a
+  virtual monitor.
+- `Sensors` (iio-sensor-proxy, and the kernel's own files): `orientation`
+  (`normal`, `left-up`, `right-up` or `bottom-up`, the edge that is at the
+  top), `light` in `lightUnit` and `near`, each `null` with no such sensor; and
+  how it leans, `tiltX`, `tiltY` and `tiltZ` from -1 to 1, with `acceleration`
+  and `rotation` as `{ x, y, z }`, when `sensors.motion_hz` gives it a rate
+  (`moving`). The axes are the screen's own: `tiltX` is 1 with its right edge
+  down, `tiltY` with its bottom one.
+
+**A network's password never reaches the scene.** A new network puts up
+`Network.asking` (`ssid`, and `wrong` after a wrong one), and the scene shows
+a `SecretField`, as a lock scene does. While something asks, the keys typed
+into a scene that holds the keyboard and has one go past it into Solium, which
+tells the field how many there are; Return, or `Network.answer()`, sends them
+to NetworkManager, and Escape clears them
+(`input::tests::a_network_password_is_typed_past_the_scene`). A Bluetooth
+question (`Bluetooth.asking`: `question` is `pin`, `passkey`, `confirm`,
+`authorize`, or `show` for a code to type on the device) is a scene's own to
+draw and `Bluetooth.answer(value)`.
+
+The lock's scenes read whether there is a network, the battery, the
+brightness and what the machine may do, and no name: no network's, no device's
+and no inhibitor's (`Power.batteries`, which may be a phone's, is empty there); and an action on a network or a device, or logging out, is
+refused there as `locked`
+(`lock_auth::tests::a_lock_scene_reads_no_network_no_device_and_no_inhibitor`).
+[ricing.md](ricing.md#the-machine) has the Lua side and the night light's
+hours.
 
 A scene asks the compositor to do something about one entry the same way it
 asks anything else, `Solium.send(action, data)`, answered by `lua/actions.lua`
@@ -751,6 +1516,13 @@ keyboard every scene reads, a window's frame as much as a shell: `layout`
 which the layout, Caps Lock or Num Lock really changed, `what` being
 `"layout"`, `"caps"` or `"num"`, and never for ordinary typing
 (`models::keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`).
+`modifiers` is the modifiers held now, as Qt's `KeyboardModifiers`
+(`Keyboard.modifiers & Qt.AltModifier`), whatever holds the keyboard, so a
+window switcher opened by alt+tab reads Alt let go even when that happened
+before its scene took the keyboard and heard the release; it reads `0` while
+the session is locked, in every scene, so nothing on the desktop can time
+Shift at the password field
+(`models::keyboard::tests::the_keyboard_singleton_says_which_modifiers_are_held_and_none_while_locked`).
 Before the keymap is known, `layoutName` and `layoutShort` read `""`.
 It is published once a frame, beside the monitors. It has no row types of its
 own, so the one name it takes in `import Solium` is `Keyboard` itself, as
@@ -941,32 +1713,57 @@ absent row, and `Solium.send`, `Grab` and `Solium.keyboard` do nothing in it.
 It is drawn over Solium's own lock, so it reads of the session what a lock
 may show and nothing more, at all times: `Monitors` and `Keyboard` read in
 it, and `Windows`, `Workspaces`, `Apps`, `Folder`, a `WindowList` or
-`WorkspaceList`, `Solium.status` and `Solium.dirs` read empty, as in a lock
-scene; the floor, `qml/cursor.qml`, the same
+`WorkspaceList`, `Solium.status`, `Solium.groups` and `Solium.dirs` read
+empty, as in a lock scene; the floor, `qml/cursor.qml`, the same
 (`lock_auth::tests::the_pointer_scene_reads_only_what_a_lock_may_show`).
 With no scene configured, nothing of this runs: the pointer is the theme, and
 then `qml/cursor.qml`, as before
 (`cursor::tests::with_no_scene_configured_the_pointer_is_drawn_as_before`).
 
+## What a drag's scene is given
+
+`drag.scene` names up to three scenes drawn with what an application drags
+([ricing.md](ricing.md#your-own-drag)). Each is the size of the icon and
+`drag.scene.margin` more on every side, so the icon is at
+(`Solium.drag.margin`, `Solium.drag.margin`) in it. They are built when they
+are configured and kept between drags, on the compositor's clock as a pointer
+scene is, and take no input.
+
+`Solium.drag` reads the same in every scene of the session, so a bar can show
+a shelf while something is carried:
+
+- `state`: `none` between drags, `carrying` while it is over nothing that has
+  answered, `accepts`, `refuses`, and after it is let go `dropping` or
+  `returning`, for as long as that is configured to play;
+- `action`: `none`, `copy`, `move` or `ask`, as the two applications settled
+  it;
+- `mimeTypes`, the types it is offered as, and never what is in it, which the
+  compositor does not read;
+- `icon`, whether it has one, and `width` and `height`, the icon's size, or
+  `drag.size` without one;
+- `margin`, as configured;
+- `velocity`, a `point` in logical pixels a second, and `progress`, 0 to 1
+  through its coming or its going. These two change in every frame, and are
+  told only while a `drag.scene` is configured.
+
+It is published when it changes
+(`models::drag::tests::a_drag_is_published_by_its_facts`,
+`qml::drag::tests::a_published_drag_reaches_solium_drag`), not at all in a
+session with no drag
+(`models::drag::tests::nothing_is_published_until_there_is_a_drag`), and is
+`none` while the session is locked.
+
 ## What it is not given
 
 Said plainly, because a shell that loads is easy to mistake for one that works:
 
-- **No compose or dead keys** in a hosted field, and no input method: a
-  field types what the key types.
-- **No clipboard of the session's.** `ctrl+c` and `ctrl+v` in a hosted
-  field copy and paste within the compositor's own Qt: what a window copied
-  cannot be pasted into it, nor the other way round.
-- **No icons.** There is no `image://` provider for the icon theme.
-  Driving the compositor goes through `Solium.send` and Lua.
-- **No touch.** A scene takes no touch: a tap where it takes a press triggers
-  nothing there, and neither reaches nor focuses the window under it;
-  elsewhere a touch reaches the window under the shell, as the pointer would
-  (`state::tests::real_client::reflow_on_close::hosted::a_touch_on_a_shell_button_neither_reaches_nor_focuses_the_window_under_it`).
-  Scenes getting touch is
-  [#181](https://github.com/Lilium-Linux/solium/issues/181); gestures are the
-  touch epic [#7](https://github.com/Lilium-Linux/solium/issues/7), after
-  v0.1.0.
+- **No input method**: a hosted field composes dead keys and sequences, and
+  an IME window such as fcitx5's talks to applications only.
+- **No primary selection, and no pictures on the clipboard.** What a scene
+  copies and pastes is text, with `ctrl+c` and `ctrl+v`; a middle click pastes
+  nothing.
+- **No drag from an X11 application**, which Smithay does not give the
+  compositor.
 
 ## What is still a client
 

@@ -1,5 +1,5 @@
 //! Turning a monitor off without taking it away: `zwlr_output_power_manager_v1`,
-//! `sol.monitor_power`, and the idle blank in `idle.rs`.
+//! `power`, and the idle blank in `idle.rs`.
 //!
 //! **Off is not gone.** A monitor that is off keeps its `wl_output`, its place
 //! in the arrangement, its work area and every window on it; only the display
@@ -12,7 +12,7 @@
 //!
 //! Three things can ask, and they all end in [`Solium::set_power`]: a client
 //! over the protocol (`wlopm`, and `swayidle` driving it), a script with
-//! `sol.monitor_power`, and the idle blank. One thing turns every screen back
+//! `power`, and the idle blank. One thing turns every screen back
 //! on without asking: input. See [`Solium::wake_screens`].
 //!
 //! ## What "off" is, per backend
@@ -41,7 +41,7 @@
 //!   calls `tty.rs` makes; the DRM calls themselves need a GPU, and no test
 //!   reaches them.
 //! * **nested.** There is no display to turn off, and answering `failed` would
-//!   make the whole feature -- the protocol, the idle blank, `sol.monitor_power`
+//!   make the whole feature -- the protocol, the idle blank, `power`
 //!   and what the lock does with a dark monitor -- impossible to try anywhere
 //!   but a tty. So that monitor's share of the window is drawn black once and
 //!   then not drawn at all, the client is told `off`, and the log says it was
@@ -154,6 +154,11 @@ pub(crate) struct Power {
 }
 
 impl Power {
+    /// Whether any monitor is off.
+    pub(crate) const fn any_off(&self) -> bool {
+        !self.off.is_empty()
+    }
+
     /// Whether `output` has been asked to be off.
     pub(crate) fn is_off(&self, output: &Output) -> bool {
         self.off.contains(output)
@@ -426,7 +431,7 @@ impl Solium {
 
     /// What only `output` draws: every layer surface in its layer map, the
     /// lock surface for it while the session is locked, and a client's cursor
-    /// surface while the pointer is on it.
+    /// surface and its drag's icon while the hand is on it.
     ///
     /// **The cursor surface is told even while a named shape is drawn in its
     /// place** (#364). XWayland attaches an X11 window's next cursor image
@@ -453,6 +458,17 @@ impl Solium {
                 each(Paced::Cursor(&surface));
             }
         }
+        // A drag's icon on the monitor the hand is on (#109): most toolkits
+        // draw an icon's next frame only once its last is called back, so
+        // one never told stands at its first picture for the whole drag.
+        // Never at the lock screen, where it is not drawn.
+        // `state::tests::real_client::dnd::a_drags_icon_is_told_to_draw_again`.
+        if self.lock.is_none()
+            && let Some(icon) = self.dnd_icon()
+            && self.drag_output().as_ref() == Some(output)
+        {
+            each(Paced::Cursor(&icon));
+        }
     }
 
     /// `output` has refreshed: tell what it shows that it may draw again, at
@@ -470,19 +486,35 @@ impl Solium {
     /// `a_lock_surface_is_told_to_draw_while_locked`). On a monitor that is
     /// off they are `send_dark_frames`', like a window there
     /// (`a_layer_surface_on_a_dark_monitor_is_told_to_draw_once_a_second_and_not_every_frame`).
-    pub(crate) fn send_frames_on(&self, output: &Output, time: Duration, throttle: Duration) {
+    ///
+    /// The same refresh clears what each of them holds for it with
+    /// `wp_fifo_v1` and `wp_commit_timing_v1`: a fifo barrier set by a commit
+    /// the frame now on `output` shows, and a commit timed for no later than
+    /// the earliest the frame drawn next can be on it. A window's barrier only
+    /// by a monitor it is on, or by any while it is on none. See `fifo.rs`.
+    pub(crate) fn send_frames_on(&mut self, output: &Output, time: Duration, throttle: Duration) {
+        let shown = crate::fifo::shown(output, crate::pacing::monotonic_now(), throttle);
+        let latched = crate::fifo::latched(output);
+        let mut cleared = Vec::new();
         for window in self.space.elements() {
             if self.in_the_dark(window) {
                 continue;
             }
             Paced::Window(window).send(output, time, throttle, Some(output));
+            let on = self.space.outputs_for_element(window);
+            if on.is_empty() {
+                cleared.extend(crate::fifo::refresh_window(window, None, shown));
+            } else if on.contains(output) {
+                cleared.extend(crate::fifo::refresh_window(window, Some(latched), shown));
+            }
         }
-        if self.shown_only_in_the_dark([output]) {
-            return;
+        if !self.shown_only_in_the_dark([output]) {
+            self.drawn_only_on(output, |paced| {
+                paced.send(output, time, throttle, Some(output));
+                cleared.extend(paced.refresh(latched, shown));
+            });
         }
-        self.drawn_only_on(output, |paced| {
-            paced.send(output, time, throttle, Some(output));
-        });
+        crate::fifo::wake(self, cleared);
     }
 
     /// The windows a live resize holds, told they may draw again the moment a
@@ -573,8 +605,8 @@ enum Paced<'a> {
     Window(&'a Window),
     Layer(&'a LayerSurface),
     Lock(&'a WlSurface),
-    /// A client's cursor surface, and any subsurfaces it has, told as a lock
-    /// surface is. See `Solium::drawn_only_on`.
+    /// A client's cursor surface or its drag's icon, and any subsurfaces it
+    /// has, told as a lock surface is. See `Solium::drawn_only_on`.
     Cursor(&'a WlSurface),
 }
 
@@ -591,6 +623,19 @@ impl Paced<'_> {
             Self::Layer(layer) => layer.send_frame(output, time, Some(throttle), primary),
             Self::Lock(surface) | Self::Cursor(surface) => {
                 send_frames_surface_tree(surface, output, time, Some(throttle), primary);
+            }
+        }
+    }
+
+    /// A refresh of a monitor last drawn at `latched` reached it: see
+    /// `fifo::refreshed`. The client to wake, if anything was cleared.
+    fn refresh(&self, latched: Duration, shown: Duration) -> Option<Client> {
+        let latched = Some(latched);
+        match self {
+            Self::Window(window) => crate::fifo::refresh_window(window, latched, shown),
+            Self::Layer(layer) => crate::fifo::refresh_layer(layer, latched, shown),
+            Self::Lock(surface) | Self::Cursor(surface) => {
+                crate::fifo::refresh_tree(surface, latched, shown)
             }
         }
     }

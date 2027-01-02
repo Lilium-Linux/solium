@@ -25,8 +25,8 @@
 //! and the hardware loop carries a `tty::State` that contains one — so there
 //! is no single handle to give it. Rather than bend one backend's event loop
 //! to a protocol's convenience, the timing is done where the answer already
-//! is: both loops wake at least every 16 ms, so `settle` compares two
-//! instants once a frame and no timer is needed at all.
+//! is: both loops look at least once a second (`stillness.rs`), so `settle`
+//! compares two instants at each look and no timer is needed at all.
 //!
 //! The inhibitor half *is* Smithay's, because it has no timers in it. Browsers
 //! take theirs over D-Bus instead, and those arrive through `screensaver.rs`.

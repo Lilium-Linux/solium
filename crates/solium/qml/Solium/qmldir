@@ -9,6 +9,9 @@ Layer 1.0 Layer.qml
 KeyboardPill 1.0 KeyboardPill.qml
 KeyboardPillLayer 1.0 KeyboardPillLayer.qml
 
+# An item of a scene that is a window: a dock's icon, a player in the bar.
+WindowCard 1.0 WindowCard.qml
+
 # A lock screen's password field (#281): dots and a caret over the native
 # `SecretField`, which is told how many characters there are and nothing
 # else. `Lock`, `SecretField` and `SecretKeypad` are native (`qml/lock.h`).

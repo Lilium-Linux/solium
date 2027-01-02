@@ -10,8 +10,11 @@
 //! here. Compositor key bindings are intercepted before the focused client sees
 //! them; everything else is forwarded.
 
+mod bend;
 pub(crate) mod devices;
 pub(crate) mod grab;
+pub(crate) mod held;
+pub(crate) mod operation;
 pub(crate) mod profile;
 pub(crate) mod resize;
 pub(crate) mod touch;
@@ -20,10 +23,10 @@ pub(crate) mod warp;
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice, InputBackend,
-        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent, TouchDownEvent, TouchMotionEvent as TouchMotionEventTrait,
-        TouchUpEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device as InputDevice, Event as _,
+        GestureBeginEvent as _, GesturePinchUpdateEvent as _, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchDownEvent,
+        TouchMotionEvent as TouchMotionEventTrait, TouchUpEvent,
     },
     input::pointer::CursorImageStatus,
     input::{
@@ -39,7 +42,10 @@ use smithay::{
 
 use crate::{
     pane::Pane,
-    qml::hosted::{PointerKind, ScenePointer},
+    qml::{
+        exchange::Pinch,
+        hosted::{PointerKind, ScenePointer},
+    },
     script,
     scripted::KeyPolicy,
     state::{Chrome, GrabRoute, Request, Solium},
@@ -78,6 +84,10 @@ enum Action {
     /// A key for Solium's own lock's password field, never for a scene.
     /// `lock_auth::tests::typed_text_never_reaches_the_lock_scene`.
     Secret(crate::lock_auth::Edit),
+    /// A key for the password a service asks for (#167), typed past the
+    /// scene that shows the field.
+    /// `tests::a_network_password_is_typed_past_the_scene`.
+    Typed(crate::lock_auth::Edit),
 }
 
 /// Route one backend event to the seat.
@@ -107,6 +117,96 @@ pub(crate) fn handle<B: InputBackend>(
         state.wake_screens();
     }
 
+    match person(state, &event) {
+        Some(at) => {
+            if matches!(
+                event,
+                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            ) {
+                state.seat_moved(at);
+            }
+            state.as_seat(at, |state| deliver(state, region, event));
+        }
+        None => deliver(state, region, event),
+    }
+}
+
+/// A key or a button, for who holds it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Down {
+    Key(Keycode),
+    Button(u32),
+}
+
+impl Down {
+    /// Whether it is down on `seat`, whose buttons down are `buttons`.
+    pub(crate) fn held_by(
+        self,
+        seat: &smithay::input::Seat<Solium>,
+        buttons: &std::collections::HashSet<u32>,
+    ) -> bool {
+        match self {
+            Self::Key(code) => seat
+                .get_keyboard()
+                .is_some_and(|keyboard| keyboard.pressed_keys().contains(&code)),
+            Self::Button(button) => buttons.contains(&button),
+        }
+    }
+}
+
+/// Which of the other seats an event is for (`crate::seats`); none, the
+/// first's, as every device nobody names is.
+///
+/// A press at the lock is the first seat's whoever's keyboard it is, so
+/// anybody can type the password. And a release goes where its press did: a
+/// key held as the session locked or unlocked comes up on the seat it went
+/// down on.
+/// `state::tests::real_client::lock_focus::seats::any_keyboard_types_at_the_lock`.
+fn person<B: InputBackend>(state: &Solium, event: &InputEvent<B>) -> Option<usize> {
+    if state.seats.is_empty() {
+        return None;
+    }
+    let (device, released) = match event {
+        InputEvent::Keyboard { event } => (
+            devices::DeviceInfo::of(&event.device()),
+            (event.state() == KeyState::Released).then(|| Down::Key(event.key_code())),
+        ),
+        InputEvent::PointerButton { event } => (
+            devices::DeviceInfo::of(&event.device()),
+            (event.state() == ButtonState::Released).then(|| Down::Button(event.button_code())),
+        ),
+        InputEvent::PointerMotion { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::PointerMotionAbsolute { event } => {
+            (devices::DeviceInfo::of(&event.device()), None)
+        }
+        InputEvent::PointerAxis { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::GesturePinchBegin { event } => (devices::DeviceInfo::of(&event.device()), None),
+        InputEvent::GesturePinchUpdate { event } => {
+            (devices::DeviceInfo::of(&event.device()), None)
+        }
+        InputEvent::GesturePinchEnd { event } => (devices::DeviceInfo::of(&event.device()), None),
+        _ => return None,
+    };
+    let owner = state.seats.owner(&device)?;
+    if let Some(down) = released {
+        if state.seats.holds(owner, down) {
+            return Some(owner);
+        }
+        if down.held_by(&state.seat, &state.buttons_down) {
+            return None;
+        }
+    }
+    state.lock.is_none().then_some(owner)
+}
+
+/// One event, on the seat that acts: everything it does. Apart from
+/// [`handle`], which is what somebody being here does, and a program's event
+/// is nobody's (`crate::programs`).
+pub(crate) fn deliver<B: InputBackend>(
+    state: &mut Solium,
+    region: Rectangle<i32, Logical>,
+    event: InputEvent<B>,
+) {
     match event {
         InputEvent::Keyboard { event } => keyboard(state, event),
         InputEvent::PointerMotion { event } => pointer_relative(state, event),
@@ -118,6 +218,17 @@ pub(crate) fn handle<B: InputBackend>(
         InputEvent::TouchUp { event } => touch_up(state, event),
         InputEvent::TouchFrame { .. } => touch::frame(state),
         InputEvent::TouchCancel { .. } => touch::cancel(state),
+        InputEvent::GesturePinchBegin { event } => {
+            state.scene_pinch(Pinch::Begin, event.fingers());
+        }
+        InputEvent::GesturePinchUpdate { event } => state.scene_pinch(
+            Pinch::Update {
+                scale: event.scale(),
+                degrees: event.rotation(),
+            },
+            0,
+        ),
+        InputEvent::GesturePinchEnd { .. } => state.scene_pinch(Pinch::End, 0),
         _ => {}
     }
     // What the event made the scenes say, read in the dispatch that
@@ -126,6 +237,8 @@ pub(crate) fn handle<B: InputBackend>(
     touch::flush(state);
     // A drag the event began or ended, told now the grab has returned.
     grab::settle_drags(state, true);
+    // And a binding let go, or the window manager's own drag over.
+    operation::settle(state, true);
     state.settle_scenes();
 }
 
@@ -185,15 +298,16 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
     // Before the filter, so a binding that turns the screens off is pressed
     // with them on and leaves them off. See [`wakes`], and
     // `a_binding_that_turns_the_screens_off_leaves_them_off_when_it_is_let_go`.
-    if pressed {
+    if pressed && !state.seats.program {
         state.wake_screens();
     }
 
+    let serial = SERIAL_COUNTER.next_serial();
     let bound = keyboard.input(
         state,
         code,
         key_state,
-        SERIAL_COUNTER.next_serial(),
+        serial,
         time,
         |state, modifiers, handle| {
             let locked = state.lock.is_some();
@@ -245,12 +359,24 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         },
     );
 
+    // A key a window was given is its leave to bring one forward (#136). One
+    // that was a binding's is not: whatever it does to the keyboard says
+    // where the user went.
+    if bound.is_none() {
+        state.note_hand(keyboard.current_focus().as_ref(), serial, pressed);
+    }
+
     // A layout or a lock the key changed is told before any binding runs:
     // `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
     state.keyboard_changed();
 
     match bound {
         Some(Some(Action::Bound { combo, repeats })) => {
+            // Before the binding runs, which may be what lets go of it: a
+            // lock. And an operation it starts begins at the pointer, not
+            // where a click some time ago was.
+            state.keys_bound.insert(code.raw(), combo.clone());
+            state.last_press = None;
             if state.trigger(&combo) && repeats {
                 state.hold_binding(combo);
             }
@@ -259,6 +385,7 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
             state.take_shortcuts_back();
             state.release_pointer();
             if let Some(combo) = binding {
+                state.keys_bound.insert(code.raw(), combo.clone());
                 state.trigger(&combo);
             }
         }
@@ -268,7 +395,15 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         }
         Some(Some(Action::Scene(key))) => state.deliver_scene_key(key),
         Some(Some(Action::Secret(edit))) => state.secret_edit(edit),
+        Some(Some(Action::Typed(edit))) => crate::services::system::typed(state, &edit),
         _ => {}
+    }
+    // A binding's key let go, told by the key: whatever modifiers are held
+    // by now, or layout is active, it is the binding its press was.
+    // `state::tests::real_client::follow::operation::a_binding_is_told_released_by_its_key`.
+    if !pressed && let Some(combo) = state.keys_bound.remove(&code.raw()) {
+        state.pointer_told.push(operation::Told::Released(combo));
+        operation::settle(state, true);
     }
 
     // The session unlocked while a key was held -- the Enter that unlocked it,
@@ -279,6 +414,35 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
         state.refocus_on_release = false;
         state.settle_focus();
     }
+}
+
+/// What a key does to the password a service asks for, when the scene
+/// holding the keyboard shows a `SecretField` for it: then the scene never
+/// hears the key. `None` for a key that is the scene's.
+/// `tests::a_network_password_is_typed_past_the_scene`.
+fn typed_key(
+    state: &Solium,
+    modifiers: &ModifiersState,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+) -> Option<crate::lock_auth::Edit> {
+    let typed = &state.services.system.typed;
+    if !typed.asked() {
+        return None;
+    }
+    let holder = state.hosted_keyboard.as_ref()?;
+    if !state
+        .surfaces
+        .get(holder.surface)?
+        .has_secret_field(&holder.output)
+    {
+        return None;
+    }
+    crate::lock_auth::edit_for(modifiers, handle).filter(|edit| typed.takes(edit))
+}
+
+/// The window manager's bindings, for a seat that runs them.
+fn bindings(state: &Solium) -> Option<&crate::wm::Scripts> {
+    state.scripts.as_ref().filter(|_| state.seats.binds())
 }
 
 /// What the keyboard filter answers for a press.
@@ -297,7 +461,12 @@ fn press(
     // the only keys that must work when everything else is broken:
     // without them a compositor that mishandles input is a machine you
     // can only recover with the power button.
-    if let Some(request) = escape(modifiers, handle.modified_sym(), locked) {
+    //
+    // Anybody's hand, and no program's: one that types must not be one that
+    // ends the session.
+    if !state.seats.program
+        && let Some(request) = escape(modifiers, handle.modified_sym(), locked)
+    {
         return FilterResult::Intercept(Some(Action::Backend(request)));
     }
 
@@ -355,9 +524,26 @@ fn press(
             return FilterResult::Intercept(None);
         }
         if native {
+            // `lock_auth::tests::a_dead_key_types_its_letter_into_the_password_once`.
+            let edit = match state.compose.press(handle.modified_sym()) {
+                crate::compose::Composed::Itself => edit,
+                crate::compose::Composed::Part => None,
+                crate::compose::Composed::Text(text) => {
+                    let mut typed = text.chars();
+                    typed
+                        .next()
+                        .filter(|_| typed.next().is_none())
+                        .map(crate::lock_auth::Edit::Type)
+                }
+            };
             return FilterResult::Intercept(edit.map(Action::Secret));
         }
         return FilterResult::Forward;
+    }
+
+    // A key that turns a menu or a window that stands bent is its own.
+    if bend::key(state, modifiers, handle.modified_sym()) {
+        return FilterResult::Intercept(None);
     }
 
     // A scene holding the keyboard (primitive 6). The escape hatches and the
@@ -385,7 +571,7 @@ fn press(
                 .any(|claim| script::normalise_combo(claim) == *combo)
         });
         let bound = || {
-            state.scripts.as_ref().and_then(|scripts| {
+            bindings(state).and_then(|scripts| {
                 combos
                     .iter()
                     .find(|combo| scripts.has_binding(combo))
@@ -401,13 +587,16 @@ fn press(
             KeyPolicy::ExceptClaimed | KeyPolicy::All => bound(),
             KeyPolicy::NoBindings => None,
         };
-        return FilterResult::Intercept(Some(match binding {
-            Some(combo) => Action::Bound {
+        return FilterResult::Intercept(match binding {
+            Some(combo) => Some(Action::Bound {
                 combo,
                 repeats: key_repeats(&handle),
+            }),
+            None => match typed_key(state, modifiers, &handle) {
+                Some(edit) => Some(Action::Typed(edit)),
+                None => composed_key(state, &handle, modifiers),
             },
-            None => Action::Scene(scene_key(&handle, modifiers, true)),
-        }));
+        });
     }
 
     // A window frame holding a grab (#417): its quick settings, dropped down
@@ -415,25 +604,30 @@ fn press(
     // compositor's own keys work as they did; every other key is the
     // frame's, Escape among them, and none reaches the window under it.
     // `state::tests::real_client::reflow_on_close::frames::a_frame_holding_a_grab_takes_the_keys_no_binding_takes`.
-    if state.decorations.holding.is_some() {
+    // And a scene that is the focused window (`window`), whose keys are
+    // its scene's the same way.
+    // `state::tests::real_client::reflow_on_close::window_scenes::a_focused_scene_window_has_the_keys`.
+    if state.decorations.holding.is_some()
+        || (!state.script_grab && state.focused_window_scene().is_some())
+    {
         let combos = combos_for(
             modifiers,
             handle.modified_sym(),
             handle.raw_latin_sym_or_raw_current_sym(),
         );
-        let bound = state.scripts.as_ref().and_then(|scripts| {
+        let bound = bindings(state).and_then(|scripts| {
             combos
                 .iter()
                 .find(|combo| scripts.has_binding(combo))
                 .cloned()
         });
-        return FilterResult::Intercept(Some(match bound {
-            Some(combo) => Action::Bound {
+        return FilterResult::Intercept(match bound {
+            Some(combo) => Some(Action::Bound {
                 combo,
                 repeats: key_repeats(&handle),
-            },
-            None => Action::Scene(scene_key(&handle, modifiers, true)),
-        }));
+            }),
+            None => composed_key(state, &handle, modifiers),
+        });
     }
 
     // A window holding the compositor's shortcuts (#58), which is asked
@@ -443,7 +637,7 @@ fn press(
     // shipped `super+Escape` does to take them back. Both of `combos_for`'s
     // names, as at the lock, so it is the same key on Russian.
     // `state::tests::real_client::lock_focus::shortcuts_inhibit`.
-    if !state.script_grab && state.inhibitors.active() {
+    if !state.script_grab && state.first_seat_acts() && state.inhibitors.active() {
         let combos = combos_for(
             modifiers,
             handle.modified_sym(),
@@ -473,7 +667,7 @@ fn press(
     // smithay does not hold while this filter runs.
     let raw = handle.raw_latin_sym_or_raw_current_sym();
     let combos = combos_for(modifiers, handle.modified_sym(), raw);
-    let claimed = state.scripts.as_ref().and_then(|scripts| {
+    let claimed = bindings(state).and_then(|scripts| {
         combos
             .iter()
             .find(|combo| scripts.has_binding(combo))
@@ -571,6 +765,32 @@ fn scene_key(
     }
 }
 
+/// A press for a scene, composed: nothing for a dead key or any other part of
+/// a sequence, and for its last key the character the sequence is, as a key
+/// of its own that does not repeat.
+/// `tests::a_dead_key_types_its_letter_into_the_scene_once`.
+fn composed_key(
+    state: &mut Solium,
+    handle: &smithay::input::keyboard::KeysymHandle<'_>,
+    modifiers: &ModifiersState,
+) -> Option<Action> {
+    let key = scene_key(handle, modifiers, true);
+    match state.compose.press(handle.modified_sym()) {
+        crate::compose::Composed::Itself => Some(Action::Scene(key)),
+        crate::compose::Composed::Part => {
+            // Its release follows it: no window saw the press.
+            state.keys_to_scene.insert(handle.raw_code().raw());
+            None
+        }
+        crate::compose::Composed::Text(text) => Some(Action::Scene(crate::qml::hosted::SceneKey {
+            qt_key: crate::qml::keys::qt_key(Keysym::NoSymbol, &text),
+            text,
+            repeats: false,
+            ..key
+        })),
+    }
+}
+
 /// The binding a press fires where only bindings that asked fire: at the
 /// lock screen (`locked`, #224), or over a window holding the compositor's
 /// shortcuts (`inhibited`, #58). The one it would fire anywhere else, tried
@@ -584,7 +804,7 @@ fn allowed_by(
     handle: &smithay::input::keyboard::KeysymHandle<'_>,
     asked: impl Fn(&script::BindingOptions) -> bool,
 ) -> Option<String> {
-    let scripts = state.scripts.as_ref()?;
+    let scripts = bindings(state)?;
     let combo = combos_for(
         modifiers,
         handle.modified_sym(),
@@ -653,6 +873,12 @@ fn escape(modifiers: &ModifiersState, keysym: Keysym, locked: bool) -> Option<Re
 
 /// The canonical name of a key combination, as scripts bind them.
 fn combo_for(modifiers: &ModifiersState, keysym: Keysym) -> String {
+    combo_of(modifiers, &xkb::keysym_get_name(keysym))
+}
+
+/// The same for a button of the pointer, or whatever else has a name to
+/// bind.
+fn combo_of(modifiers: &ModifiersState, key: &str) -> String {
     let mut combo = String::new();
     for (held, name) in [
         (modifiers.ctrl, "ctrl"),
@@ -665,8 +891,21 @@ fn combo_for(modifiers: &ModifiersState, keysym: Keysym) -> String {
             combo.push('+');
         }
     }
-    combo.push_str(&xkb::keysym_get_name(keysym));
+    combo.push_str(key);
     script::normalise_combo(&combo)
+}
+
+/// The binding a press of `button` is, if the window manager may have it
+/// now: a window holding the compositor's shortcuts holds this one too,
+/// but for a binding that asked with `inhibited`, as it does a key's.
+/// `state::tests::real_client::follow::operation::a_window_holding_the_shortcuts_has_its_buttons`.
+fn button_binding(state: &mut Solium, button: u32) -> Option<String> {
+    state.refresh_inhibitors();
+    let modifiers = state.seat.get_keyboard()?.modifier_state();
+    let combo = combo_of(&modifiers, &solium_wm_protocol::combo::button(button));
+    let asked = bindings(state)?.binding_options(&combo)?;
+    let inhibited = state.first_seat_acts() && state.inhibitors.active();
+    (state.script_grab || !inhibited || asked.inhibited).then_some(combo)
 }
 
 /// Every name a key press answers to, in the order bindings are tried.
@@ -773,21 +1012,28 @@ fn pointer_motion<B: InputBackend>(
     }
 
     let under = state.surface_under(location);
+    if pointer.is_grabbed() {
+        state.hold_press(&pointer);
+    }
+    let under = state.drag_over(location, under);
 
     // The two halves of the pointer, both of them held by the same grab: see
     // `release_cursor` for `status` and `Solium::assert_cursor` for `chrome`.
     release_cursor(state, under.is_none(), pointer.is_grabbed());
     state.assert_cursor(location, pointer.is_grabbed());
 
-    pointer.motion(
-        state,
-        under,
-        &MotionEvent {
-            location,
-            serial: SERIAL_COUNTER.next_serial(),
-            time: event.time_msec(),
-        },
-    );
+    let over = under.as_ref().map(|(surface, _)| surface.clone());
+    state.carry_over(over.as_ref(), None, |state| {
+        pointer.motion(
+            state,
+            under,
+            &MotionEvent {
+                location,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: event.time_msec(),
+            },
+        );
+    });
     pointer.frame(state);
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else
@@ -831,6 +1077,7 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
         was,
     );
     let under = state.surface_under(location);
+    let under = state.drag_over(location, under);
     // A locked pointer does not move, and the protocol is explicit that it is
     // not merely held in place: the compositor sends no motion at all. Sending
     // it with the same coordinates over and over is not the same thing, and a
@@ -841,6 +1088,9 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
     // the shell all answer the question "where is the pointer now", and while
     // it is locked the answer has not changed.
     if !locked {
+        if pointer.is_grabbed() {
+            state.hold_press(&pointer);
+        }
         // As in `pointer_motion`, and only for a pointer that moved.
         state.pointer.moved(event.time(), location);
         // As in `pointer_motion`: over nothing of a client's, the cursor is the
@@ -874,15 +1124,18 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
         } else {
             state.lock_scene_motion(location);
         }
-        pointer.motion(
-            state,
-            under.clone(),
-            &MotionEvent {
-                location,
-                serial: SERIAL_COUNTER.next_serial(),
-                time: event.time_msec(),
-            },
-        );
+        let over = under.as_ref().map(|(surface, _)| surface.clone());
+        state.carry_over(over.as_ref(), None, |state| {
+            pointer.motion(
+                state,
+                under.clone(),
+                &MotionEvent {
+                    location,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: event.time_msec(),
+                },
+            );
+        });
     }
 
     // Raw movement, delivered whatever the pointer's position did.
@@ -906,7 +1159,17 @@ fn pointer_relative<B: InputBackend>(state: &mut Solium, event: impl PointerMoti
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else
     // happened to want a frame -- which on a still screen is never.
-    state.redraw = true;
+    //
+    // A locked pointer does not move, so the mouse moving under it changes
+    // nothing here: the client that locked it hears the raw movement and
+    // commits a frame of its own when it has one. Asked for anyway, a game
+    // turning its camera had an empty pass at every refresh, and a monitor
+    // that a pass found nothing to draw for rests until its next vblank
+    // (`cadence.rs`), so the game's own frame waited it out.
+    // `state::tests::real_client::follow::a_mouse_moving_under_a_locked_pointer_asks_for_no_frame`.
+    if !locked {
+        state.redraw = true;
+    }
 }
 
 /// Where the pointer may go, once the window under it has had its say.
@@ -944,7 +1207,7 @@ fn held(
         .and_then(|window| state.real_geometry(&window))
         .map(|real| real.loc.to_f64());
 
-    // Only the window with the keyboard, and not one `sol.release_pointer`
+    // Only the window with the keyboard, and not one `release-pointer`
     // took it back from (#427): see `state::pointer_hold`. One that holds it
     // and may no longer is let go of here too, whatever moved the keyboard.
     let may = state.may_hold_pointer(&surface);
@@ -1263,6 +1526,11 @@ fn pointer_button_event<B: InputBackend>(state: &mut Solium, event: impl Pointer
     state.pressing = pressed;
     pointer_button(state, event);
     state.pressing = false;
+    // The last button up ends the window manager's own drag, wherever each
+    // press went.
+    if state.buttons_down.is_empty() && !pressed {
+        operation::finish(state);
+    }
     if !pressed {
         warp::released(state);
     }
@@ -1291,6 +1559,7 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
     if pressed && let Some((surface, _)) = state.surface_under(location) {
         state.pressed_on(&surface);
     }
+    operation::button(state, button, pressed, location);
     let qt = crate::qml::keys::qt_button(button);
     if let Some(bit) = qt {
         if pressed {
@@ -1341,6 +1610,25 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
         return;
     }
 
+    // The release of a binding's press is no application's, which never saw
+    // the press.
+    if !pressed && let Some(combo) = state.buttons_bound.remove(&button) {
+        state.pointer_told.push(operation::Told::Released(combo));
+        return;
+    }
+    // While the window manager has the pointer, every button is the
+    // operation's: into its grab, where no application hears it.
+    if state.operation.is_some() {
+        forward_button(state, &pointer, &forward);
+        return;
+    }
+
+    // A press on what stands bent and is turned by a drag with these
+    // modifiers begins the turn, and no application hears of it.
+    if pressed && button == BTN_LEFT && bend::press(state, &pointer, &forward) {
+        return;
+    }
+
     // A grab a scene holds has the press first, and a press the compositor
     // swallowed has its release swallowed, wherever it lands (Ruling 12).
     // `state::tests::real_client::reflow_on_close::hosted::a_press_outside_a_grab_dismisses_it_and_is_swallowed_by_default`,
@@ -1376,6 +1664,19 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
     // `state::tests::real_client::reflow_on_close::hosted::a_grab_started_during_a_scenes_press_leaves_it_the_wheel_and_the_release`.
     if scene.is_none() && state.scene_press.is_some() {
         forward_button(state, &pointer, &forward);
+        return;
+    }
+
+    // A press the window manager bound is its own, wherever the pointer is,
+    // as a bound key is whatever has the keyboard.
+    // `state::tests::real_client::follow::operation::a_bound_button_is_no_clients_and_its_release_is_told`.
+    if pressed
+        && operation::may_take(state, &pointer)
+        && let Some(combo) = button_binding(state, button)
+    {
+        state.buttons_bound.insert(button, combo.clone());
+        operation::bound(state, button, location);
+        state.trigger(&combo);
         return;
     }
 
@@ -1508,33 +1809,19 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
                 // than a case that happens.
                 if let Some(window) = under.window {
                     state.focus_window(&window, serial, script::FocusSource::Click);
-                    // Before the grab, so the new drag cannot inherit the
-                    // previous one's unsettled hold. Its answer is the
-                    // rectangle to drag from rather than `under.outer`, which
-                    // was read before that hold was reconciled: see
-                    // `begin_resize`.
-                    let began = state.begin_resize(&window).unwrap_or(under.outer);
-                    // And the layout's own rectangle beside it, which is a
-                    // different rectangle for any client that has not committed
-                    // exactly what it was asked for. `began` is what this
-                    // *window* is; `laid_out` is where the layout put it, and a
-                    // tiled drag moves a seam from the second. Read after
-                    // `begin_resize` like `began` is, though for this one it
-                    // makes no difference: reconciling a hold writes the
-                    // client's size into the slot and `Pane::placed` is the
-                    // field that does not hear about it. See
-                    // `Solium::pane_laid_out`.
-                    let laid_out = state
-                        .pane_laid_out(&window)
-                        .unwrap_or(resize::LaidOut(began));
                     let start_data = GrabStartData {
                         focus: None,
                         button,
                         location,
                     };
-                    let grab =
-                        resize::ResizeGrab::new(state, start_data, window, edges, began, laid_out);
-                    pointer.set_grab(state, grab, serial, Focus::Clear);
+                    resize::start(
+                        state,
+                        &pointer,
+                        start_data,
+                        (window, under.outer),
+                        edges,
+                        serial,
+                    );
                 }
                 return;
             }
@@ -1678,6 +1965,15 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
 /// A button, on to whoever has the pointer, as it is.
 fn forward_button(state: &mut Solium, pointer: &PointerHandle<Solium>, event: &ButtonEvent) {
     pointer.button(state, event);
+    if event.state == ButtonState::Pressed {
+        state.hold_press(pointer);
+    }
+    // Whoever had it may bring a window forward with its serial (#136).
+    state.note_hand(
+        pointer.current_focus().as_ref(),
+        event.serial,
+        event.state == ButtonState::Pressed,
+    );
     pointer.frame(state);
     // The compositor draws the cursor, so the cursor moving is the screen
     // changing. Without this the pointer only moved when something else
@@ -1689,6 +1985,12 @@ fn pointer_axis<B: InputBackend>(state: &mut Solium, event: impl PointerAxisEven
     let Some(pointer) = state.seat.get_pointer() else {
         return;
     };
+
+    // What stands bent under it and is turned by the wheel with these
+    // modifiers has it before anything else.
+    if bend::wheel(state, &pointer, &event) {
+        return;
+    }
 
     // A wheel turn with the compositor's modifier held is the compositor's:
     // it is how a scrolling layout moves its viewport. Unmodified, the wheel
@@ -1730,7 +2032,7 @@ fn pointer_axis<B: InputBackend>(state: &mut Solium, event: impl PointerAxisEven
     // `state::tests::real_client::reflow_on_close::hosted::pointer_axis_does_not_flip_a_device_whose_natural_scroll_libinput_already_set`
     // and the case right after it, where nothing is registered and the old
     // flip still has to run.
-    let direction = if state.input.handled(&event.device().id()) {
+    let direction = if state.seats.program || state.input.handled(&event.device().id()) {
         1.0
     } else if state.profile.natural_scroll {
         -1.0
@@ -2586,7 +2888,7 @@ mod tests {
         const RIGHT: u32 = 114;
         const DOWN: u32 = 116;
 
-        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/lua");
+        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/../solium-lua/lua");
         let script = format!(
             "package.path = {shipped:?} .. \"/?.lua\"\n\
              sol.toggle_fullscreen = function() sol.status(\"fullscreen\") end\n\
@@ -2650,7 +2952,7 @@ mod tests {
         const CTRL: u32 = 37;
         const L: u32 = 46;
 
-        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/lua");
+        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/../solium-lua/lua");
         let script = format!(
             "package.path = {shipped:?} .. \"/?.lua\"\ndofile({shipped:?} .. \"/init.lua\")\n"
         );
@@ -2690,7 +2992,7 @@ mod tests {
     fn every_shipped_binding_fires_on_both_groups_of_us_ru() {
         use smithay::input::keyboard::xkb;
 
-        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/lua");
+        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/../solium-lua/lua");
         let directory = std::env::temp_dir().join("solium-reachable-us-ru");
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).expect("creating the entry directory");
@@ -2817,6 +3119,25 @@ mod tests {
             claims: claims.iter().map(|claim| (*claim).to_owned()).collect(),
             policy,
             returns_to: None,
+        });
+    }
+
+    /// **A dead key types its letter into a scene once**: nothing when it is
+    /// pressed, one character with the letter after it, and its release
+    /// reaches the scene as any key's; a letter alone is still itself.
+    #[test]
+    fn a_dead_key_types_its_letter_into_the_scene_once() {
+        with_keymap("dead-key", "us(intl)", None, 0, "", |state| {
+            state.compose = crate::compose::Compose::of(crate::compose::tests::TABLE);
+            holding(state, &[], KeyPolicy::ExceptClaimed);
+            const APOSTROPHE: u32 = 48;
+            const E: u32 = 26;
+            for code in [E, APOSTROPHE, E, E] {
+                for press in [KeyState::Pressed, KeyState::Released] {
+                    super::keyboard(state, Key { code, state: press });
+                }
+            }
+            assert_eq!(typed(state), ["e", "é", "e"]);
         });
     }
 
@@ -3293,6 +3614,128 @@ mod tests {
             let _ = std::fs::remove_dir_all(&directory);
             assert_eq!(typed.as_deref(), Some("йЦ"));
         });
+    }
+
+    /// **A network's password goes past the scene that shows its field**
+    /// (#167): while the network asks for one, the keys typed into a scene
+    /// with a `SecretField` are counted there and heard nowhere in it, and
+    /// Return answers with them. With nothing asking, the same keys are the
+    /// scene's.
+    #[test]
+    fn a_network_password_is_typed_past_the_scene() {
+        use crate::{
+            json::Json,
+            services::system::{View, Which},
+        };
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let directory = std::env::temp_dir().join("solium-keys-network-scene");
+            let _ = std::fs::remove_dir_all(&directory);
+            std::fs::create_dir_all(&directory).expect("a directory for the scene");
+            let path = directory.join("Networks.qml");
+            std::fs::write(
+                &path,
+                r#"
+                import QtQuick
+                import QtQuick.Controls
+                import Solium
+                Item {
+                    property int heard: 0
+                    readonly property string typed: field.text
+                    readonly property int dots: secret.length
+                    readonly property int accepting: secret.accepting ? 1 : 0
+                    SecretField { id: secret }
+                    TextField {
+                        id: field
+                        width: 200; height: 30
+                        focus: true
+                        Solium.keyboard.wants: true
+                        Keys.onPressed: event => { parent.heard += 1 }
+                    }
+                }
+                "#,
+            )
+            .expect("writing the scene");
+            with_keyboard("network-password", "us", 0, "", |state| {
+                let output = screen("network-1");
+                state.space.map_output(&output, (0, 0));
+                state.declare_surface(crate::scripted::Declaration::for_test(
+                    "networks",
+                    path.clone(),
+                    crate::scripted::Layer::Top,
+                    crate::scripted::On::EveryMonitor,
+                ));
+                state.settle_scenes();
+                assert!(state.hosted_keyboard.is_some(), "no keyboard");
+                let reads = |state: &mut Solium| {
+                    state.publish_models();
+                    let id = state.surfaces.named("networks").expect("declared");
+                    let scene = state
+                        .surfaces
+                        .get_mut(id)
+                        .and_then(|surface| surface.instance_mut(&output))
+                        .expect("on the monitor")
+                        .scene_for_test();
+                    (
+                        scene.get_string_for_test("typed"),
+                        scene.get_int("dots"),
+                        scene.get_int("accepting"),
+                    )
+                };
+                chord(state, &[Q]);
+                assert_eq!(reads(state), ("q".to_owned(), 0, 0), "nothing asks");
+
+                let asking = |asking: &str| View {
+                    available: true,
+                    values: [("asking", Json::parse(asking).expect("JSON"))].into(),
+                    lists: Vec::new(),
+                };
+                state
+                    .services
+                    .system
+                    .show(Which::Network, asking(r#"{"ssid":"Home","wrong":false}"#));
+                chord(state, &[W]);
+                chord(state, &[SHIFT, Q]);
+                assert_eq!(reads(state), ("q".to_owned(), 2, 1));
+                assert_eq!(state.services.system.typed.shown(), (2, false));
+
+                // Answered with no network there to ask: gone all the same,
+                // and never the scene's.
+                state.services.system.show(Which::Network, asking("null"));
+                assert_eq!(reads(state), ("q".to_owned(), 0, 0));
+                chord(state, &[W]);
+                assert_eq!(reads(state).0, "qw");
+                state.services.system.show(
+                    Which::Network,
+                    View::absent(&["devices", "accessPoints", "vpns"]),
+                );
+                state.publish_models();
+            });
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
+    /// A monitor of 640 by 480 to put a scene on.
+    fn screen(name: &str) -> smithay::output::Output {
+        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+        let output = Output::new(
+            name.to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "solium".to_owned(),
+                model: "scene".to_owned(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: (640, 480).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(1.0)),
+            None,
+        );
+        output
     }
 
     const A: u32 = 38;

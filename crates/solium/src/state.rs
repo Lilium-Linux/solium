@@ -98,10 +98,16 @@ use crate::{
 };
 
 mod above;
+mod activation;
+mod bends;
+mod bodies;
 mod close;
 mod commands;
+mod detail;
+mod flights;
 mod frames;
 mod handlers;
+mod handover;
 mod held;
 mod hit_test;
 mod hosted;
@@ -112,16 +118,26 @@ mod monitors;
 mod open;
 mod placement;
 mod pointer_hold;
+mod popouts;
 mod press;
+pub(crate) mod regions;
 mod resize_bridge;
 mod round;
-mod snapshot;
-mod window_state;
+pub(crate) mod snapshot;
+mod thumbnails;
+mod transitions;
+mod trees;
+mod window_scenes;
+pub(crate) mod window_state;
 mod workspaces;
 mod x11;
 
+pub(crate) use activation::Activated;
+pub(crate) use bends::{Turned, unbendable};
+pub(crate) use detail::Detail;
 #[cfg(test)]
 use handlers::{may_grab, popup_target};
+pub(crate) use held::HeldBinding;
 pub(crate) use hit_test::{Chrome, owns};
 #[cfg(test)]
 use hit_test::{
@@ -139,7 +155,8 @@ pub(crate) use placement::Standing;
 use placement::{Change, outer_of};
 #[cfg(test)]
 use snapshot::to_rect;
-pub(crate) use snapshot::{Limits, limits_of};
+pub(crate) use snapshot::{Limits, SeenWindow, limits_of};
+pub(crate) use transitions::unplayable;
 pub(crate) use window_state::{States, states as window_states};
 use workspaces::nothing_on_stage;
 #[cfg(test)]
@@ -196,6 +213,9 @@ pub(crate) struct ScenePress {
 #[derive(Default, Debug)]
 pub(crate) struct ClientState {
     pub(crate) compositor_state: CompositorClientState,
+    /// The scene that is this client's window, by its name, for a client that
+    /// is Solium itself (`crate::window_scene`).
+    pub(crate) windowed: Option<String>,
 }
 impl smithay::reexports::wayland_server::backend::ClientData for ClientState {}
 
@@ -229,11 +249,11 @@ pub(crate) struct Solium {
     pub(crate) seat_state: SeatState<Self>,
     pub(crate) data_device_state: DataDeviceState,
 
-    /// The surface a client attached to the drag it started, while that drag
-    /// lasts.
+    /// The drag a client is running, with the icon it gave it, and how the
+    /// configuration says one is drawn (`crate::drag`).
     ///
-    /// **Issue #57: without this the drag is invisible.** Smithay offers the
-    /// icon exactly once, as an argument to [`ClientDndGrabHandler::started`],
+    /// **Issue #57: without the icon the drag is invisible.** Smithay offers
+    /// it exactly once, as an argument to [`ClientDndGrabHandler::started`],
     /// and then keeps its own copy only so that it can drop it — see
     /// `selection/data_device/dnd_grab.rs`, where `self.icon = None` is the
     /// last thing `DnDGrab::drop` does and no accessor ever exposes it. A
@@ -243,10 +263,12 @@ pub(crate) struct Solium {
     /// drop lands, so dragging between two windows *works*, silently, with
     /// nothing under the cursor for the whole gesture. Which reads as a drag
     /// that failed, and gets let go over the wrong window.
-    ///
-    /// `None` between drags. Read through [`Self::dnd_icon`] rather than
-    /// directly: a client can die mid-drag and leave a dead surface here.
-    dnd_icon: Option<WlSurface>,
+    pub(crate) drag: crate::drag::Drags,
+
+    /// What the window manager gave a body, and the worlds they are in.
+    pub(crate) bodies: crate::bodies::Bodies,
+    /// The monitors whose frames it is told of.
+    pub(crate) frame_clocks: crate::frame_clock::Clocks,
 
     #[expect(
         dead_code,
@@ -271,10 +293,21 @@ pub(crate) struct Solium {
     pub(crate) idle: crate::idle::Idle,
     /// The services hub: notifications today (03 §3.1).
     pub(crate) services: crate::services::Services,
-    /// The children `sol.run{}` started and is reading (#472).
+    /// The children `run{}` started and is reading (#472).
     pub(crate) runs: crate::runs::Runs,
     /// When each of the configuration's timers is next due (#472).
     pub(crate) timers: crate::timers::Timers,
+    /// The programs that asked something with `solium msg`, and wait.
+    pub(crate) calls: crate::calls::Calls,
+    /// What the configuration tells every scene, and the scenes that asked
+    /// it something and wait (#474).
+    pub(crate) data: crate::models::data::Data,
+    /// The clipboard and the drags scenes and applications share.
+    pub(crate) exchange: crate::exchange::Exchange,
+    /// Every window that is an item of a scene too (`crate::flight`).
+    pub(crate) flights: flights::Flights,
+    /// Every scene that is an ordinary window (`window`).
+    pub(crate) windowed: crate::window_scene::Windows,
     /// The configuration's reads, writes, watches and stores (#473).
     pub(crate) files: crate::files::Files,
     /// Registers `zwlr_output_power_manager_v1`. See `power.rs`.
@@ -300,12 +333,23 @@ pub(crate) struct Solium {
     /// `tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`.
     pub(crate) focus_history: Vec<u64>,
 
+    /// The order the window manager has the windows in, the lowest first, by
+    /// script id: `stack`. Empty when it leaves that to what was last
+    /// raised. See `Self::stack_in_order`.
+    pub(crate) stacking: Vec<u64>,
+
     /// Where the keyboard goes when the window that has it closes, word by
     /// word until one finds a window: `config.focus.after_close` for the
-    /// mode in charge, handed over with `sol.focus_mode` (#128). With no
+    /// mode in charge, handed over with `focus_mode` (#128). With no
     /// configuration, [`crate::successor::Successor::UNCONFIGURED`]. See
     /// [`Self::settle_focus`].
     pub(crate) after_close: Vec<crate::successor::Successor>,
+
+    /// How long a Wayland application asked to close has to answer before its
+    /// window starts fading anyway: `config.close.patience` (#231).
+    /// Zero with no configuration, which fades at once. See
+    /// [`Self::close_pane`].
+    pub(crate) close_patience: std::time::Duration,
 
     /// The window that had the keyboard when it closed, and where it stood:
     /// what `after_close`'s words are asked about. Set where a closing window
@@ -318,14 +362,34 @@ pub(crate) struct Solium {
     /// `tests::real_client::reflow_on_close::keyboard_at_open::a_refused_activation_marks_the_window_urgent_until_it_is_focused`.
     pub(crate) urgent: std::collections::HashSet<u64>,
 
-    /// The workspaces Lua last declared with `sol.workspaces`, less what the
+    /// The client the user's hand is on, whose token may take the keyboard
+    /// (#136), and for how long after a press it may:
+    /// `focus.activation_timeout`. See `activation`.
+    hand: activation::Hand,
+    pub(crate) activation_timeout: std::time::Duration,
+
+    /// Windows that get the keyboard only by the user's hand: not as they
+    /// open, and not by asking (`focus-by-hand`, a window rule's
+    /// `focus = false`, #56). Gone with the window.
+    /// `tests::real_client::reflow_on_close::rules::a_window_told_to_wait_for_the_hand_does_not_take_the_keyboard`.
+    pub(crate) by_hand: std::collections::HashSet<u64>,
+
+    /// Windows no thumbnail shows (`private`, a window rule's
+    /// `private = true`). Gone with the window.
+    /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`.
+    pub(crate) private: std::collections::HashSet<u64>,
+
+    /// Which toplevels are told they are activated. See `activation`.
+    pub(crate) activated: activation::Activated,
+
+    /// The workspaces Lua last declared with `workspaces`, less what the
     /// compositor does not have; until then `None`, with no `Workspaces`
     /// rows, and every window's `workspace` in `Windows` reads `""`.
     /// `tests::real_client::reflow_on_close::hosted::a_window_row_carries_where_it_lives_and_its_focus`,
     /// `tests::real_client::reflow_on_close::hosted::workspace_rows_count_their_windows_and_say_which_is_shown`.
     pub(crate) workspaces: Option<crate::models::workspaces::Declared>,
 
-    /// Installed, visible applications: `Apps`' rows and `sol.apps()`
+    /// Installed, visible applications: `Apps`' rows and `apps`
     /// (03 §3.2.13). Filled by `crate::apps::scan` when
     /// [`Self::apps_scan_pending`] asks for one; empty until the first scan.
     /// Shared, so a snapshot holds it without a copy, and replaced whole by
@@ -413,6 +477,8 @@ pub(crate) struct Solium {
     /// built for every script event -- every window move, every focus change.
     /// Refreshed where it changes instead, which is one place.
     pub(crate) keyboard: crate::keymap::State,
+    /// The dead keys and sequences of what is typed into a scene.
+    pub(crate) compose: crate::compose::Compose,
     /// The layout and the locks as the configuration and the scenes were last
     /// told them: `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
     pub(crate) keyboard_told: crate::keyboard_change::Told,
@@ -437,7 +503,7 @@ pub(crate) struct Solium {
     /// anything on screen -- see `lock.rs` for why that asymmetry is the
     /// safe one.
     pub(crate) lock: Option<crate::lock::Lock>,
-    /// The lock's state as the scripts were last told it (`sol.on("lock")`),
+    /// The lock's state as the scripts were last told it (`lock-changed`),
     /// so each is told once: `lock_auth::tests::the_scripts_hear_the_lock_come_and_go`.
     pub(crate) lock_told: &'static str,
     /// What Solium's own lock draws on each monitor while it holds the lock.
@@ -453,9 +519,17 @@ pub(crate) struct Solium {
     /// recording and screen sharing. See `screencopy.rs`.
     #[expect(dead_code, reason = "holds the global; dropping it would remove it")]
     pub(crate) screencopy_state: crate::screencopy::ScreencopyState,
+    /// Every monitor's gamma table, the programs holding one and the night
+    /// light (#69), with `zwlr_gamma_control_manager_v1`. See `gamma.rs`.
+    pub(crate) gamma: crate::gamma::Gamma,
     /// `ext-background-effect-v1`: what is behind a surface, blurred where
     /// its client asks (#78). See `background_effect.rs`.
     pub(crate) background_effect: crate::background_effect::BackgroundEffect,
+    /// What clients say their pixels mean, and which monitors are in HDR
+    /// (#250). See `colour.rs`.
+    pub(crate) colour: crate::colour::Colour,
+    /// What is drawn with a depth buffer (`effects.depth`).
+    pub(crate) scene3d: crate::scene3d::Scenes,
     /// `ext-workspace-v1`: the declared workspaces, for a shell that is its
     /// own program (#60). See `ext_workspace.rs`.
     pub(crate) ext_workspaces: crate::ext_workspace::ExtWorkspaces,
@@ -480,6 +554,10 @@ pub(crate) struct Solium {
     /// Drained by whichever backend is running, because reading pixels needs a
     /// renderer and that is the one place there is one.
     pub(crate) pending_captures: Vec<crate::screencopy::Capture>,
+    /// What a client may allocate on the GPU for a capture, when it may.
+    pub(crate) capture_gpu: Option<crate::capture_target::Offered>,
+    /// The monitors with no connector (#246).
+    pub(crate) virtual_monitors: crate::virtual_monitors::VirtualMonitors,
 
     /// Where the monitors are, relative to each other. See `monitor.rs`.
     ///
@@ -487,6 +565,12 @@ pub(crate) struct Solium {
     /// connector order" — right about half the time, and wrong in a way that
     /// is obvious and one line to fix.
     pub(crate) arrangement: monitor::Arrangement,
+    /// The globals of monitors that have gone, and when: disabled, and freed
+    /// at a later unplug ([`Solium::monitor_gone`]).
+    pub(crate) globals_gone: Vec<(
+        std::time::Duration,
+        smithay::reexports::wayland_server::backend::GlobalId,
+    )>,
 
     /// What the compositor thinks its windows are. See `pane.rs`.
     ///
@@ -502,6 +586,8 @@ pub(crate) struct Solium {
     /// `Solium::release_grabs` in `focus.rs`.
     pub(crate) popup_grab: Option<PopupGrab<Self>>,
     pub(crate) seat: Seat<Self>,
+    /// The seats beside it, one a person. See `seats`.
+    pub(crate) seats: crate::seats::Seats,
 
     /// The one animation clock. Ticked by the render loop, read by everything.
     pub(crate) clock: Clock,
@@ -513,10 +599,16 @@ pub(crate) struct Solium {
     /// device met since start. See `input::devices` (#157).
     pub(crate) input: crate::input::devices::Registry,
 
-    /// The Lua runtime. Modes live in here, not in the compositor.
+    /// The window manager. Modes live in there, not in the compositor.
     pub(crate) scripts: Option<Scripts>,
+    /// What keeps the window manager's socket in the event loop, from the
+    /// backend that has one: [`Self::watch_wm`].
+    pub(crate) wm_watch: Option<crate::wm::Watch>,
+    /// When the window manager last stopped and was started again, for
+    /// `wm.restarts`: [`Self::restart_wm`].
+    pub(crate) wm_restarts: crate::wm::Restarts,
 
-    /// The active mode's name, as a script last reported it with `sol.status`
+    /// The active mode's name, as a script last reported it with `status`
     /// (`input::tests::a_shifted_digit_fires_the_binding_that_names_the_digit`
     /// reads it back). The compositor does not know what modes exist; it keeps
     /// the name and logs it when it changes, draws nothing with it, and hands
@@ -559,6 +651,25 @@ pub(crate) struct Solium {
     /// event a hosted scene is told carries.
     /// `tests::real_client::reflow_on_close::hosted::a_right_press_on_a_scene_reaches_it_as_the_right_button_with_shift_held`.
     pub(crate) pointer_buttons: u32,
+    /// Every button down, by its evdev code, the ones Qt has no name for
+    /// and the lock screen's included: what an operation lasts by.
+    pub(crate) buttons_down: std::collections::HashSet<u32>,
+    /// The first press of those held, or the last there was: where an
+    /// operation started now began. See [`crate::input::operation`].
+    pub(crate) last_press: Option<crate::input::operation::Press>,
+    /// The buttons whose press was a binding's, by evdev code, and the
+    /// binding: the release is no application's either, and is told.
+    /// `tests::real_client::follow::operation::a_bound_button_is_no_clients_and_its_release_is_told`.
+    pub(crate) buttons_bound: std::collections::HashMap<u32, String>,
+    /// The keys, by xkb keycode, the same way.
+    pub(crate) keys_bound: std::collections::HashMap<u32, String>,
+    /// The pointer operation the window manager started.
+    pub(crate) operation: Option<crate::input::operation::Operation>,
+    /// What the window manager has still to hear of it and of the bindings
+    /// let go: [`crate::input::operation::settle`].
+    pub(crate) pointer_told: Vec<crate::input::operation::Told>,
+    /// Where the pointer was when it was last told of it.
+    pub(crate) pointer_seen: crate::input::operation::Seen,
     /// A press a scene took, which holds the pointer for it until every
     /// button is up (Ruling 7).
     /// `tests::real_client::reflow_on_close::hosted::a_release_after_dragging_off_a_shell_button_reaches_the_scene`.
@@ -571,15 +682,19 @@ pub(crate) struct Solium {
     pub(crate) touch_time: u32,
     /// Observations queued until touch routing has released the seat lock.
     pub(crate) touch_events: Vec<crate::script::TouchEvent>,
-    /// What became of the `sol.act`s the dispatch being applied ran, told to
+    /// What became of the `act`s the dispatch being applied ran, told to
     /// Lua once all of it is applied (Ruling 15).
     /// `tests::real_client::reflow_on_close::hosted::sol_act_answers_why_it_could_not`.
     pub(crate) settled_attempts: Vec<crate::script::Settled>,
-    /// The actions `sol.act` was asked for that the compositor does not know,
+    /// The windows whose applications took a size of their own since the
+    /// window manager was last told, each with the size, frame included
+    /// (`Self::tell_sized`).
+    pub(crate) took_sizes: Vec<(u64, (i32, i32))>,
+    /// The actions `act` was asked for that the compositor does not know,
     /// each logged the first time only.
     /// `tests::real_client::reflow_on_close::hosted::an_unknown_action_is_warned_of_the_first_time_only`.
     pub(crate) unknown_actions: std::collections::HashSet<String>,
-    /// The monitors and windows `sol.workspaces` named that the compositor
+    /// The monitors and windows `workspaces` named that the compositor
     /// does not have, and the workspaces it declared twice, each logged the
     /// first time only.
     /// `crate::models::workspaces::tests::an_unknown_monitor_or_window_is_logged_once_per_name`,
@@ -653,14 +768,14 @@ pub(crate) struct Solium {
     pub(crate) xwm: Option<crate::xwayland::Xwm>,
     /// The X display number XWayland took, for `DISPLAY` in children.
     pub(crate) x11_display: Option<u32>,
-    /// `config.x11`, handed over by `sol.x11`: the `WM_CLASS` names
+    /// The `x11` section: the `WM_CLASS` names
     /// `map_window_request` refuses a tile, decoration or bar entry to
     /// outright (#221). See `xwayland::Settings`.
     pub(crate) x11: crate::xwayland::Settings,
-    /// `config.frames`, handed over by `sol.frames`: who draws a Wayland
+    /// `config.frames`, handed over by `frames`: who draws a Wayland
     /// window's frame, Solium or the application (#462). See `framing`.
     pub(crate) frames: crate::framing::Settings,
-    /// `config.layer_shell`, handed over by `sol.layer_shell`: which of a
+    /// `config.layer_shell`, handed over by `layer_shell`: which of a
     /// client's layer surfaces below the windows take the pointer and touch
     /// (#461). See `layer::Settings`.
     pub(crate) layer_shell: crate::layer::Settings,
@@ -697,7 +812,7 @@ pub(crate) struct Solium {
     /// Where a locked pointer's client would like the cursor left when the
     /// lock ends. Advice, taken at unlock. See `cursor_position_hint`.
     pub(crate) constraint_hint: Option<Point<f64, Logical>>,
-    /// The root surface `sol.release_pointer` took the pointer back from:
+    /// The root surface `release-pointer` took the pointer back from:
     /// none of its constraints is granted again until it is pressed on
     /// (#427). See `state::pointer_hold`.
     pub(crate) pointer_released: Option<WlSurface>,
@@ -754,6 +869,14 @@ pub(crate) struct Solium {
         reason = "registers wp_content_type_manager_v1; dropping it would remove the global"
     )]
     pub(crate) content_type_state: ContentTypeState,
+    /// `wp_tearing_control_manager_v1` (#37), on every backend: the wish is
+    /// kept wherever it is said, and acted on where a display can tear. See
+    /// `tearing_control.rs`.
+    #[expect(
+        dead_code,
+        reason = "kept beside the other globals; nothing removes it"
+    )]
+    pub(crate) tearing_control: smithay::reexports::wayland_server::backend::GlobalId,
     /// The windows that have asked for the compositor's own key
     /// combinations, and which of them holds them now (#58). See
     /// `shortcuts_inhibit`.
@@ -776,7 +899,8 @@ pub(crate) struct Solium {
     /// A token is minted by the launcher, travels to the launched program in
     /// its environment, and comes back when that program has a window. Two
     /// things fall out of it: an application can raise itself without any
-    /// window being able to steal focus by simply asking, and the compositor
+    /// window being able to steal focus by simply asking (`activation` has
+    /// which tokens count, #136), and the compositor
     /// can recognise the window it opened for a program *whatever* the program
     /// did to its own processes on the way — which is the one thing walking up
     /// from a pid cannot do.
@@ -878,27 +1002,33 @@ pub(crate) struct Solium {
     /// compiled at the top of `render::prepare` (Ruling 7).
     /// `effect::host::tests::an_empty_host_touches_no_gl`.
     pub(crate) effects: crate::effect::host::Host,
-    /// The engine's own keys, `effects.sandbox`, `limits` and `present`, as
-    /// the last `sol.effects` gave them (Ruling 28): what binding a
-    /// `sol.present` geometry reads; and `xray` and `memo` (Rulings F29,
+    /// The engine's own keys, `effects.limits` and `present`, as
+    /// the last `effects` gave them (Ruling 28): what binding a
+    /// `present` geometry reads; and `xray` and `memo` (Rulings F29,
     /// F30), what the xray and the memos read.
-    /// `tests::effects_sandbox_reaches_the_host_and_the_styles_reader`,
+    /// `tests::effects_limits_reach_the_settings`,
     /// `tests::real_client::the_xray_target_is_the_monitor_at_its_scale_times_xray_scale`.
     pub(crate) effect_settings: crate::effect::settings::Settings,
     /// The problems' generation the scripts were last told about, so `settle`
     /// fires `problems` once per change:
     /// `tests::settle_tells_the_scripts_once_per_change_of_the_problems`.
     pub(crate) problems_told: u64,
-    /// The rules `sol.effects` gave, taken whole once every one bound
+    /// The rules `effects` gave, taken whole once every one bound
     /// (`tests::a_broken_rule_keeps_the_rules_that_ran`).
     pub(crate) rules: crate::effect::rules::Rules,
     /// Every rule's chain, bound at config load, by its key.
     pub(crate) chains: crate::effect::plan::Chains,
+    /// The items of the hosted scenes the compositor draws something for
+    /// (#199): `state/regions.rs`.
+    pub(crate) regions: regions::Regions,
     /// The slots on their way in or out, for a rule with a `fade`, kept from
     /// one pass to the next by `render::build_slots`.
     /// `effect::fade::tests::a_slot_fades_in_as_its_rule_comes_and_out_as_it_goes`,
     /// `tests::real_client::a_rule_with_a_fade_eases_its_slot_in_and_out_with_the_focus`.
     pub(crate) slot_fades: crate::effect::fade::Fades,
+    /// Raised as the result of an effect that moves on its own is drawn
+    /// (#210), and lowered by [`Self::follow_moving_effects`].
+    pub(crate) moving_effects: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The user's rules' generation: a set taken is a new one, so a key of
     /// the set it replaced finds nothing.
     pub(crate) rules_generation: u32,
@@ -923,6 +1053,17 @@ pub(crate) struct Solium {
     /// `effects.xray.keep_ms` once nothing reads them.
     /// `effect::xray::tests::a_cut_nobody_wants_is_kept_for_keep_ms`.
     pub(crate) xrays: crate::effect::xray::Xrays,
+    /// Every scene a group poses in three dimensions, captured to be drawn
+    /// through its group's matrix as a window is, held between passes and
+    /// given back once nothing poses it (`render::Gpu::warps`).
+    pub(crate) scene_captures: crate::keyed::Scenes,
+    /// Every menu, panel, layer surface and drag that stands bent
+    /// (`effects.bend`).
+    pub(crate) parts: crate::bend::Parts,
+    /// What the scenes' `Thumbnail`s show.
+    pub(crate) thumbnails: crate::thumbnail::Thumbnails,
+    /// Those that are lent to scenes as textures.
+    pub(crate) lent: crate::lent::Lent,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -939,9 +1080,16 @@ pub(crate) struct Solium {
     /// measured at.
     /// `tests::real_client::a_gliding_windows_t2_place_is_measured_at_the_passs_instant`.
     pub(crate) presented: crate::render::Presented,
+    /// The surface under the pointer in a window drawn in three dimensions,
+    /// and the point of it the client was told last
+    /// ([`Self::follow_picture`]); none with no such window.
+    pub(crate) followed: Option<(WlSurface, Point<f64, Logical>)>,
 
     /// Acquire transactions and GPU-completion ownership for explicit buffers.
     pub(crate) explicit_sync: crate::explicit_sync::State,
+    /// `wp_fifo_v1` and `wp_commit_timing_v1`, and the commits they hold
+    /// that no refresh may reach (#76). See `fifo.rs`.
+    pub(crate) client_pacing: crate::fifo::State,
 
     /// Hardware buffer sharing: `zwp_linux_dmabuf_v1`.
     ///
@@ -985,19 +1133,19 @@ pub(crate) struct Solium {
     retelling_cramped: bool,
 
     /// Whether a `fullscreen` or `maximize` event is being told now, so that
-    /// a change one of its listeners makes -- a `sol.toggle_fullscreen` in a
+    /// a change one of its listeners makes -- a `toggle-fullscreen` in a
     /// `fullscreen` listener -- is made at once and not told again, which
     /// would be told again for ever. See `Solium::transition`.
     /// `a_listener_that_toggles_the_change_back_is_not_told_it_again`.
     telling_change: bool,
 
-    /// Whether a `sol.monitors{}` was applied since the surfaces were last
+    /// Whether a `monitors{}` was applied since the surfaces were last
     /// placed, so they are placed once the dispatch that applied it is done.
     /// `tests::real_client::a_runtime_primary_change_drops_the_old_primarys_scene`.
     monitors_rearranged: bool,
 
     /// How deep the dispatches running now are: an `apply` inside another, as
-    /// the layout pass a `sol.monitors{}` runs is, or inside a reload or a
+    /// the layout pass a `monitors{}` runs is, or inside a reload or a
     /// hotplug, which places the surfaces itself once every handler it runs
     /// has run.
     /// `tests::real_client::a_binding_that_moves_the_primary_and_its_surface_together_keeps_the_scene`,
@@ -1018,6 +1166,10 @@ pub(crate) struct Solium {
     /// seam it shares with its neighbour, or the width of its column. Only a
     /// floating window is resized directly.
     pub(crate) pending_resize: Option<ResizeRequest>,
+
+    /// The trees of boxes the window manager has arranged, kept solved.
+    /// See [`trees`].
+    trees: trees::Trees,
 
     /// The window whose pane's slot is currently telling the truth about its
     /// size, because an edge drag is still going on. See [`crate::resizing`].
@@ -1126,6 +1278,9 @@ pub(crate) struct Solium {
     /// What a fullscreen window covers: `fullscreen.covers`. See
     /// [`crate::stack::Covers`].
     pub(crate) fullscreen_covers: crate::stack::Covers,
+    /// What a fullscreen window that owns its monitor gets there:
+    /// `fullscreen.scanout`, `tearing` and `rules`. See [`crate::owner`].
+    pub(crate) fullscreen: crate::owner::Policy,
 
     /// A drag that has finished and not yet been reported to scripts.
     ///
@@ -1139,12 +1294,12 @@ pub(crate) struct Solium {
     pub(crate) pending_drop: Option<(Window, f64, f64)>,
 
     /// Every move drag under way, the pointer's and each finger's: what
-    /// `sol.drag_hold` and `sol.drag_grip` change (#452). See
+    /// `drag-hold` and `drag-grip` change (#452). See
     /// [`crate::input::grab::Moving`].
     pub(crate) moves: Vec<crate::input::grab::Moving>,
 
     /// Every edge or modifier resize under way, the pointer's and each
-    /// finger's: what `sol.resize_hold` changes (#454). See
+    /// finger's: what `resize-hold` changes (#454). See
     /// [`crate::input::resize::Resizing`].
     pub(crate) resizes: Vec<crate::input::resize::Resizing>,
 
@@ -1225,7 +1380,6 @@ struct Gesture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
     pub(crate) windows: usize,
-    pub(crate) lua_kb: usize,
     /// Every held memo's bytes (`effect::memo::Memos::held_bytes`).
     pub(crate) memos_kb: u64,
 }
@@ -1266,8 +1420,8 @@ pub(crate) struct ResizeRequest {
     /// read off [`Self::wanted`], which is in the client's space and already
     /// floored at a window's minimum size. See
     /// [`crate::input::resize::dragged_edge`] for the whole of the reasoning,
-    /// including which space this is in and why that has to be the space
-    /// `solium_layout::tree::Tiling::node_box` measures in.
+    /// including which space this is in and why that has to be the space a
+    /// layout measures its seams in.
     pub(crate) edge_at: (f64, f64),
     /// Which edges the pointer has hold of.
     ///
@@ -1291,7 +1445,7 @@ pub(crate) struct ResizeRequest {
     pub(crate) edges: ResizeEdge,
 }
 
-/// A request from the input layer that only the backend can honour.
+/// A request from the input layer or a script that only the backend can honour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     /// Switch to this virtual terminal.
@@ -1359,7 +1513,7 @@ fn size_window(window: &Window, client: Rectangle<i32, Logical>) -> Option<Seria
 
 /// What rules match a window against, gathered only for the keys some rule
 /// reads (`effect::rules::Rules::uses`): the costly ones are empty
-/// otherwise. `sol.windows()` carries every one of them.
+/// otherwise. the `window` rows carry every one of them.
 /// `tests::real_client::sol_windows_carries_every_window_match_key`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WindowFacts {
@@ -1430,16 +1584,26 @@ impl Solium {
             shm_state: ShmState::new::<Self>(&display_handle, Vec::new()),
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&display_handle),
             data_device_state: DataDeviceState::new::<Self>(&display_handle),
-            dnd_icon: None,
+            drag: crate::drag::Drags::default(),
+            bodies: crate::bodies::Bodies::default(),
+            frame_clocks: crate::frame_clock::Clocks::default(),
             loading: crate::script::Loading::default(),
             hovered_frame: None,
             pointer_buttons: 0,
+            buttons_down: std::collections::HashSet::new(),
+            last_press: None,
+            buttons_bound: std::collections::HashMap::new(),
+            keys_bound: std::collections::HashMap::new(),
+            operation: None,
+            pointer_told: Vec::new(),
+            pointer_seen: crate::input::operation::Seen::default(),
             scene_press: None,
             touches: std::collections::HashMap::new(),
             touch_frame_pending: false,
             touch_time: 0,
             touch_events: Vec::new(),
             settled_attempts: Vec::new(),
+            took_sizes: Vec::new(),
             unknown_actions: std::collections::HashSet::new(),
             unknown_in_workspaces: std::collections::HashSet::new(),
             telling_attempts: false,
@@ -1497,6 +1661,7 @@ impl Solium {
             viewporter_state: ViewporterState::new::<Self>(&display_handle),
             single_pixel_buffer_state: crate::single_pixel::state(&display_handle),
             content_type_state: ContentTypeState::new::<Self>(&display_handle),
+            tearing_control: crate::tearing_control::global(&display_handle),
             inhibitors: crate::shortcuts_inhibit::Inhibitors::new(&display_handle),
             // 1 is CLOCK_MONOTONIC, which is the clock every timestamp in this
             // compositor comes from -- both the DRM page-flip time and our own
@@ -1516,15 +1681,26 @@ impl Solium {
             services: crate::services::Services::new(),
             runs: crate::runs::Runs::default(),
             timers: crate::timers::Timers::default(),
+            calls: crate::calls::Calls::default(),
+            data: crate::models::data::Data::default(),
+            exchange: crate::exchange::Exchange::default(),
+            flights: flights::Flights::default(),
+            windowed: crate::window_scene::Windows::default(),
             files: crate::files::Files::default(),
             power_state: crate::power::PowerState::new::<Self>(&display_handle),
             power: crate::power::Power::default(),
             surfaces: crate::scripted::Surfaces::default(),
             published: crate::models::Published::default(),
             focus_history: Vec::new(),
+            stacking: Vec::new(),
             after_close: crate::successor::Successor::UNCONFIGURED.to_vec(),
+            close_patience: std::time::Duration::ZERO,
             keyboard_left: None,
             urgent: std::collections::HashSet::new(),
+            hand: activation::Hand::default(),
+            activation_timeout: activation::ACTIVATION_TIMEOUT,
+            by_hand: std::collections::HashSet::new(),
+            activated: activation::Activated::default(),
             workspaces: None,
             apps: std::rc::Rc::default(),
             apps_scan_pending: true,
@@ -1542,6 +1718,7 @@ impl Solium {
             groups: crate::group::Groups::default(),
             keymap: None,
             keyboard: crate::keymap::State::initial(),
+            compose: crate::compose::Compose::default(),
             keyboard_told: crate::keyboard_change::Told::default(),
             text_inputs: crate::text_input::TextInputs::new(&display_handle),
             session_lock_state: crate::lock::state(&display_handle),
@@ -1552,22 +1729,37 @@ impl Solium {
             rescan_outputs: false,
             seat_state,
             screencopy_state: crate::screencopy::ScreencopyState::new::<Self>(&display_handle),
+            gamma: crate::gamma::Gamma::new(&display_handle),
             background_effect: crate::background_effect::BackgroundEffect::new(&display_handle),
-            ext_workspaces: crate::ext_workspace::ExtWorkspaces::new(&display_handle),
+            colour: crate::colour::Colour::new(&display_handle),
+            scene3d: crate::scene3d::Scenes::default(),
+            ext_workspaces: {
+                // River's window management globals, beside the other
+                // window-management protocol: a window manager written for
+                // river binds them (`crate::river`).
+                crate::river::dispatch::create_globals(&display_handle);
+                crate::ext_workspace::ExtWorkspaces::new(&display_handle)
+            },
             toplevels: crate::toplevels::Toplevels::new(&display_handle),
             output_management: crate::output_management::OutputManagement::new(&display_handle),
             image_copy_state: crate::image_copy::ImageCopyState::new::<Self>(&display_handle),
+            capture_gpu: None,
+            virtual_monitors: crate::virtual_monitors::VirtualMonitors::default(),
             pending_captures: Vec::new(),
             space: Space::default(),
             arrangement: monitor::Arrangement::default(),
+            globals_gone: Vec::new(),
             panes: crate::pane::Panes::default(),
             popups: PopupManager::default(),
             popup_grab: None,
             seat,
+            seats: crate::seats::Seats::new(&display_handle),
             clock: Clock::new(),
             profile: Profile::from_env(),
             input: crate::input::devices::Registry::default(),
             scripts: None,
+            wm_watch: None,
+            wm_restarts: crate::wm::Restarts::default(),
             status: String::new(),
             script_grab: false,
             keys_forwarded: std::collections::HashSet::new(),
@@ -1585,13 +1777,20 @@ impl Solium {
             problems_told: 0,
             rules: crate::effect::rules::Rules::default(),
             chains: crate::effect::plan::Chains::default(),
+            regions: regions::Regions::default(),
             slot_fades: crate::effect::fade::Fades::default(),
+            moving_effects: std::sync::Arc::default(),
             rules_generation: 0,
             rebind: false,
             timer: None,
             pool: crate::pool::Pool::new(0),
             store: crate::effect::store::Store::default(),
             xrays: crate::effect::xray::Xrays::default(),
+            scene_captures: crate::keyed::Scenes::default(),
+            parts: crate::bend::Parts::default(),
+            thumbnails: crate::thumbnail::Thumbnails::default(),
+            lent: crate::lent::Lent::default(),
+            private: std::collections::HashSet::new(),
             memos: crate::effect::memo::Memos::default(),
             warm: {
                 let mut warm = crate::warm::Warm::default();
@@ -1599,6 +1798,7 @@ impl Solium {
                 warm
             },
             presented: crate::render::Presented::default(),
+            followed: None,
             textures: None,
             focusing: false,
             closing: None,
@@ -1608,6 +1808,7 @@ impl Solium {
             next_drag: 0,
             drags_told: Vec::new(),
             pending_resize: None,
+            trees: trees::Trees::default(),
             retelling_cramped: false,
             telling_change: false,
             monitors_rearranged: false,
@@ -1625,9 +1826,11 @@ impl Solium {
             resizing_marked: Vec::new(),
             resizing: crate::resizing::Settings::default(),
             fullscreen_covers: crate::stack::Covers::default(),
+            fullscreen: crate::owner::Policy::default(),
             redraw: true,
             animating: false,
             explicit_sync: crate::explicit_sync::State::default(),
+            client_pacing: crate::fifo::State::new(&display_handle),
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
             request: None,
@@ -1923,12 +2126,12 @@ impl Solium {
     /// #133 made `Pane::placed` the tile a client is held inside as well, and
     /// a stale one of those is a window cut down to where it used to be — so
     /// every way out of a tile clears it now, and `modes.use` is taught to say
-    /// so with `sol.unplace`.
+    /// so with `unplace`.
     ///
     /// **Every way out but a close, and that one is deliberate (#128).** A
     /// layout's `closing` handler takes the window out of its tree and nothing
     /// clears the field, because the tile is what cuts the window for the
-    /// whole of its fade; and a `sol.unplace` that arrives during the fade
+    /// whole of its fade; and a `unplace` that arrives during the fade
     /// waits until the window is back. `Pane::placed` has the reasons and
     /// `Pane::let_go` the waiting, and
     /// `a_closed_window_is_cut_to_the_tile_it_left_for_the_whole_fade` fails
@@ -1988,10 +2191,8 @@ impl Solium {
     /// accident" true now that the workspace is a selection rather than a
     /// transform per window.
     ///
-    /// Hit-testing follows the *rectangle* and not the matrix, which is
-    /// unchanged: a window drawn in perspective is still clicked where the
-    /// layout put it, and a mode that wants otherwise inverts its own transform
-    /// through `present::to_window_space`.
+    /// Hit-testing follows the rectangle and the matrix both: a window drawn
+    /// in perspective is pressed where it is seen ([`Self::touched`]).
     ///
     /// **The instant is the caller's, and which one is a rule rather than a
     /// habit.** The renderer and a press pass the present; the focus questions
@@ -2000,7 +2201,7 @@ impl Solium {
     ///
     /// **A minimized window put away is drawn at no opacity** (#30), once
     /// the present that took it away has landed: so every reader here -- the
-    /// renderer's cull, `on_stage` and the focus questions, `sol.windows()`'s
+    /// renderer's cull, `on_stage` and the focus questions, the `window` rows'
     /// `drawn` -- agrees it is not on screen. See [`Self::minimized_away`].
     pub(crate) fn drawn_at(
         &self,
@@ -2008,10 +2209,30 @@ impl Solium {
         real: Rectangle<i32, Logical>,
         now: std::time::Duration,
     ) -> Frame {
-        let frame = self
-            .carried_at(pane, real, now)
-            .apply(present::frame(pane, real, now));
-        if self.minimized_away(pane, now) {
+        // One that is an item of a scene too is drawn as the body of both,
+        // and not at all once it is the item again (`crate::flight`).
+        if let Some(frame) = self.flight_frame(pane.id(), now) {
+            return frame;
+        }
+        let mut own = present::frame(pane, real, now);
+        if !self.bodies.idle() {
+            own = self.bodies.carry(pane.id().get(), now, own);
+        }
+        let mut frame = self.carried_at(pane, real, now).apply(own);
+        // What `effects.on` plays on it that is no transform's: the lag of a
+        // window being moved, a size change's crossfade. Under any deform
+        // its own transform has it in, one at a time.
+        if let Some(effect) = pane
+            .transition((frame.rect.size.w, frame.rect.size.h), now)
+            .filter(|_| frame.deform.is_none_or(|deform| deform.effect.is_at_rest()))
+        {
+            frame.deform = Some(present::Deform {
+                effect,
+                anchor: present::Anchor::Own,
+            });
+        }
+        if self.minimized_away(pane, now) || self.is_home(pane.id()) || self.stood_in_for(pane.id())
+        {
             frame.with_opacity(0.0)
         } else {
             frame
@@ -2048,17 +2269,18 @@ impl Solium {
     pub(crate) fn aimed_at_for(
         &self,
         pane: crate::pane::PaneId,
-        deform: Option<present::Deform>,
+        frame: &Frame,
     ) -> Option<present::Aimed> {
-        let deform = deform.filter(|deform| !deform.effect.is_at_rest())?;
-        let to = self.anchor_rect(pane, deform.anchor)?;
+        let deform = frame.deform.filter(|deform| !deform.effect.is_at_rest())?;
+        let to = self.anchor_rect(pane, frame, deform.anchor)?;
         Some(present::Aimed {
             effect: deform.effect,
             to,
         })
     }
 
-    /// Where `anchor` is drawn now, for `pane`'s deform: a rect where it is,
+    /// Where `anchor` is drawn now, for the deform of `pane`, itself drawn as
+    /// `frame`: the window itself where that has it, a rect where it is,
     /// a pane where it is drawn, a surface's instance on the pane's own
     /// monitor; `None` when it names nothing. What [`Self::aimed_at_for`]
     /// resolves each frame, and `axis = "auto"` reads once
@@ -2066,9 +2288,11 @@ impl Solium {
     pub(crate) fn anchor_rect(
         &self,
         pane: crate::pane::PaneId,
+        frame: &Frame,
         anchor: present::Anchor,
     ) -> Option<Rectangle<f64, Logical>> {
         Some(match anchor {
+            present::Anchor::Own => frame.rect,
             present::Anchor::Rect(rect) => rect,
             present::Anchor::Pane(id) => {
                 let other = self.panes.by_script_id(id)?;
@@ -2149,7 +2373,7 @@ impl Solium {
     }
 
     /// What a pane's frame is told its application is, as `appId`: its
-    /// client's, as `sol.windows()` gives it (an X11 window's class), the one
+    /// client's, as the `window` rows give it (an X11 window's class), the one
     /// it had for a window that went and is fading, so its bar fades with the
     /// icon it showed, and none for a window whose application has not
     /// arrived. `decoration::tests::a_layer_is_told_the_app_id_and_told_again_when_it_changes`,
@@ -2182,12 +2406,24 @@ impl Solium {
             pid: window.and_then(|window| self.window_pid(window)),
             maximized: states.maximized,
             fullscreen: states.fullscreen,
-            // Held in no tile, nor out of one for a while: a maximised or
-            // fullscreen window keeps the tile it left.
-            floating: pane.placed().is_none() && pane.left_tile().is_none(),
+            floating: pane.floating(),
+            tiled: pane.placed().is_some() && !states.maximized && !states.fullscreen,
             minimized: pane.minimized(),
             kept_above: pane.above(),
         })
+    }
+
+    /// A frame is up: if an effect that moves on its own was drawn in it, the
+    /// next is asked for, which runs it again. With none on screen, or none
+    /// seen under what covers it, nothing is asked and the desktop sleeps.
+    /// `tests::real_client::an_effect_that_moves_is_run_for_every_frame_it_is_seen_in_and_no_other`.
+    pub(crate) fn follow_moving_effects(&mut self) {
+        if self
+            .moving_effects
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.redraw = true;
+        }
     }
 
     /// A pane's facts, which rules match a window against: the costly ones
@@ -2195,7 +2431,7 @@ impl Solium {
     /// (`effect::rules::Rules::uses`), left empty otherwise. `focused` is what
     /// the frame shows ([`Self::looks_focused`]), `fullscreen` the state the
     /// compositor last told the client, and `style` [`style_fact`]'s, with the
-    /// monitor judged as `sol.windows()` judges it.
+    /// monitor judged as the `window` rows judge it.
     /// `tests::real_client::a_rule_on_focused_follows_the_keyboard`,
     /// `tests::real_client::a_rule_on_fullscreen_applies_from_the_configure_that_sets_it`,
     /// `tests::real_client::a_rule_for_another_app_leaves_a_window_with_an_empty_plan`.
@@ -2277,6 +2513,8 @@ impl Solium {
         self.tell_x11_where_they_are();
         // And a window the keyboard has left lets go of the pointer (#427).
         self.settle_pointer_hold();
+        // The window the keyboard is on is the one told it is activated (#136).
+        self.settle_activated();
         // A scene whose application has painted has been replaced, and can go.
         //
         // Here rather than where a client is first shown, because that is not
@@ -2290,7 +2528,9 @@ impl Solium {
         let ready: Vec<crate::pane::PaneId> = self
             .panes
             .iter()
-            .filter(|pane| pane.has_scene())
+            // One whose scene is the window, and not what stood in for one,
+            // keeps it.
+            .filter(|pane| pane.has_scene() && !pane.hosts())
             .filter(|pane| {
                 pane.client()
                     .is_some_and(|window| self.client_ready(window))
@@ -2326,10 +2566,10 @@ impl Solium {
         // window in the space and in the space's order — the ordering is the
         // other half of what this call is for.
         //
-        // Put in order first for the windows kept above (#424), so the order
-        // the panes take, and so what is drawn and what is clicked, has them
-        // over the rest: `Self::stack_kept_above`.
-        self.stack_kept_above();
+        // Put in order first for the windows kept above (#424) and the order
+        // a window manager gave, so the order the panes take, and so what is
+        // drawn and what is clicked, is that one: `Self::stack_in_order`.
+        self.stack_in_order();
         let stack: Vec<(Window, Rectangle<i32, Logical>)> = self
             .space
             .elements()
@@ -2341,7 +2581,9 @@ impl Solium {
                 Some((window.clone(), rect))
             })
             .collect();
-        if !self.panes.sync(&stack, self.clock.now()) {
+        let changed = self.panes.sync(&stack, self.clock.now());
+        self.keep_scenes();
+        if !changed {
             return false;
         }
 
@@ -2359,31 +2601,18 @@ impl Solium {
         // A window appearing or going is exactly when the keyboard can be left
         // with nowhere to be, and the only moment worth checking.
         self.settle_focus();
+        self.settle_activated();
         true
     }
 
-    /// The drag icon to draw, if there is a live one.
-    ///
-    /// **The dead-surface downgrade is the point of having a reader at all**,
-    /// and it is the same one [`crate::cursor::Pointer::showing`] does for a
-    /// client's cursor surface, for the same reason. A client that dies
-    /// mid-drag never reaches [`ClientDndGrabHandler::dropped`]: the grab is
-    /// unset when the buttons come up, and if the application is gone the
-    /// buttons may never come up — the pointer is still grabbed by a `DnDGrab`
-    /// whose origin no longer exists. So the field can outlive the client, and
-    /// a destroyed surface handed to `render_elements_from_surface_tree` is a
-    /// tree with no buffer in it: nothing drawn, and a stale icon kept forever.
-    /// Clearing it on read gets rid of both.
-    ///
-    /// Takes `&mut self` because of that write, which is why this is not a
-    /// plain getter.
-    pub(crate) fn dnd_icon(&mut self) -> Option<WlSurface> {
-        if let Some(icon) = self.dnd_icon.as_ref()
-            && !icon.alive()
-        {
-            self.dnd_icon = None;
-        }
-        self.dnd_icon.clone()
+    /// The bridge of the window manager running now, when it is one written
+    /// for river.
+    pub(crate) fn river_bridge(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::river::Bridge>>> {
+        self.scripts
+            .as_ref()
+            .and_then(|scripts| scripts.link.river())
     }
 
     /// Retire transforms that have landed, and say whether anything still
@@ -2396,6 +2625,7 @@ impl Solium {
         for pane in self.panes.iter() {
             animating |= present::settle(pane, self.pane_outer(pane), now);
         }
+        self.follow_picture();
         // A version `on_reload = "keep"` pinned is held to the end of its
         // transform, and no longer: a whole Lua state, let go once nothing
         // the pane draws keeps it
@@ -2433,12 +2663,14 @@ impl Solium {
                 pane.set_shrinking(None);
             }
         }
-        // And one a fullscreen or maximise change is holding at its new
-        // rectangle is let go once its client answers, or has had long enough
-        // to. Until then the frames keep coming, or a client that never
-        // answers would be held until something else drew one.
+        // And one a placement, or a fullscreen or maximise change, is
+        // holding at its new rectangle is let go once its client answers, or
+        // has had long enough to. Until then the frames keep coming, or a
+        // client that never answers would be held until something else drew
+        // one.
         // `a_client_that_never_answers_is_drawn_as_it_is_once_its_patience_runs_out`.
         animating |= self.settle_answering(now);
+        self.tell_sized();
         // And a glide that has landed with its client's picture still held
         // against the edges it pinned, until `resize.patience` lets it go
         // (#233): that frame has to be drawn too.
@@ -2452,15 +2684,26 @@ impl Solium {
         // which damages nothing of its own either (#220).
         // `tests::real_client::follow::where_the_picture_lands_the_pointer_is_given_to_what_is_there`.
         animating |= self.settle_flight(now);
+        // A window whose application was asked to close and has not answered
+        // starts fading once `close.patience` has run out (#231).
+        animating |= self.settle_awaiting(now);
         // A window that has finished leaving is told to close; until then the
         // session counts as animating so the frames keep coming.
         animating |= self.settle_closing(now);
+        self.settle_landed(now);
+        // And what `effects.on` plays on a window moved or changing size.
+        animating |= self.settle_transitions(now);
+        // And what stands bent and is being turned.
+        animating |= self.bends_move() || self.detail_pending();
         // A window whose application never turned up gives up its slot.
         self.settle_loading(now);
         // One whose client has gone and whose fade is over is dropped, and
         // until then the frames keep coming: nothing else asks for one while
         // it fades, since its client can no longer damage anything.
         animating |= self.settle_leaving(now);
+        // One asked to close whose client drew its answer instead comes back
+        // (#231), ahead of the deadline below.
+        animating |= self.settle_redrawn(now);
         // And one asked to close that is still here comes back.
         animating |= self.settle_refused(now);
         // What the frame's own tick changed in a scene, read one pass later
@@ -2473,11 +2716,6 @@ impl Solium {
         if self.rebind {
             self.rebind_effects();
         }
-        // An effect whose Lua its budget stopped this frame is loaded again
-        // from its unchanged folder, after the frame and never in `prepare`
-        // (Ruling 4); nothing is read unless one was stopped:
-        // `tests::settle_rebuilds_an_effect_its_budget_stopped`.
-        self.effects.revive();
         // The overlay hears about a changed problem once, after the frame
         // that found it:
         // `tests::settle_tells_the_scripts_once_per_change_of_the_problems`.
@@ -2498,7 +2736,7 @@ impl Solium {
                     self.toggle_maximize(&window);
                 }
             }
-            // The one minimize there is, `sol.minimize`'s and the
+            // The one minimize there is, `minimize`'s and the
             // application's own button's, so the configuration's `minimize`
             // listener plays it whichever asked.
             Action::Minimize => self.minimize(pane),
@@ -2553,20 +2791,19 @@ impl Solium {
     /// `tests::real_client::the_first_frame_waits_for_its_xray`,
     /// `tests::an_injected_wait_holds_the_first_frame_for_its_passes`.
     pub(crate) fn first_frame_ready(&self) -> bool {
-        self.effects_ready() && self.warm.injected_passes_over()
+        self.effects_ready()
+            && self.warm.injected_passes_over()
+            && !self.windowed.kept.values().any(|kept| kept.fresh)
     }
 
     /// What `memory_report` counts that the compositor holds itself: the
-    /// windows, the Lua heap and the held memos (Ruling F30: outside the
-    /// pool's free-list budget, so counted here, as `memos_kb`).
+    /// windows and the held memos (Ruling F30: outside the pool's free-list
+    /// budget, so counted here, as `memos_kb`). The window manager's Lua is
+    /// a process of its own, with a resident size of its own.
     /// `tests::real_client::a_held_memo_is_in_the_memory_report`.
     pub(crate) fn memory(&self) -> Memory {
         Memory {
             windows: self.panes.len(),
-            lua_kb: self
-                .scripts
-                .as_ref()
-                .map_or(0, |scripts| scripts.used_memory() / 1024),
             memos_kb: self.memos.held_bytes() / 1024,
         }
     }
@@ -2575,8 +2812,8 @@ impl Solium {
     ///
     /// Enabled with `SOLIUM_MEMDIAG=1`. A leak hunt needs to know *which*
     /// number is growing: resident memory alone cannot tell a forgotten
-    /// decoration from a Lua heap that never shrinks from an allocator that
-    /// simply keeps what it has.
+    /// decoration from an allocator that simply keeps what it has. A Lua
+    /// heap that never shrinks is the window manager's, in its own process.
     ///
     /// **`decorations` is no longer among them, and not because it was
     /// redundant.** It counted `Decorations::frames`, and its whole value was
@@ -2619,7 +2856,6 @@ impl Solium {
             pointer = format!("{pointer_at:?}"),
             focused_inside = format!("{focused_inside:?}"),
             windows = memory.windows,
-            lua_kb = memory.lua_kb,
             memos_kb = memory.memos_kb,
             rss_kb,
             "MEMDIAG"
@@ -2800,8 +3036,11 @@ impl Solium {
         }
         if let Some(held) = self.scene_press.clone() {
             if let Some(event) = event {
+                let at = self
+                    .on_scene(held.surface, &held.output, held.area, location)
+                    .map_or(location, |on| on.at);
                 if let Some(surface) = self.surfaces.get_mut(held.surface) {
-                    surface.deliver(&held.output, held.area, location, event);
+                    surface.deliver(&held.output, held.area, at, event);
                 }
                 if matches!(event.kind, PointerKind::Release(_)) && event.buttons == 0 {
                     self.scene_press = None;
@@ -2829,10 +3068,13 @@ impl Solium {
         let Some(event) = event else {
             return true;
         };
+        let at = self
+            .on_scene(id, &output, area, location)
+            .map_or(location, |on| on.at);
         let Some(surface) = self.surfaces.get_mut(id) else {
             return false;
         };
-        if !surface.deliver(&output, area, location, event) {
+        if !surface.deliver(&output, area, at, event) {
             // A defence only: the claim already leaves out a monitor the
             // surface has no instance on, where `Surface::hit` answers
             // nothing
@@ -3000,7 +3242,13 @@ impl Solium {
                 let area = surface.area_on(output, geometry, primary.as_ref())?;
                 Some((surface, self.carried(surface.id(), output, area)))
             })
-            .find(|(surface, area)| surface.hit(output, *area, location).claims(asking))
+            .find(|(surface, area)| {
+                self.on_scene(surface.id(), output, *area, location)
+                    .is_some_and(|on| match asking {
+                        Asking::Drop => surface.takes_drop(output, *area, on.at),
+                        _ => surface.hit(output, *area, on.at).claims(asking),
+                    })
+            })
             .map(|(surface, area)| (surface.id(), area))
     }
 

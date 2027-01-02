@@ -8,40 +8,100 @@ use smithay::desktop::Window;
 
 use super::diff::Row;
 use crate::json::Json;
-use crate::state::Solium;
+use crate::state::{SeenWindow, Solium};
+
+/// Everything one row says of its window, and the only thing it is made from:
+/// a pass that finds these as they were when Qt last took the rows makes none
+/// (`models::Sources`, #216).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Listed {
+    window: SeenWindow,
+    /// Whether an application has arrived in it, and an X11 one.
+    client: bool,
+    xwayland: bool,
+    /// How many of the windows listed have had the keyboard since it did.
+    order: usize,
+    workspace: String,
+    urgent: bool,
+    fullscreen: bool,
+    maximized: bool,
+    on_stage: bool,
+}
+
+/// What the rows are made from, of the windows the pass has `seen`.
+pub(crate) fn listed(state: &Solium, seen: &[SeenWindow]) -> Vec<Listed> {
+    // `focusOrder` counts only the windows listed, so a window that closed
+    // leaves no gap, and one never focused is last.
+    // `state::tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`.
+    let known: HashSet<u64> = seen.iter().map(|window| window.id).collect();
+    let ranks: HashMap<u64, usize> = state
+        .focus_history
+        .iter()
+        .filter(|id| known.contains(id))
+        .enumerate()
+        .map(|(rank, id)| (*id, rank))
+        .collect();
+    let landed = state.settling();
+    let screens = state.screens();
+    seen.iter()
+        .filter_map(|window| {
+            let pane = state.panes.by_script_id(window.id)?;
+            let client = pane.client();
+            let (fullscreen, maximized) = client.map_or((false, false), window_states);
+            Some(Listed {
+                client: client.is_some(),
+                xwayland: client.is_some_and(|client| client.x11_surface().is_some()),
+                order: ranks.get(&window.id).copied().unwrap_or(ranks.len()),
+                workspace: state
+                    .workspaces
+                    .as_ref()
+                    .and_then(|declared| declared.windows.get(&window.id))
+                    .and_then(|list| list.first().cloned())
+                    .unwrap_or_default(),
+                urgent: state.urgent.contains(&window.id),
+                fullscreen,
+                maximized,
+                on_stage: state.on_stage(pane, &screens, landed),
+                // What the window calls itself, and until it can, the entry it
+                // was launched from: a dock has its place for it from the first
+                // frame.
+                // `state::tests::real_client::reflow_on_close::hosted::a_launched_window_says_its_application_while_it_loads`.
+                window: if client.is_none() && window.app_id.is_empty() {
+                    SeenWindow {
+                        app_id: pane.launched_as().unwrap_or_default().to_owned(),
+                        ..window.clone()
+                    }
+                } else {
+                    window.clone()
+                },
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`made`] has run on this thread.
+    pub(crate) static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows of the windows as they are now.
+#[cfg(test)]
+pub(crate) fn rows(state: &Solium) -> Vec<Row> {
+    made(&listed(state, &state.seen_windows()))
+}
 
 /// One row per window a layout sees, in the order they opened.
 /// `state::tests::real_client::reflow_on_close::hosted::a_window_row_carries_where_it_lives_and_its_focus`,
 /// `state::tests::real_client::reflow_on_close::hosted::focus_order_is_most_recent_first`,
 /// `state::tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`.
-pub(crate) fn rows(state: &Solium) -> Vec<Row> {
-    // Only the windows, and not a whole snapshot: this runs every pass (#392).
-    let windows = state.window_infos();
-    // `focusOrder` counts only the windows listed, so a window that closed
-    // leaves no gap, and one never focused is last.
-    // `state::tests::real_client::reflow_on_close::hosted::a_closed_window_leaves_no_gap_in_focus_order`.
-    let listed: HashSet<u64> = windows.iter().map(|info| info.id).collect();
-    let ranks: HashMap<u64, usize> = state
-        .focus_history
+pub(crate) fn made(listed: &[Listed]) -> Vec<Row> {
+    #[cfg(test)]
+    MADE.with(|made| made.set(made.get() + 1));
+    let mut rows: Vec<Row> = listed
         .iter()
-        .filter(|id| listed.contains(id))
-        .enumerate()
-        .map(|(rank, id)| (*id, rank))
-        .collect();
-    let mut rows: Vec<Row> = windows
-        .iter()
-        .filter_map(|info| {
-            let pane = state.panes.by_script_id(info.id)?;
-            let pane_id = pane.id();
-            let client = pane.client();
-            let (fullscreen, maximized) = client.map_or((false, false), window_states);
-            let order = ranks.get(&info.id).copied().unwrap_or(ranks.len());
-            let workspace = state
-                .workspaces
-                .as_ref()
-                .and_then(|declared| declared.windows.get(&info.id))
-                .and_then(|list| list.first().cloned())
-                .unwrap_or_default();
+        .map(|listed| {
+            let info = &listed.window;
             let number = |value: u64| {
                 #[expect(
                     clippy::cast_precision_loss,
@@ -50,14 +110,14 @@ pub(crate) fn rows(state: &Solium) -> Vec<Row> {
                 let value = value as f64;
                 Json::Number(value)
             };
-            let shown = if client.is_none() {
+            let shown = if !listed.client {
                 "loading"
             } else if info.leaving {
                 "closing"
             } else {
                 "shown"
             };
-            Some(Row {
+            Row {
                 key: info.id.to_string(),
                 values: BTreeMap::from([
                     ("id", number(info.id)),
@@ -68,20 +128,17 @@ pub(crate) fn rows(state: &Solium) -> Vec<Row> {
                         info.pid
                             .map_or(Json::Number(-1.0), |pid| Json::Number(f64::from(pid))),
                     ),
-                    (
-                        "xwayland",
-                        Json::Bool(client.is_some_and(|window| window.x11_surface().is_some())),
-                    ),
+                    ("xwayland", Json::Bool(listed.xwayland)),
                     ("monitor", Json::Text(info.monitor.clone())),
-                    ("workspace", Json::Text(workspace)),
+                    ("workspace", Json::Text(listed.workspace.clone())),
                     ("focused", Json::Bool(info.focused)),
                     (
                         "focusOrder",
-                        number(u64::try_from(order).unwrap_or(u64::MAX)),
+                        number(u64::try_from(listed.order).unwrap_or(u64::MAX)),
                     ),
-                    ("urgent", Json::Bool(state.urgent.contains(&info.id))),
-                    ("fullscreen", Json::Bool(fullscreen)),
-                    ("maximized", Json::Bool(maximized)),
+                    ("urgent", Json::Bool(listed.urgent)),
+                    ("fullscreen", Json::Bool(listed.fullscreen)),
+                    ("maximized", Json::Bool(listed.maximized)),
                     ("modal", Json::Bool(info.modal)),
                     (
                         "parent",
@@ -92,9 +149,9 @@ pub(crate) fn rows(state: &Solium) -> Vec<Row> {
                     ),
                     ("state", Json::Text(shown.to_owned())),
                     ("minimized", Json::Bool(info.minimized)),
-                    ("onStage", Json::Bool(state.pane_on_stage(pane_id))),
+                    ("onStage", Json::Bool(listed.on_stage)),
                 ]),
-            })
+            }
         })
         .collect();
     rows.sort_by(|a, b| {

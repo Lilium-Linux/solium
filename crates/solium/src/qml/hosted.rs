@@ -35,6 +35,7 @@ mod ffi {
         pub(super) fn solium_qml_host_next_from(qml: *const c_char);
         pub(super) fn solium_qml_rows_apply(model: c_int, ops_json: *const c_char) -> c_int;
         pub(super) fn solium_qml_set_status(text: *const c_char) -> c_int;
+        pub(super) fn solium_qml_set_groups(json: *const c_char) -> c_int;
         pub(super) fn solium_qml_set_arrangement(json: *const c_char) -> c_int;
         pub(super) fn solium_qml_set_apps_ready(ready: c_int) -> c_int;
         pub(super) fn solium_qml_set_dirs_desktop(text: *const c_char) -> c_int;
@@ -67,6 +68,21 @@ mod ffi {
         ) -> c_int;
         pub(super) fn solium_qml_scene_pointer_leave(scene: *mut super::super::ffi::Scene);
         pub(super) fn solium_qml_scene_cursor(scene: *const super::super::ffi::Scene) -> c_int;
+        pub(super) fn solium_qml_scene_has_secret_field(
+            scene: *const super::super::ffi::Scene,
+        ) -> c_int;
+        pub(super) fn solium_qml_set_typed(
+            length: c_int,
+            selected: c_int,
+            accepting: c_int,
+        ) -> c_int;
+        pub(super) fn solium_qml_set_service(service: c_int, json: *const c_char) -> c_int;
+        pub(super) fn solium_qml_service_failed(
+            service: c_int,
+            action: *const c_char,
+            error: *const c_char,
+        );
+        pub(super) fn solium_qml_system_wanted() -> c_int;
         pub(super) fn solium_qml_scene_keypad_at(
             scene: *const super::super::ffi::Scene,
             x: f64,
@@ -171,6 +187,14 @@ pub(crate) enum Model {
     Media = 10,
     /// `Audio.streams` (#416).
     AudioStreams = 11,
+    /// The machine's services' lists (#167).
+    NetworkDevices = 12,
+    AccessPoints = 13,
+    Vpns = 14,
+    BluetoothDevices = 15,
+    Batteries = 16,
+    Panels = 17,
+    Inhibitors = 18,
 }
 
 /// Apply one batch of row operations, rendered by `models::diff::render`, to
@@ -190,7 +214,7 @@ pub(crate) fn apply_rows(model: Model, ops: &str) -> bool {
     unsafe { ffi::solium_qml_rows_apply(model as c_int, ops.as_ptr()) != 0 }
 }
 
-/// What `Solium.status` reads: the text `sol.status` set. Whether Qt took
+/// What `Solium.status` reads: the text `status` set. Whether Qt took
 /// it. `tests::the_workspaces_model_its_list_and_its_facades`,
 /// `crate::models::tests::publish_models_carries_the_workspaces_the_status_and_the_arrangement`.
 #[expect(unsafe_code, reason = "calling into the Qt host")]
@@ -201,6 +225,19 @@ pub(crate) fn set_status(text: &str) -> bool {
     };
     // SAFETY: `text` outlives the call; the host copies it.
     unsafe { ffi::solium_qml_set_status(text.as_ptr()) != 0 }
+}
+
+/// What `Solium.groups` reads: each group's pose by name, as one JSON
+/// object (`models::groups::json`). Whether Qt took it.
+/// `tests::a_published_group_reaches_solium_groups`.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn set_groups(json: &str) -> bool {
+    touched();
+    let Ok(json) = CString::new(json) else {
+        return false;
+    };
+    // SAFETY: `json` outlives the call; the host copies what it keeps.
+    unsafe { ffi::solium_qml_set_groups(json.as_ptr()) != 0 }
 }
 
 /// `Notifications`' own values (#346): `available`, `serving`, `dnd` and
@@ -327,6 +364,50 @@ pub(crate) fn set_media_state(json: &str) -> bool {
     unsafe { ffi::solium_qml_set_media_state(json.as_ptr()) != 0 }
 }
 
+/// One of the machine's services' own values (#167), by `Which`'s number, as
+/// one JSON object. Whether Qt took it.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn set_service(service: u8, json: &str) -> bool {
+    touched();
+    let Ok(json) = CString::new(json) else {
+        return false;
+    };
+    // SAFETY: `json` outlives the call; the host copies what it keeps.
+    unsafe { ffi::solium_qml_set_service(c_int::from(service), json.as_ptr()) != 0 }
+}
+
+/// An action one of them refused, for its `failed` signal.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn service_failed(service: u8, action: &str, error: &str) {
+    let (Ok(action), Ok(error)) = (CString::new(action), CString::new(error)) else {
+        return;
+    };
+    touched();
+    // SAFETY: both outlive the call; the host copies what it keeps.
+    unsafe {
+        ffi::solium_qml_service_failed(c_int::from(service), action.as_ptr(), error.as_ptr());
+    }
+}
+
+/// The services a scene has read, as bits by `Which`'s number: what starts
+/// them. `tests::a_service_is_wanted_once_a_scene_reads_it`.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn system_wanted() -> i32 {
+    // SAFETY: reads one number of the host's, on the thread that writes it.
+    unsafe { ffi::solium_qml_system_wanted() }
+}
+
+/// What a `SecretField` in a session's scene shows: how many characters are
+/// typed, whether they are all selected, and whether any are taken now.
+/// Whether Qt took it.
+#[expect(unsafe_code, reason = "calling into the Qt host")]
+pub(crate) fn set_typed(length: usize, selected: bool, accepting: bool) -> bool {
+    touched();
+    let length = c_int::try_from(length).unwrap_or(c_int::MAX);
+    // SAFETY: no pointer, nothing to outlive.
+    unsafe { ffi::solium_qml_set_typed(length, selected.into(), accepting.into()) != 0 }
+}
+
 /// A player's album art, for `image://solium/media/<id>/<revision>` (#379):
 /// straight RGBA, read, decoded and capped by `services::media::content`.
 /// Whether Qt took it.
@@ -417,7 +498,7 @@ pub(crate) fn set_arrangement(json: &str) -> bool {
 
 impl Scene {
     /// A window frame's layer, hosted on no monitor (#417): `Solium.send`
-    /// queues what it sends, for `sol.on("frame")`, a `Grab` holds the
+    /// queues what it sends, for `frame-action`, a `Grab` holds the
     /// pointer and the keys for it, and its window is active, so an item
     /// with `focus: true` hears the keys it is given. `Solium.monitor` reads
     /// the absent row an unhosted scene reads.
@@ -602,6 +683,9 @@ pub(crate) enum Hit {
 pub(crate) enum Asking {
     Hover,
     Press,
+    /// Something dragged: what answers is a `DropArea`, not a claim.
+    /// `qml::exchange::tests::a_drop_area_is_what_takes_a_drop`.
+    Drop,
 }
 
 impl Hit {
@@ -667,6 +751,14 @@ impl Scene {
     pub(crate) fn cursor(&self) -> Option<smithay::input::pointer::CursorIcon> {
         // SAFETY: the scene is live for as long as `self`.
         crate::cursor::qt::icon(unsafe { ffi::solium_qml_scene_cursor(self.scene) })
+    }
+
+    /// Whether the scene shows a `SecretField`: what has the keys of a
+    /// password a service asks for (#167).
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn has_secret_field(&self) -> bool {
+        // SAFETY: the scene is live for as long as `self`.
+        unsafe { ffi::solium_qml_scene_has_secret_field(self.scene) != 0 }
     }
 
     /// The `SecretKeypad` key at a point, counted row by row from 0: what
@@ -2883,6 +2975,131 @@ pub(crate) mod tests {
         });
     }
 
+    /// **A service of the machine's is wanted once a scene reads it** (#167),
+    /// and not before, so that nothing is followed for a shell that shows
+    /// none of it; its values and lists reach the scene, what it does is
+    /// queued for Rust with its data, and a refusal is a signal of its own.
+    #[test]
+    fn a_service_is_wanted_once_a_scene_reads_it() {
+        use crate::{
+            json::Json,
+            models::diff::{Row, diff, render},
+            services::system::Which,
+        };
+        use std::collections::BTreeMap;
+
+        on_the_qt_thread(|| {
+            while super::take_service_call().is_some() {}
+            let bit = 1 << Which::Session as u32;
+            let before = super::system_wanted();
+            let (directory, mut scene) = hosted(
+                "solium-hosted-system",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    id: root
+                    property int look: 0
+                    readonly property int sleeps: look && Session.canSuspend ? 1 : 0
+                    readonly property int there: look && Network.available ? 1 : 0
+                    readonly property string name: look ? Network.name : ""
+                    readonly property int points: look ? Network.accessPoints.count : 0
+                    readonly property string asked: look && Network.asking ? Network.asking.ssid : ""
+                    readonly property int leans: look ? Math.round(Sensors.tiltX * 100) : 0
+                    readonly property string held: look ? Sensors.orientation + " " + Sensors.near : ""
+                    property var point: null
+                    property string heard: ""
+                    property int go: 0
+                    onGoChanged: {
+                        point = Network.accessPoints.get("psk:Home")
+                        point.connect()
+                        Network.setWifi(false)
+                        Bluetooth.answer("1234")
+                        Brightness.adjust(0.05)
+                        Session.suspend()
+                        NightLight.setOn(true)
+                    }
+                    Connections {
+                        target: Network
+                        function onFailed(action, error) { root.heard = action + " " + error }
+                    }
+                }
+                "#,
+                "system-1",
+            );
+            if before & bit == 0 {
+                assert_eq!(super::system_wanted() & bit, 0, "wanted by nobody");
+            }
+            scene.set_int("look", 1);
+            assert_ne!(super::system_wanted() & bit, 0);
+            assert_eq!((scene.get_int("sleeps"), scene.get_int("there")), (0, 0));
+
+            assert!(super::set_service(
+                Which::Session as u8,
+                r#"{"available":true,"canSuspend":true}"#
+            ));
+            assert!(super::set_service(
+                Which::Network as u8,
+                r#"{"available":true,"name":"Home","asking":{"ssid":"Home","wrong":false}}"#
+            ));
+            let rows = vec![Row {
+                key: "psk:Home".to_owned(),
+                values: BTreeMap::from([
+                    ("id", Json::Text("psk:Home".to_owned())),
+                    ("ssid", Json::Text("Home".to_owned())),
+                    ("signal", Json::Number(0.8)),
+                ]),
+            }];
+            assert!(super::apply_rows(
+                super::Model::AccessPoints,
+                &render(&diff(&[], &rows))
+            ));
+            assert_eq!((scene.get_int("sleeps"), scene.get_int("there")), (1, 1));
+            assert_eq!(scene.get_int("points"), 1);
+            assert_eq!(scene.get_string_for_test("name"), "Home");
+            assert_eq!(scene.get_string_for_test("asked"), "Home");
+
+            assert!(super::set_service(
+                Which::Sensors as u8,
+                r#"{"available":true,"orientation":"left-up","near":null,"tiltX":0.25}"#
+            ));
+            assert_eq!(scene.get_int("leans"), 25);
+            assert_eq!(scene.get_string_for_test("held"), "left-up null");
+
+            scene.set_int("go", 1);
+            let mut calls = Vec::new();
+            while let Some((action, data)) = super::take_service_call() {
+                calls.push(format!("{action} {}", data.render()));
+            }
+            assert_eq!(
+                calls,
+                [
+                    r#"network.connect {"id":"psk:Home"}"#,
+                    r#"network.wifi {"value":false}"#,
+                    r#"bluetooth.answer {"value":"1234"}"#,
+                    r#"brightness.set {"by":0.05}"#,
+                    "session.suspend {}",
+                    r#"night_light.set {"on":true}"#,
+                ]
+            );
+            super::service_failed(Which::Network as u8, "network.connect", "enterprise");
+            assert_eq!(
+                scene.get_string_for_test("heard"),
+                "network.connect enterprise"
+            );
+            // What this thread's other tests find is a machine with none.
+            assert!(super::apply_rows(
+                super::Model::AccessPoints,
+                &render(&diff(&rows, &[]))
+            ));
+            for which in [Which::Session, Which::Network] {
+                assert!(super::set_service(which as u8, r#"{"available":false}"#));
+            }
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
     /// **A media player reaches a scene, its position moves on, and its calls
     /// go to Rust** (#379): `Media.players` counts it, `Media.active` follows
     /// the row marked active, its `position` is worked out on the
@@ -2910,6 +3127,7 @@ pub(crate) mod tests {
                     readonly property int present: Media.active.present ? 1 : 0
                     readonly property string title: Media.active.title
                     readonly property int tenths: Math.round(Media.active.position * 10)
+                    readonly property int window: Media.active.windows[0] || 0
                     property int go: 0
                     onGoChanged: {
                         Media.active.playPause()
@@ -2932,6 +3150,7 @@ pub(crate) mod tests {
                     ("length", Json::Number(200.0)),
                     ("position", Json::Number(10.0)),
                     ("positionAt", Json::Number(100_000.0)),
+                    ("windows", Json::List(vec![Json::Number(7.0)])),
                 ]),
             };
             let first = vec![row("Song")];
@@ -2948,6 +3167,7 @@ pub(crate) mod tests {
                 ),
                 (1, 1, "Song".to_owned(), 100)
             );
+            assert_eq!(scene.get_int("window"), 7);
             // Two and a half seconds on, a change reads it where it is now.
             crate::qml::tick(Duration::from_millis(102_500));
             let renamed = vec![row("Song (live)")];
@@ -3902,6 +4122,194 @@ pub(crate) mod tests {
         });
     }
 
+    /// **A `WindowCard` is its window**: resting, it is the item; its window
+    /// shown again, it goes from there to where the window is, standing in for
+    /// it at every step, and is not there once it has come to it; put away
+    /// half way, it turns round from where it is, with no step back or on. Its
+    /// picture is on its paper, so the desktop is not seen between the two.
+    #[test]
+    fn a_window_card_goes_between_its_item_and_its_window() {
+        use crate::json::Json;
+        use crate::models::diff::{Row, diff, render};
+        use smithay::utils::Rectangle;
+
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = hosted(
+                "solium-hosted-window-card",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    WindowCard { id: card; x: 4; y: 8; width: 10; height: 10; window: 931; color: "black" }
+                    readonly property int across: Math.round(card.body.width)
+                    readonly property int start: Math.round(card.body.parent === card ? card.x : card.body.x)
+                    readonly property int seen: card.body.visible ? 1 : 0
+                    readonly property int instead: card.picture.visible && card.body.visible ? 1 : 0
+                }
+                "#,
+                "card-1",
+            );
+            let row = |minimized: bool| {
+                let mut row = window_row(931, "card-1", false, 0);
+                row.values.insert("minimized", Json::Bool(minimized));
+                vec![row]
+            };
+            let mut held: Vec<Row> = Vec::new();
+            let mut say = |rows: Vec<Row>| {
+                assert!(super::apply_rows(
+                    super::Model::Windows,
+                    &render(&diff(&held, &rows))
+                ));
+                held = rows;
+            };
+            let mut clock = std::time::Duration::from_secs(200);
+            let mut frame = |scene: &mut Scene| {
+                clock += std::time::Duration::from_millis(10);
+                crate::qml::tick(clock);
+                let _ = scene.read_regions();
+                (scene.get_int("across"), scene.get_int("start"))
+            };
+            let window = Rectangle::new((20, 0).into(), (40, 30).into());
+
+            say(row(true));
+            let item = scene.read_regions().expect("new");
+            let picture = item.iter().find(|region| region.picture.is_some());
+            let id = picture.expect("the card's picture").id;
+            scene.set_region_shown(id, crate::qml::region::Shown::At(window));
+            frame(&mut scene);
+            assert_eq!(frame(&mut scene), (10, 4), "resting, it is the item");
+            assert_eq!(scene.get_int("instead"), 0);
+
+            say(row(false));
+            let mut last = (10, 4);
+            let mut steps = 0;
+            while scene.get_int("seen") == 1 && steps < 300 {
+                assert_eq!(scene.get_int("instead"), 1, "the window is the card's");
+                let read = scene.read_regions();
+                let paper = read
+                    .iter()
+                    .flatten()
+                    .find(|region| region.picture.is_some());
+                let paper = paper.map_or(1.0, |region| region.card);
+                assert!(paper > 0.99, "the picture is on the card's paper: {paper}");
+                let at = frame(&mut scene);
+                assert!(at.0 >= last.0 && at.1 >= last.1 && at.0 <= 40, "{at:?}");
+                last = at;
+                steps += 1;
+            }
+            assert!(steps > 5 && steps < 300, "{steps} frames to {last:?}");
+            assert_eq!(last, (40, 20), "it is gone where the window is");
+
+            say(row(true));
+            for _ in 0..8 {
+                last = frame(&mut scene);
+            }
+            assert!(last.0 > 10 && last.0 < 40, "{last:?} is half way");
+            say(row(false));
+            let turned = frame(&mut scene);
+            assert!((turned.0 - last.0).abs() <= 4, "{last:?} to {turned:?}");
+            say(Vec::new());
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
+    /// **A place in a `WindowCard` and one in its window are held together**:
+    /// the window is laid in the card so that the two are one place in every
+    /// frame, from where the item has it to where the window does, and it is
+    /// in the card all the while.
+    #[test]
+    fn a_window_card_holds_a_place_of_its_window_to_one_of_its_own() {
+        use crate::json::Json;
+        use crate::models::diff::{Row, diff, render};
+        use smithay::utils::Rectangle;
+
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = hosted(
+                "solium-hosted-window-card-pin",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    WindowCard { id: card; x: 4; y: 8; width: 10; height: 10; window: 932; color: "black"
+                        pinAt: Qt.rect(1, 1, 8, 8); pinTo: Qt.rect(16, 250, 40, 40) }
+                    readonly property int seen: card.body.visible ? 1 : 0
+                    readonly property int pinX: Math.round(100 * (card.body.x + card.pinned.x))
+                    readonly property int pinY: Math.round(100 * (card.body.y + card.pinned.y))
+                    readonly property int side: Math.round(100 * card.pinned.width)
+                    readonly property int inside: card.pinned.x >= 0 && card.pinned.y >= 0
+                        && card.pinned.x + card.pinned.width <= card.body.width
+                        && card.pinned.y + card.pinned.height <= card.body.height ? 1 : 0
+                }
+                "#,
+                "card-2",
+            );
+            let row = |minimized: bool| {
+                let mut row = window_row(932, "card-2", false, 0);
+                row.values.insert("minimized", Json::Bool(minimized));
+                vec![row]
+            };
+            let mut held: Vec<Row> = Vec::new();
+            let mut say = |rows: Vec<Row>| {
+                assert!(super::apply_rows(
+                    super::Model::Windows,
+                    &render(&diff(&held, &rows))
+                ));
+                held = rows;
+            };
+            say(row(true));
+            let item = scene.read_regions().expect("new");
+            let picture = item.iter().find(|region| region.picture.is_some());
+            let id = picture.expect("the card's picture").id;
+            let window = Rectangle::new((200, 100).into(), (400, 300).into());
+            scene.set_region_shown(id, crate::qml::region::Shown::At(window));
+
+            say(row(false));
+            let mut clock = std::time::Duration::from_secs(300);
+            let (mut steps, mut looked) = (0, 0);
+            let mut side = 800;
+            while scene.get_int("seen") == 1 && steps < 300 {
+                clock += std::time::Duration::from_millis(10);
+                crate::qml::tick(clock);
+                let read = scene.read_regions();
+                steps += 1;
+                let now = scene.get_int("side");
+                assert!(now >= side, "{side} to {now}: it goes one way");
+                side = now;
+                assert_eq!(scene.get_int("inside"), 1, "step {steps}");
+                let Some(region) = read.iter().flatten().find(|region| region.id == id) else {
+                    continue;
+                };
+                let (Some(part), Some(drawn), true) =
+                    (region.part, region.upright(), scene.get_int("seen") == 1)
+                else {
+                    continue;
+                };
+                // Where the window's own is drawn.
+                let zoom = drawn.size.w / part.size.w;
+                let own = [
+                    drawn.loc.x + (16.0 - part.loc.x) * zoom,
+                    drawn.loc.y + (250.0 - part.loc.y) * zoom,
+                    40.0 * zoom,
+                ];
+                for (own, name) in own.into_iter().zip(["pinX", "pinY", "side"]) {
+                    let pinned = f64::from(scene.get_int(name)) / 100.0;
+                    assert!(
+                        (own - pinned).abs() < 0.05,
+                        "{name}, step {steps}: {own} {pinned}"
+                    );
+                }
+                looked += 1;
+            }
+            let end = ["pinX", "pinY", "side"].map(|name| scene.get_int(name));
+            say(Vec::new());
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert!(looked > 5 && steps < 300, "{looked} of {steps}");
+            assert_eq!(end, [21_600, 35_000, 4_000], "where the window has it");
+        });
+    }
+
     /// **Qt Quick's `Window` is still Qt Quick's beside the windows model**
     /// (Ruling 1a): `Windows`' row type has no name in `Solium`, so a scene
     /// that imports both and writes `Window {}` builds a Qt Quick window.
@@ -4063,8 +4471,47 @@ pub(crate) mod tests {
 
     /// **`WorkspaceList` is the group of its monitor, `showing(monitor)` is a
     /// stable facade for what that monitor shows, `current` what the monitor
-    /// in front shows, and `Solium.status` is what `sol.status` set**
+    /// in front shows, and `Solium.status` is what `status` set**
     /// (Ruling 19); with no rows, the facades are empty.
+    /// **A published group reaches `Solium.groups`**: a scene binding its
+    /// camera's turn to a group reads the pose the compositor published, by
+    /// the group's name, and the next one when it moves; a name nobody
+    /// published reads as nothing.
+    #[test]
+    fn a_published_group_reaches_solium_groups() {
+        on_the_qt_thread(|| {
+            let (directory, scene) = hosted(
+                "solium-hosted-groups",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    readonly property var turn: Solium.groups["turn"]
+                    readonly property real yaw: turn ? turn.rotateY : -1
+                    readonly property real eye: turn ? turn.originZ : -1
+                    readonly property bool none: Solium.groups["nobody"] === undefined
+                }
+                "#,
+                "groups-mon",
+            );
+            assert!(super::set_groups(
+                r#"{"turn":{"rotateY":-30,"originZ":960,"x":0}}"#
+            ));
+            crate::qml::tick(std::time::Duration::from_millis(16));
+            assert!((scene.get_real("yaw", 0.0) + 30.0).abs() < 1e-9);
+            assert!((scene.get_real("eye", 0.0) - 960.0).abs() < 1e-9);
+            assert!(scene.get_bool("none"));
+            assert!(super::set_groups(
+                r#"{"turn":{"rotateY":-45,"originZ":960}}"#
+            ));
+            crate::qml::tick(std::time::Duration::from_millis(32));
+            assert!((scene.get_real("yaw", 0.0) + 45.0).abs() < 1e-9);
+            assert!(super::set_groups("{}"));
+            drop(scene);
+            let _ = std::fs::remove_dir_all(directory);
+        });
+    }
+
     #[test]
     fn the_workspaces_model_its_list_and_its_facades() {
         use crate::json::Json;

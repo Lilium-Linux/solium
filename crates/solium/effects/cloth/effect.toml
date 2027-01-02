@@ -1,0 +1,12 @@
+# The cloth: a window being moved hangs from where it is held and the rest of
+# it follows softly, bending back in three dimensions. Solium's spring says
+# how far behind it is (`sol_lag`); this says what a window that far behind
+# looks like. With no lag it is the window.
+api = 2
+grid = [16, 12]
+mesh = "cloth.vert"
+
+[params]
+soft = { default = 420, min = 20 }   # how far from the hand the window gives all of its way, in pixels
+most = { default = 110, min = 0 }    # the farthest any of it is ever behind, in pixels
+lift = { default = 1.1, min = 0 }    # how far back into the screen it swings, against how far behind it is

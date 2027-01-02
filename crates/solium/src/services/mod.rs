@@ -1,16 +1,16 @@
 //! The services hub (03 §3.1): the system data the compositor publishes to
-//! scenes and to Lua, one service at a time, each one model that QML and Lua
-//! both read, so a banner and a Lua rule can never disagree.
+//! scenes and to the window manager, one service at a time, each one model that QML and the window manager
+//! both read, so a banner and the window manager's rule can never disagree.
 //!
 //! Each service keeps its rules in a pure model (no bus, no Qt, time passed
 //! in), talks to its daemon from threads of its own, and is driven from here,
-//! once each time round the event loop, as `logind` and `idle` are: both
-//! loops wake at least every 16 ms, and what a thread heard waits no longer
-//! than that.
+//! once each time round the event loop, as `logind` and `idle` are: what
+//! a thread heard wakes a sleeping loop (`stillness.rs`).
 
 pub(crate) mod audio;
 pub(crate) mod media;
 pub(crate) mod notifications;
+pub(crate) mod system;
 pub(crate) mod tray;
 
 use crate::{json::Json, state::Solium};
@@ -24,6 +24,7 @@ pub(crate) struct Services {
     pub(crate) audio: audio::Service,
     pub(crate) tray: tray::Service,
     pub(crate) media: media::Service,
+    pub(crate) system: system::Service,
 }
 
 impl Services {
@@ -33,6 +34,7 @@ impl Services {
             audio: audio::Service::default(),
             tray: tray::Service::default(),
             media: media::Service::default(),
+            system: system::Service::default(),
         }
     }
 }
@@ -44,11 +46,18 @@ pub(crate) fn settle(state: &mut Solium) {
     settle_audio(state);
     settle_tray(state);
     settle_media(state);
+    system::settle(state);
 }
 
 fn settle_media(state: &mut Solium) {
     let now = state.clock.now();
     state.services.media.settle(now);
+    let windows = if state.services.media.has_players() {
+        window_keys(state)
+    } else {
+        Vec::new()
+    };
+    state.services.media.tell_windows(windows);
     state.services.media.refresh_view();
     let events = std::mem::take(&mut state.services.media.events);
     let seen = state.services.media.seen(now);
@@ -121,7 +130,7 @@ fn settle_audio(state: &mut Solium) {
     // to match (#416): the walk is over every pane, and most of the time no
     // application is playing anything.
     let windows = if state.services.audio.has_streams() {
-        audio_windows(state)
+        window_keys(state)
     } else {
         Vec::new()
     };
@@ -141,8 +150,9 @@ fn settle_audio(state: &mut Solium) {
 }
 
 /// Every window with a client, its process and its application id, as
-/// `sol.windows()` gives them: what a playback stream is matched to (#416).
-fn audio_windows(state: &Solium) -> Vec<audio::model::WindowKey> {
+/// the `window` rows gives them: what a playback stream and a media player
+/// are matched to (#416).
+fn window_keys(state: &Solium) -> Vec<audio::model::WindowKey> {
     state
         .panes
         .iter()
@@ -228,7 +238,7 @@ fn settle_notifications(state: &mut Solium) {
         state.scripts = Some(scripts);
         state.apply(outcome);
     }
-    // `sol.notify`'s functions: an invoked one runs; a closed one's are let go.
+    // `notify`'s functions: an invoked one runs; a closed one's are let go.
     let run = std::mem::take(&mut state.services.notifications.run_own);
     let forget = std::mem::take(&mut state.services.notifications.forget_own);
     for (token, key) in run {
@@ -312,7 +322,7 @@ fn parent_of(pid: u32) -> Option<u32> {
     after.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// A notifications action from Lua or a scene (`sol.act("notifications.…")`),
+/// A notifications action from Lua or a scene (`act("notifications.…")`),
 /// done here. Returns why it could not be done.
 pub(crate) fn act(
     state: &mut Solium,
@@ -414,7 +424,7 @@ pub(crate) fn act(
     }
 }
 
-/// `sol.notify{ ... }`: one of the shell's own, queued, to arrive at the
+/// `notify{ ... }`: one of the shell's own, queued, to arrive at the
 /// next settle through the same decision as any other. Never from here: a
 /// `notification` hook that posts one would otherwise recurse until the stack
 /// ran out.

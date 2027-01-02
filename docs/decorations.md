@@ -129,7 +129,8 @@ can follow a cursor that is over a text editor. `appId` is the window's
 application id, which a bar can show the application's icon by, through
 `image://solium/icon/<appId>?size=16`. So are `caret`, where the focused text
 field's caret is when this window has it, and `values`, whatever the
-configuration handed every pane with `sol.pane_values{ ... }`; the `Keyboard`
+configuration handed every pane with `pane_values` or `sol.pane_values{ ... }`, and
+`windowValues`, what it handed this window alone; the `Keyboard`
 singleton is there to read as well. The panes README says what each holds.
 
 **`action` is how a button asks for something.** Set it to `"close"`,
@@ -291,8 +292,8 @@ told `clientSide`, so they leave the bar to the application and still draw the
 border, the shadow, the corners and the focus. No window has two titlebars, and
 both kinds look like one family. That is the default, `"prefer"`; `"force"`
 gives every window the whole frame, and `"allow"` the client-side one unless an
-application asks. `frames.rules` gives one application a policy of its own by
-`app_id`, and a change reframes the windows already open. Applications ask
+application asks. `frames.rules`, or a [window rule](ricing.md#window-rules)'s
+`frame`, gives one application a policy of its own by `app_id`, and a change reframes the windows already open. Applications ask
 through xdg-decoration, and GTK3 ones through KDE's server-decoration protocol,
 offered beside it. An effect rule matches a window framed client-side with
 `client_side = true`.

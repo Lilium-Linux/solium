@@ -14,6 +14,23 @@ pub(super) fn to_rect(rectangle: Rectangle<i32, Logical>) -> Rect {
     }
 }
 
+/// What is told of a window wherever windows are listed: to a script, to the
+/// `Windows` model and to a dock that is its own program. The rest of what a
+/// script is told is [`crate::script::WindowInfo`]'s own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SeenWindow {
+    pub(crate) id: u64,
+    pub(crate) title: String,
+    pub(crate) app_id: String,
+    pub(crate) monitor: String,
+    pub(crate) focused: bool,
+    pub(crate) leaving: bool,
+    pub(crate) minimized: bool,
+    pub(crate) modal: bool,
+    pub(crate) parent: Parentage,
+    pub(crate) pid: Option<u32>,
+}
+
 /// What a client says about its own size (#115): the least and the most it
 /// will be, in the logical pixels of its window geometry -- the client's own
 /// rectangle, with no frame round it. Zero on a side is no limit on that side,
@@ -148,6 +165,18 @@ pub(crate) fn in_pane(size: Size<i32, Logical>, insets: Insets) -> Option<Size<i
     )))
 }
 
+/// An X11 name as far as its first NUL. `WM_CLASS` is two names with a NUL
+/// after each, and nothing keeps an application from writing three: the
+/// second then came with a NUL inside it, which no Wayland message carries,
+/// and sending it as an app id ended the compositor.
+/// `x11_names::a_name_ends_at_its_first_nul`.
+fn up_to_nul(mut name: String) -> String {
+    if let Some(end) = name.find('\0') {
+        name.truncate(end);
+    }
+    name
+}
+
 impl Solium {
     /// A window's application id, as the client set it.
     pub(crate) fn window_app_id(&self, window: &Window) -> String {
@@ -178,7 +207,7 @@ impl Solium {
         }
         window
             .x11_surface()
-            .map(smithay::xwayland::X11Surface::class)
+            .map(|x11| up_to_nul(x11.class()))
             .unwrap_or_default()
     }
 
@@ -190,7 +219,7 @@ impl Solium {
     /// None at all, both ways, where the user has said not to believe it:
     /// `floating.client_limits = "ignore"`, or its application named in
     /// `tiling.client_size_ignore`, which `sizes.lua` hands over with
-    /// `sol.client_sizes`. See [`crate::script::ClientSizes`], and
+    /// `client_sizes`. See [`crate::script::ClientSizes`], and
     /// `real_client::client_sizes::a_floating_drag_of_an_application_not_believed_is_not_held`.
     pub(crate) fn outer_limits(&self, window: &Window) -> (Size<i32, Logical>, Size<i32, Logical>) {
         if !self.client_sizes.believes(&self.script_app_id(window)) {
@@ -226,7 +255,7 @@ impl Solium {
     /// one its application opened, before that application's first frame. The
     /// `open` carries the limits in the window's row, and a `layout` ahead of
     /// it would be a pass for a window no layout has heard of. A window
-    /// launched with `sol.spawn` had its `open` at the launch, so its first
+    /// launched with `spawn` had its `open` at the launch, so its first
     /// limits are told like any change -- and that is the `layout` in which
     /// `tiling.lua` places it again if the tile it was given cannot hold it.
     /// `real_client::client_sizes::a_window_that_opens_with_a_minimum_hears_it_once`
@@ -331,6 +360,7 @@ impl Solium {
             .collect();
 
         Snapshot {
+            now: self.clock.now(),
             windows,
             monitors,
             apps: std::rc::Rc::clone(&self.apps),
@@ -339,11 +369,14 @@ impl Solium {
             audio: self.services.audio.view(),
             tray: self.services.tray.view(),
             media: self.services.media.seen(self.clock.now()),
+            system: self.services.system.views(),
             keyboard: self.keyboard.clone(),
             shortcuts_owner: self.shortcuts_owner(),
             work_area: self.work_area().map(to_rect).unwrap_or_default(),
             cursor: (cursor.x, cursor.y),
+            pointer_window: self.window_pointed(),
             screens: self.screens(),
+            bodies: self.bodies.seen(),
             text_input: self.text_field(),
             problems: self
                 .effects
@@ -364,9 +397,7 @@ impl Solium {
         }
     }
 
-    /// The windows of [`Self::snapshot`], and only them: what the `Windows`
-    /// model is built from every pass, which needs none of the rest a
-    /// snapshot copies (#392).
+    /// The windows of [`Self::snapshot`], and only them.
     ///
     /// Topmost first, which is the order a hit test wants.
     ///
@@ -379,45 +410,8 @@ impl Solium {
         self.panes
             .iter()
             .rev()
-            .filter_map(|pane| {
-                // The remains of a window whose client has gone, fading out.
-                // Never listed, in any event, and not under `reserves_a_slot`
-                // below: a layout handed one places it and `adopt` puts it
-                // into a tree -- an immortal invisible tile, since nothing
-                // sends a second `close`. Its `close` went out while it was
-                // still the window it had been (`Self::depart`).
-                //
-                // **Belt and braces, and said so.** Every such pane is also
-                // `gone`, which the filter further down already leaves out, so
-                // no test fails without this line; it holds for a pane that is
-                // `Leaving` by any later route that forgets to mark it.
-                if pane.ghost() {
-                    return None;
-                }
-                // A pane whose application has not arrived is in this list --
-                // that is what makes the layout reserve its place before there
-                // is anything to put in it. Unless it was asked not to: a
-                // window that takes no slot until it is really there is a
-                // setting, because which of the two reads better is taste.
-                if pane.client().is_none() && !self.loading.reserves_a_slot {
-                    return None;
-                }
-                // A menu, a tooltip, a drag icon. On screen and under the
-                // pointer, but not a window: a layout given one reserves a
-                // slot for it and reflows the desktop around something that
-                // will be gone in a moment.
-                if !pane.managed() {
-                    return None;
-                }
-                // A window scripts have been told has gone, in any event after
-                // that one: its pane is only waiting for `sync_panes` to retire
-                // it. Listed, it was a window a layout could place or `adopt`
-                // put back into a tree. `close`'s own snapshot still lists it,
-                // so a script can ask which window it was. See
-                // `adopt_in_the_frame_a_window_went_keeps_no_leaf_for_it`.
-                if pane.gone() && self.closing != Some(pane.id()) {
-                    return None;
-                }
+            .filter(|pane| self.lists(pane))
+            .map(|pane| {
                 let outer = self.pane_outer(pane);
                 // Where it is going, for a script: the size its client was
                 // last asked for until it draws it (#431). What is drawn
@@ -427,52 +421,28 @@ impl Solium {
                 // says, from where the rules read them, so a rule can be
                 // tried in Lua first: `real_client::sol_windows_carries_every_window_match_key`.
                 let facts = self.window_facts(pane.id(), crate::effect::rules::Keys::default());
-                Some(WindowInfo {
-                    id: pane.id().get(),
+                let seen = self.seen(pane, focused.as_ref());
+                WindowInfo {
+                    id: seen.id,
                     rect: to_rect(asked),
                     drawn: Drawn {
                         slot: outer,
                         frame: self.drawn_at(pane, outer, now),
                     },
-                    // What the user asked for, until the client has an opinion.
-                    title: pane.client().map_or_else(
-                        || pane.program().unwrap_or_default().to_owned(),
-                        |window| self.window_title(window),
-                    ),
-                    focused: pane.client().is_some() && focused.as_ref() == pane.client(),
-                    monitor: self
-                        .output_of(outer)
-                        .map(|output| output.name())
-                        .unwrap_or_default(),
-                    // A pane with no client yet is a reserved slot, and a
-                    // reserved slot has no client to have said either of these
-                    // things -- so it is an ordinary window until one arrives,
-                    // and the `modal_changed` that arrives with it re-runs the
-                    // layout.
-                    modal: pane.client().is_some_and(|window| self.is_modal(window)),
-                    parent: pane
-                        .client()
-                        .map_or(Parentage::None, |window| self.parent_of(window)),
-                    // From `closing` until the window is given back, and in
-                    // `close`'s own snapshot, which still lists the window so a
-                    // script can ask which one it was. That includes a client
-                    // that closed itself and was never `closing`, because
-                    // `trigger_close` marks every pane it tells scripts about
-                    // as gone, and a gone pane is leaving. See
-                    // `WindowInfo::leaving` and
-                    // `the_window_list_says_which_windows_are_leaving`.
-                    leaving: pane.leaving(),
-                    minimized: pane.minimized(),
+                    title: seen.title,
+                    focused: seen.focused,
+                    monitor: seen.monitor,
+                    modal: seen.modal,
+                    parent: seen.parent,
+                    leaving: seen.leaving,
+                    minimized: seen.minimized,
                     above: pane.above(),
                     icon: self.toplevels.icon(pane.id().get()).map(to_rect),
-                    app_id: pane
-                        .client()
-                        .map(|window| self.script_app_id(window))
-                        .unwrap_or_default(),
+                    app_id: seen.app_id,
                     // Read live rather than from what the layouts were last
                     // told, so the `open` of a window whose client said so
                     // before its first buffer -- every X11 window, and an xdg
-                    // one launched outside `sol.spawn` -- is decided with its
+                    // one launched outside `spawn` -- is decided with its
                     // limits in hand. A pane with no client has said nothing.
                     // `real_client::client_sizes::a_window_that_opens_with_a_minimum_hears_it_once`.
                     min: pane.client().and_then(|window| {
@@ -513,21 +483,120 @@ impl Solium {
                     class: pane
                         .client()
                         .and_then(Window::x11_surface)
-                        .map(|x11| x11.class()),
+                        .map(|x11| up_to_nul(x11.class())),
                     instance: pane
                         .client()
                         .and_then(Window::x11_surface)
-                        .map(|x11| x11.instance()),
+                        .map(|x11| up_to_nul(x11.instance())),
                     // Read live, like `min` and `max`: a client says it
                     // with a commit, and the next snapshot has it. A
                     // reserved slot has no client to have said anything.
                     content_type: pane.client().map_or("none", content_type_of),
-                    pid: pane.client().and_then(|window| self.window_pid(window)),
+                    pid: seen.pid,
                     // What its frame takes of `rect` right now (#435).
                     insets: self.insets_of(pane.id()),
-                })
+                }
             })
             .collect()
+    }
+
+    /// The same windows in the same order, each with only what the `Windows`
+    /// model and the lists a dock reads say of it: what every pass walks, so
+    /// it works out none of the geometry, limits and style a script is also
+    /// told (#216).
+    pub(crate) fn seen_windows(&self) -> Vec<SeenWindow> {
+        let focused = self.focused_window();
+        self.panes
+            .iter()
+            .rev()
+            .filter(|pane| self.lists(pane))
+            .map(|pane| self.seen(pane, focused.as_ref()))
+            .collect()
+    }
+
+    /// Whether a pane is a window scripts are told of.
+    fn lists(&self, pane: &Pane) -> bool {
+        // The remains of a window whose client has gone, fading out.
+        // Never listed, in any event, and not under `reserves_a_slot`
+        // below: a layout handed one places it and `adopt` puts it
+        // into a tree -- an immortal invisible tile, since nothing
+        // sends a second `close`. Its `close` went out while it was
+        // still the window it had been (`Self::depart`).
+        //
+        // **Belt and braces, and said so.** Every such pane is also
+        // `gone`, which the filter further down already leaves out, so
+        // no test fails without this line; it holds for a pane that is
+        // `Leaving` by any later route that forgets to mark it.
+        if pane.ghost() {
+            return false;
+        }
+        // A pane whose application has not arrived is in this list --
+        // that is what makes the layout reserve its place before there
+        // is anything to put in it. Unless it was asked not to: a
+        // window that takes no slot until it is really there is a
+        // setting, because which of the two reads better is taste.
+        if pane.client().is_none() && !self.loading.reserves_a_slot {
+            return false;
+        }
+        // A menu, a tooltip, a drag icon. On screen and under the
+        // pointer, but not a window: a layout given one reserves a
+        // slot for it and reflows the desktop around something that
+        // will be gone in a moment.
+        if !pane.managed() {
+            return false;
+        }
+        // A window scripts have been told has gone, in any event after
+        // that one: its pane is only waiting for `sync_panes` to retire
+        // it. Listed, it was a window a layout could place or `adopt`
+        // put back into a tree. `close`'s own snapshot still lists it,
+        // so a script can ask which window it was. See
+        // `adopt_in_the_frame_a_window_went_keeps_no_leaf_for_it`.
+        if pane.gone() && self.closing != Some(pane.id()) {
+            return false;
+        }
+        true
+    }
+
+    /// What every reader of the window list is told of `pane`, with `focused`
+    /// the window that has the keyboard.
+    fn seen(&self, pane: &Pane, focused: Option<&Window>) -> SeenWindow {
+        SeenWindow {
+            id: pane.id().get(),
+            // What the user asked for, until the client has an opinion.
+            title: pane.client().map_or_else(
+                || pane.program().unwrap_or_default().to_owned(),
+                |window| self.window_title(window),
+            ),
+            app_id: pane
+                .client()
+                .map(|window| self.script_app_id(window))
+                .unwrap_or_default(),
+            monitor: self
+                .output_of(self.pane_outer(pane))
+                .map(|output| output.name())
+                .unwrap_or_default(),
+            focused: pane.client().is_some() && focused == pane.client(),
+            // From `closing` until the window is given back, and in
+            // `close`'s own snapshot, which still lists the window so a
+            // script can ask which one it was. That includes a client
+            // that closed itself and was never `closing`, because
+            // `trigger_close` marks every pane it tells scripts about
+            // as gone, and a gone pane is leaving. See
+            // `WindowInfo::leaving` and
+            // `the_window_list_says_which_windows_are_leaving`.
+            leaving: pane.leaving(),
+            minimized: pane.minimized(),
+            // A pane with no client yet is a reserved slot, and a
+            // reserved slot has no client to have said either of these
+            // things -- so it is an ordinary window until one arrives,
+            // and the `modal_changed` that arrives with it re-runs the
+            // layout.
+            modal: pane.client().is_some_and(|window| self.is_modal(window)),
+            parent: pane
+                .client()
+                .map_or(Parentage::None, |window| self.parent_of(window)),
+            pid: pane.client().and_then(|window| self.window_pid(window)),
+        }
     }
 
     /// Whether a layout should float this window over the one waiting on it.
@@ -611,5 +680,15 @@ impl Solium {
             })
             .and_then(|element| self.panes.id_of(element))
             .map_or(Parentage::Unknown, |pane| self.parented(pane))
+    }
+}
+
+#[cfg(test)]
+mod x11_names {
+    #[test]
+    fn a_name_ends_at_its_first_nul() {
+        assert_eq!(super::up_to_nul("b\0c".to_owned()), "b");
+        assert_eq!(super::up_to_nul("firefox".to_owned()), "firefox");
+        assert_eq!(super::up_to_nul("\0".to_owned()), "");
     }
 }

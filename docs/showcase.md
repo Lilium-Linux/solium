@@ -22,7 +22,7 @@ The default configuration as it is installed: the bar, rounded violet frames ove
 [`crates/solium/default-config/user.lua`](../crates/solium/default-config/user.lua)
 
 ```lua
--- Minimise into the taskbar (super+m, Solium's own), the battery, and the
+-- Minimise into the taskbar (super+m, Solium's own), and the
 -- rest of the bar's Lua.
 require("taskbar")
 -- The bar, a surface of its own on every monitor so a blur can sit behind it.
@@ -96,14 +96,14 @@ Stage Manager on the floating desktop: the window in use on the stage, every oth
 
 **Keys:** the pointer at the left edge, a click on a card
 
-**How it is done.** Atrium is part of floating mode, crates/solium/lua/atrium.lua, and placing nothing: the cards are sol.presents of the live windows in perspective, and a click is only a change of focus. The default configuration turns it on in user.lua, with its key.
+**How it is done.** Atrium is part of floating mode, crates/solium-lua/lua/atrium.lua, and placing nothing: the cards are sol.presents of the live windows in perspective, and a click is only a change of focus. The default configuration turns it on in user.lua, with its key.
 
 [`crates/solium/default-config/user.lua`](../crates/solium/default-config/user.lua)
 
 ```lua
     floating = {
-        atrium = { enabled = true, key = "super+a" },
-    },
+        atrium = {
+            enabled = true, key = "super+a",
 ```
 
 ### Floating and tiling
@@ -166,9 +166,9 @@ A window dragged to the right edge shows where it will go, and glides there when
 
 **Keys:** drag a titlebar to the right edge, and back
 
-**How it is done.** crates/solium/lua/snap.lua, in Lua: the drag events say where the pointer is, a scene draws the preview, and sol.place glides the window into the zone. The left edge is Atrium's here, so this one snaps to the right.
+**How it is done.** crates/solium-lua/lua/snap.lua, in Lua: the drag events say where the pointer is, a scene draws the preview, and sol.place glides the window into the zone. The left edge is Atrium's here, so this one snaps to the right.
 
-[`crates/solium/lua/snap.lua`](../crates/solium/lua/snap.lua)
+[`crates/solium-lua/lua/snap.lua`](../crates/solium-lua/lua/snap.lua)
 
 ```lua
 -- Snapping a floating window by dragging it to a screen's edge (#455), as
@@ -404,6 +404,81 @@ sol.on("monitors", start)
 sol.on("restore", start)
 
 return aurora
+```
+
+## Bent in three dimensions
+
+Any part that is drawn can stand bent on the mesh of an effect folder, and is
+used where it is seen. Nothing is until `effects.bend` says so.
+
+### A window as a ball
+
+![A live terminal wrapped round a ball and turned by a drag: what it draws goes on, and a click lands on the character under the pointer.](media/ball.png)
+
+A live terminal wrapped round a ball and turned by a drag: what it draws goes on, and a click lands on the character under the pointer.
+
+**Keys:** super+ctrl+drag
+
+**How it is done.** `bend` in `sol.effects` holds a part of the desktop on the mesh of an effect folder for as long as an entry matches, and `drive` says what moves the mesh's params.
+
+Changed for this one, in `user.lua`:
+
+```lua
+config.effects.bend = require("ball")
+```
+
+[`docs/showcase/examples/lua/ball.lua`](../docs/showcase/examples/lua/ball.lua)
+
+```lua
+-- A window as a ball: the terminal wrapped round one, leaning a little toward
+-- you. Drag it with super and ctrl held and it turns under the hand, runs on
+-- when let go of and comes to rest; typed and clicked in as it ever was. A
+-- showcase example (docs/showcase.md): copied beside user.lua and named there,
+-- `config.effects.bend = require("ball")`.
+return { {
+    match = { app_id = "kitty" },
+    effect = { "sphere", tilt = 14 },
+    drive = {
+        turn = { by = "drag_x", with = "super+ctrl", per = 0.4 },
+        tilt = { by = "drag_y", with = "super+ctrl", per = -0.3, min = -80, max = 80 },
+    },
+} }
+```
+
+### A menu as a drum
+
+![A browser's context menu on a drum, a few lines down: the wheel turns it, and a click anywhere on it takes the item in front.](media/drum.png)
+
+A browser's context menu on a drum, a few lines down: the wheel turns it, and a click anywhere on it takes the item in front.
+
+**How it is done.** The same `bend`, on `part = "popup"`: each menu of every window is bent by itself, its submenus as well.
+
+Changed for this one, in `user.lua`:
+
+```lua
+config.effects.bend = require("drum")
+```
+
+[`docs/showcase/examples/lua/drum.lua`](../docs/showcase/examples/lua/drum.lua)
+
+```lua
+-- Every menu as a drum: the wheel turns it, or Up and Down do, and a click
+-- anywhere on it takes the item in front. A showcase example
+-- (docs/showcase.md): copied beside user.lua and named there,
+-- `config.effects.bend = require("drum")`.
+return { {
+    part = "popup",
+    effect = { "drum", front = 16 },
+    back = "#26262b",                            -- what is round the back, where the drum is open
+    press = "front",
+    drive = {
+        front = {
+            by = "wheel", per = 26,              -- a line of the menu
+            min = 14, max = "height",
+            keys = { "Up", "Down" },
+        },
+    },
+} }
 ```
 
 ## The pointer and the keyboard

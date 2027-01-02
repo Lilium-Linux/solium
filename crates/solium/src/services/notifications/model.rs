@@ -66,7 +66,7 @@ impl Reason {
 pub(crate) struct Incoming {
     pub(crate) id: u32,
     /// The sender's unique name on the bus, `:1.42`, or empty for one of the
-    /// shell's own (`sol.notify`).
+    /// shell's own (`notify`).
     pub(crate) sender: String,
     /// The sender's process, as the bus says, when it said.
     pub(crate) pid: Option<u32>,
@@ -91,7 +91,7 @@ pub(crate) struct Incoming {
     pub(crate) received: u64,
 }
 
-/// What the policy decided for one arrival (`sol.on("notification")`, or
+/// What the policy decided for one arrival (`notification`, or
 /// [`Decision::default_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Decision {
@@ -132,7 +132,7 @@ impl Default for Timeouts {
     }
 }
 
-/// What the configuration says (`sol.notifications{ ... }`).
+/// What the configuration says (`notifications{ ... }`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) timeouts: Timeouts,
@@ -398,6 +398,17 @@ impl Notifications {
         self.items.retain(|item| !gone.contains(&item.incoming.id));
         effects.extend(self.trim_history());
         effects
+    }
+
+    /// When the next banner's time is up, if one is running.
+    pub(crate) fn next_expiry(&self) -> Option<Duration> {
+        self.items
+            .iter()
+            .filter_map(|item| match item.shown {
+                Shown::Banner { deadline, .. } => deadline,
+                Shown::Stored => None,
+            })
+            .min()
     }
 
     /// A pointer or a finger rests on a banner: its time stops.

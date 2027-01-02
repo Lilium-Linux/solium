@@ -11,11 +11,11 @@
 //!
 //! **What a program proposes is an action, and the configuration answers
 //! it.** A test is answered here: the arrangement is read whole, each mode
-//! must be one its monitor offers, each scale one `sol.monitors` takes, and
+//! must be one its monitor offers, each scale one `monitors` takes, and
 //! at least one monitor stays on. An apply that passes the same reading
-//! reaches Lua as the action `monitors.apply` from the surface named
-//! [`SURFACE`], with the arrangement as `sol.monitors` rows in `monitors`;
-//! the shipped `output_management.lua` answers it with `sol.monitors`, and
+//! reaches the window manager as the action `monitors.apply` from the surface named
+//! [`SURFACE`], with the arrangement as `monitors` rows in `monitors`;
+//! the shipped `output_management.lua` answers it with `monitors`, and
 //! the program is told it succeeded only when an answer took an arrangement.
 //! What is lit differently then -- a mode, a rotation, variable refresh -- is
 //! lit again by the backend, the path a cable takes (`monitor::Arrangement::lit_as`).
@@ -53,7 +53,7 @@ use crate::json::Json;
 use crate::state::Solium;
 
 /// The surface name a program's proposal reaches Lua's `surface` listeners
-/// with: `sol.on("surface", function(surface, action, data) end)` hears
+/// with: `surface-action end)` hears
 /// `surface == "output-management"` and `action == "monitors.apply"`.
 pub(crate) const SURFACE: &str = "output-management";
 
@@ -100,6 +100,8 @@ struct Head {
     transform: Transform,
     scale: f64,
     vrr: bool,
+    /// Whether it is a virtual monitor (`virtual_monitors.rs`).
+    no_connector: bool,
 }
 
 /// Whether the global is offered: read by its `can_view`.
@@ -253,7 +255,11 @@ fn heads_now(state: &Solium) -> Vec<Head> {
                 position: (at.x, at.y),
                 transform: output.current_transform(),
                 scale: output.current_scale().fractional_scale(),
-                vrr: state.arrangement.vrr(&name).unwrap_or(false),
+                vrr: state
+                    .arrangement
+                    .vrr(&name)
+                    .is_some_and(|vrr| vrr.when != crate::vrr::When::Never),
+                no_connector: state.is_virtual(output),
                 name,
             }
         })
@@ -275,6 +281,7 @@ fn heads_now(state: &Solium) -> Vec<Head> {
             transform: Transform::Normal,
             scale: 1.0,
             vrr: false,
+            no_connector: false,
         });
     }
     heads
@@ -443,19 +450,23 @@ fn transform_of(value: wl_output::Transform) -> Option<Transform> {
     })
 }
 
-/// A proposal read whole against the heads: one `sol.monitors` row per
+/// A proposal read whole against the heads: one `monitors` row per
 /// head, what it did not set kept as it is, or why it cannot be.
 /// `tests::a_proposal_is_read_whole_into_rows`.
 fn rows_of(
     heads: &[Head],
     proposed: &BTreeMap<String, Option<Asked>>,
-    vrr_now: impl Fn(&str) -> Option<bool>,
+    vrr_now: impl Fn(&str) -> Option<crate::vrr::Vrr>,
 ) -> Result<Vec<Json>, String> {
     let mut rows = Vec::new();
     let mut lit = 0;
     for head in heads {
         let mut row = BTreeMap::new();
         row.insert("name".to_owned(), Json::Text(head.name.clone()));
+        // Said again in every row, or the arrangement would take it away.
+        if head.no_connector {
+            row.insert("virtual".to_owned(), Json::Bool(true));
+        }
         let Some(Some(asked)) = proposed.get(&head.name) else {
             row.insert("enabled".to_owned(), Json::Bool(false));
             rows.push(Json::Object(row));
@@ -464,6 +475,22 @@ fn rows_of(
         lit += 1;
         let mode = match (asked.mode, asked.custom) {
             (Some(mode), _) => mode,
+            // Any size there is, where no display has a list of them: what a
+            // program resizes it with.
+            (None, Some((width, height, refresh))) if head.no_connector => {
+                let asked = crate::virtual_monitors::mode_of(crate::monitor::Wanted::Exact {
+                    width,
+                    height,
+                    refresh: (refresh > 0).then_some((refresh + 500) / 1000),
+                })
+                .map_err(|why| format!("{}: {why}", head.name))?;
+                ModeInfo {
+                    width,
+                    height,
+                    refresh: asked.refresh,
+                    preferred: true,
+                }
+            }
             (None, Some((width, height, refresh))) => *head
                 .modes
                 .iter()
@@ -513,8 +540,20 @@ fn rows_of(
                     .to_owned(),
             ),
         );
-        if let Some(vrr) = asked.vrr.or_else(|| vrr_now(&head.name)) {
-            row.insert("vrr".to_owned(), Json::Bool(vrr));
+        // The protocol has on and off. What a program did not touch stays as
+        // the configuration wrote it, and one that asks for on where the
+        // configuration says "fullscreen" has been answered already: it is
+        // what the head showed it (`tests::a_monitor_on_only_for_games_stays_so`).
+        let now = vrr_now(&head.name);
+        let kept = now.filter(|now| {
+            asked
+                .vrr
+                .is_none_or(|on| on == (now.when != crate::vrr::When::Never))
+        });
+        if let Some(vrr) = kept {
+            row.extend(vrr.as_row());
+        } else if let Some(on) = asked.vrr {
+            row.insert("vrr".to_owned(), Json::Bool(on));
         }
         rows.push(Json::Object(row));
     }
@@ -918,6 +957,7 @@ mod tests {
             transform: Transform::Normal,
             scale: 1.0,
             vrr: false,
+            no_connector: false,
         }
     }
 
@@ -926,6 +966,69 @@ mod tests {
             Json::Object(row) => row.get(key),
             _ => None,
         }
+    }
+
+    /// **A monitor whose refresh is variable only for games stays so** under a
+    /// program that did not touch it, or asked for the on it was shown; one
+    /// that turns it off gets off. The protocol has no word for the third.
+    #[test]
+    fn a_monitor_on_only_for_games_stays_so() {
+        use crate::vrr::{Vrr, When};
+        for (vrr, wanted) in [
+            (None, Json::Text("fullscreen".to_owned())),
+            (Some(true), Json::Text("fullscreen".to_owned())),
+            (Some(false), Json::Bool(false)),
+        ] {
+            let mut proposed = BTreeMap::new();
+            proposed.insert(
+                "DP-1".to_owned(),
+                Some(Asked {
+                    vrr,
+                    ..Asked::default()
+                }),
+            );
+            let rows = rows_of(&[head("DP-1")], &proposed, |_| {
+                Some(Vrr {
+                    cursor_commits: false,
+                    ..Vrr::new(When::Fullscreen)
+                })
+            })
+            .expect("an arrangement");
+            assert_eq!(field(&rows[0], "vrr"), Some(&wanted), "{vrr:?}");
+            assert_eq!(
+                field(&rows[0], "vrr_cursor").is_some(),
+                vrr != Some(false),
+                "{vrr:?}: what was configured beside it"
+            );
+        }
+    }
+
+    /// **A virtual monitor takes any size there is, and stays one**: a program
+    /// resizes it with a custom mode, and its row says `virtual`, without
+    /// which the arrangement it asks for would take the monitor away.
+    #[test]
+    fn a_virtual_monitors_row_says_so_and_takes_any_size() {
+        let heads = [Head {
+            no_connector: true,
+            ..head("TABLET")
+        }];
+        let asked = |custom| {
+            BTreeMap::from([(
+                "TABLET".to_owned(),
+                Some(Asked {
+                    custom: Some(custom),
+                    ..Asked::default()
+                }),
+            )])
+        };
+        let rows = rows_of(&heads, &asked((1234, 568, 90_000)), |_| None).expect("any size");
+        assert_eq!(field(&rows[0], "virtual"), Some(&Json::Bool(true)));
+        let mode = field(&rows[0], "mode").expect("a mode");
+        assert_eq!(
+            (field(mode, "w"), field(mode, "refresh")),
+            (Some(&Json::Number(1234.0)), Some(&Json::Number(90.0)))
+        );
+        assert!(rows_of(&heads, &asked((0, 568, 0)), |_| None).is_err());
     }
 
     /// **A proposal is read whole into rows**: what one head did not set is
@@ -946,7 +1049,10 @@ mod tests {
             }),
         );
         proposed.insert("DP-2".to_owned(), None);
-        let rows = rows_of(&heads, &proposed, |_| Some(true)).expect("an arrangement");
+        let rows = rows_of(&heads, &proposed, |_| {
+            Some(crate::vrr::Vrr::new(crate::vrr::When::Always))
+        })
+        .expect("an arrangement");
         let first = &rows[0];
         assert_eq!(field(first, "x"), Some(&Json::Number(2560.0)));
         assert_eq!(

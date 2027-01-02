@@ -47,7 +47,7 @@ use smithay::{
     wayland::shell::wlr_layer::Layer,
 };
 
-/// `config.layer_shell`, handed over by `sol.layer_shell` (#461).
+/// `config.layer_shell`, handed over by `layer_shell` (#461).
 /// `script::tests::sol_layer_shell_reads_input_below_as_a_flag_or_a_list_of_namespaces`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -151,37 +151,39 @@ pub(crate) fn surface_under(
     output: &Output,
     layer: crate::scripted::Layer,
     point: Point<f64, Logical>,
+    lands: impl Fn(&LayerSurface) -> Option<Point<f64, Logical>>,
 ) -> Option<(WlSurface, Point<f64, Logical>)> {
-    surface_taking(output, layer, point, |_| true)
+    surface_taking(output, layer, point, lands)
 }
 
-/// [`surface_under`], among only the surfaces `takes` says take input there:
-/// one it refuses is looked through, to the next surface of the layer under
-/// it. Below the windows that is `layer_shell.input_below` (#461).
+/// [`surface_under`], where `lands` says which point of each surface as it is
+/// flat is drawn at `point`, `point` itself but for one that stands bent, and
+/// none for one that takes no input there, which is looked through to the
+/// next surface of the layer under it. Below the windows that is
+/// `layer_shell.input_below` (#461).
 pub(crate) fn surface_taking(
     output: &Output,
     layer: crate::scripted::Layer,
     point: Point<f64, Logical>,
-    takes: impl Fn(&LayerSurface) -> bool,
+    lands: impl Fn(&LayerSurface) -> Option<Point<f64, Logical>>,
 ) -> Option<(WlSurface, Point<f64, Logical>)> {
     let map = layer_map_for_output(output);
-    on(&map, layer)
-        .filter(|surface| takes(surface))
-        .find_map(|surface| {
-            let geometry = map.layer_geometry(surface)?;
-            surface
-                .surface_under(
-                    point - geometry.loc.to_f64(),
-                    smithay::desktop::WindowSurfaceType::ALL,
-                )
-                // The subsurface's offset is within the layer surface, so the
-                // layer's own position has to be added back. Returning `point -
-                // offset` here instead -- the surface-local point in place of the
-                // origin -- told every bar and dock that the pointer was somewhere
-                // it was not, and told it a *different* wrong place for each
-                // position of the cursor.
-                .map(|(surface, offset)| (surface, (geometry.loc + offset).to_f64()))
-        })
+    on(&map, layer).find_map(|surface| {
+        let geometry = map.layer_geometry(surface)?;
+        let flat = lands(surface)?;
+        surface
+            .surface_under(
+                flat - geometry.loc.to_f64(),
+                smithay::desktop::WindowSurfaceType::ALL,
+            )
+            // The subsurface's offset is within the layer surface, so the
+            // layer's own position has to be added back. Returning `point -
+            // offset` here instead -- the surface-local point in place of the
+            // origin -- told every bar and dock that the pointer was somewhere
+            // it was not, and told it a *different* wrong place for each
+            // position of the cursor.
+            .map(|(surface, offset)| (surface, (geometry.loc + offset).to_f64() + point - flat))
+    })
 }
 
 /// Tell every bar and dock on a monitor that it is going away.

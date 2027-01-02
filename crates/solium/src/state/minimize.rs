@@ -18,14 +18,19 @@ impl Solium {
     /// present on it plays out (`present::playing`), so a configuration's
     /// genie finishes before the window goes, and while a configuration shows
     /// it anyway (`Pane::shown_minimized`) -- but never while it is being
-    /// closed, where the close's own fade would draw it back.
+    /// closed, where the close's own fade would draw it back. Nor is one put
+    /// away while an item of a scene is drawn instead of it
+    /// (`Self::stood_in_for`): it is on the screen, as that item, with the
+    /// effects it has.
     /// `tests::real_client::reflow_on_close::minimize::a_minimized_window_is_drawn_until_its_present_lands`.
     pub(crate) fn minimized_away(&self, pane: &Pane, now: Duration) -> bool {
         pane.minimized()
+            && !self.flies(pane.id())
+            && !self.stood_in_for(pane.id())
             && (pane.leaving() || !(present::playing(pane, now) || pane.shown_minimized()))
     }
 
-    /// Minimize `pane`'s window: `sol.minimize`, `super+m` through the
+    /// Minimize `pane`'s window: `minimize`, `super+m` through the
     /// shipped configuration, or its own client asking.
     ///
     /// **A modal dialog goes with the window it belongs to**: minimizing a
@@ -66,6 +71,13 @@ impl Solium {
             .collect();
         if members.is_empty() {
             return;
+        }
+        // One that is an item of a scene goes back into it, from where it is
+        // drawn while it still is.
+        // `tests::real_client::reflow_on_close::flights::a_minimized_window_goes_into_its_item`.
+        let now = self.clock.now();
+        for (member, _) in &members {
+            self.fly_back(*member, now);
         }
         for (member, window) in &members {
             if let Some(held) = self.panes.get_mut(*member) {
@@ -144,11 +156,17 @@ impl Solium {
         for member in &members {
             self.trigger_unminimized(*member);
         }
+        let now = self.clock.now();
+        for member in &members {
+            if !self.fly_out(*member, now) {
+                self.leave_home(*member);
+            }
+        }
         self.repoint_clients();
     }
 
-    /// [`Self::unminimize`], asked for by a script -- `sol.unminimize`,
-    /// `sol.act("windows.unminimize")` -- or by an X11 client, and not by a
+    /// [`Self::unminimize`], asked for by a script -- `unminimize`,
+    /// `act("windows.unminimize")` -- or by an X11 client, and not by a
     /// focus: with nothing holding the keyboard afterwards, it settles where
     /// it settles after any window goes or comes, so it is not left on
     /// nothing.
@@ -230,7 +248,7 @@ impl Solium {
         );
     }
 
-    /// Show a minimized window anyway, or stop: `sol.show_minimized`. See
+    /// Show a minimized window anyway, or stop: `show-minimized`. See
     /// `Pane::shown_minimized`.
     pub(crate) fn show_minimized(&mut self, pane: crate::pane::PaneId, shown: bool) {
         if let Some(held) = self.panes.get_mut(pane)

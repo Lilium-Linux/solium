@@ -4,13 +4,17 @@
 //! **The password lives here and nowhere else.** A key pressed while Solium
 //! holds the lock goes from the keyboard filter into a [`Secret`], the
 //! zeroised, locked page `solium-auth` shares ([`Solium::secret_edit`]). It
-//! never becomes a Qt key event, a `String`, a log line, or anything Lua or an
+//! never becomes a Qt key event, a `String`, a log line, or anything the window manager or an
 //! input method sees. A keypad key is hit-tested by the compositor, and the
 //! press or finger on it never reaches its scene ([`Solium::keypad_down`]).
 //! What QML is told is how many characters there are, whether they are
 //! selected, whether the field takes typing, and that a keypad key was
 //! pressed, never which: `Lock`, `SecretField` and `SecretKeypad`
-//! (`qml/lock.h`).
+//! (`qml/lock.h`). The one exception is the configuration's own:
+//! `lock.keypad_held` tells each key's delegate while it is held, so a key
+//! can answer its own press, at the price that the scene can then tell
+//! which keys make the PIN. Off unless a configuration turns it on.
+//! `tests::a_held_key_is_told_only_when_the_configuration_asks`.
 //! `tests::typed_text_never_reaches_the_lock_scene`,
 //! `tests::a_keypad_key_types_into_the_secret_and_its_scene_never_hears_which`.
 //!
@@ -19,7 +23,7 @@
 //! the check under way is the one thing here that calls
 //! [`Solium::unlock_natively`]. logind's `Unlock`, the administrator's way
 //! out, is the only other caller. A scene can ask to submit or to clear, and
-//! the request carries nothing; Lua can do neither.
+//! the request carries nothing; the window manager can do neither.
 //! `tests::nothing_in_qml_can_unlock_or_read_the_secret`.
 //!
 //! **The states**, as `Lock.state` names them:
@@ -29,7 +33,7 @@
 //!   typed meanwhile is the password's as in any other state; the state is
 //!   the entry's until it ends.
 //! * `peeking`: no lock at all. The configuration is pulling the scenes down
-//!   over the unlocked desktop with a finger (`sol.lock_peek`), and
+//!   over the unlocked desktop with a finger (`lock-peek`), and
 //!   `Lock.progress` says how far; nothing typed reaches the field, which is
 //!   not armed until a lock is taken. Ended without one, the scenes go back
 //!   up reading `unlocking` for `lock.exit_ms` at most (`lock_scene.rs`).
@@ -107,7 +111,7 @@ use crate::{
 };
 
 /// `lock.*` for Solium's own lock: how a password is checked. Handed over by
-/// `sol.lock`, beside the locker settings `logind.rs` reads.
+/// `lock`, beside the locker settings `logind.rs` reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// When a run of wrong passwords shuts the field, and for how long.
@@ -124,6 +128,8 @@ pub(crate) struct Settings {
     pub(crate) retries: u32,
     /// The rows `SecretKeypad` lays out: `lock.keypad`.
     pub(crate) keypad: Keypad,
+    /// Whether a held key's delegate is told it is held: `lock.keypad_held`.
+    pub(crate) keypad_held: bool,
     /// Whether, and when, a PIN is taken: `lock.pin`.
     pub(crate) pin: crate::pin::Settings,
 }
@@ -140,6 +146,7 @@ impl Default for Settings {
             },
             retries: 5,
             keypad: Keypad::Digits,
+            keypad_held: false,
             pin: crate::pin::Settings::default(),
         }
     }
@@ -423,6 +430,9 @@ impl std::fmt::Debug for Edit {
 /// or an edit. `None` for a key that does nothing there: a modifier, an
 /// arrow, a combination with Control, Alt or Super that is not an edit.
 ///
+/// A character of a sequence, a dead key and its letter, is composed by the
+/// caller (`crate::compose`).
+///
 /// Paste is not one of them: the clipboard belongs to a client behind the
 /// lock, and a lock that read it would have that client answering into the
 /// password field. Nor does a key repeat while held: a password is typed one
@@ -589,6 +599,8 @@ pub(crate) struct LockAuth {
     answers: Answers,
     /// How many keypad presses and fingers are holding a key now.
     pad_held: u32,
+    /// The key last pressed while one is held, counted row by row from 0.
+    pad_key: Option<usize>,
     /// Keypad keys pressed, ever: the scene's `keyPressed()`.
     presses: u64,
     /// The layout that was live when the lock switched to the secret one, to
@@ -641,6 +653,7 @@ impl Default for LockAuth {
             serial: 0,
             answers: Answers::default(),
             pad_held: 0,
+            pad_key: None,
             presses: 0,
             restore_layout: None,
             user: User::current(),
@@ -741,6 +754,7 @@ impl LockAuth {
         self.entry_pin = false;
         self.until = None;
         self.pad_held = 0;
+        self.pad_key = None;
     }
 
     /// One edit from a key, a keypad key, or the scene's `Lock.clear()` and
@@ -858,6 +872,11 @@ impl LockAuth {
         self.start_check(now);
     }
 
+    /// Whether a check is under way, or a wait that ends by itself.
+    pub(crate) fn waiting(&self) -> bool {
+        self.until.is_some() || !matches!(self.phase, Phase::Idle | Phase::Prompting)
+    }
+
     /// Ask the helper about the submitted password, in a copy it takes.
     fn start_check(&mut self, _now: Duration) {
         self.phase = Phase::Checking;
@@ -873,6 +892,7 @@ impl LockAuth {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push_back((serial, outcome));
+            crate::stillness::ring();
         };
         if !copied {
             answer(Outcome::Unavailable {
@@ -1119,6 +1139,7 @@ impl LockAuth {
         let Some(key) = self.settings.keypad.key(index) else {
             return;
         };
+        self.pad_key = Some(index);
         self.presses = self.presses.wrapping_add(1);
         let edit = match key {
             PadKey::Char(c) => Edit::Type(c),
@@ -1130,6 +1151,18 @@ impl LockAuth {
 
     pub(crate) fn keypad_up(&mut self) {
         self.pad_held = self.pad_held.saturating_sub(1);
+        if self.pad_held == 0 {
+            self.pad_key = None;
+        }
+    }
+
+    /// Which key the scene is told is held, counted from 1, or 0: none, or
+    /// one held while `lock.keypad_held` is off.
+    fn held_key(&self) -> u64 {
+        match self.pad_key {
+            Some(index) if self.settings.keypad_held && self.pad_held > 0 => index as u64 + 1,
+            _ => 0,
+        }
     }
 
     /// What `Lock`, `SecretField` and `SecretKeypad` read, as one JSON
@@ -1190,6 +1223,7 @@ impl LockAuth {
                 object(vec![
                     ("layout", text(self.settings.keypad.name())),
                     ("pressed", Json::Bool(self.pad_held > 0)),
+                    ("held", number(self.held_key())),
                     ("presses", number(self.presses)),
                     ("rows", self.settings.keypad.json()),
                 ]),
@@ -1267,7 +1301,7 @@ struct SceneView {
 }
 
 /// Overwrite `bytes` with zeros, in writes the compiler keeps.
-fn wipe(bytes: &mut [u8]) {
+pub(crate) fn wipe(bytes: &mut [u8]) {
     for byte in bytes.iter_mut() {
         // SAFETY: `byte` is a valid, aligned, exclusive reference.
         #[expect(unsafe_code, reason = "a volatile write")]
@@ -2419,6 +2453,21 @@ mod tests {
             .is_some_and(crate::lock::Lock::is_native)
     }
 
+    /// **A dead key types its letter into the password once**: two keys of a
+    /// sequence are the one character they are.
+    #[test]
+    fn a_dead_key_types_its_letter_into_the_password_once() {
+        let (_display, mut state, _shared) = solium(0);
+        state.compose = crate::compose::Compose::of("<apostrophe> <e> : \"é\"\n");
+        state.lock_natively();
+        let mut lengths = Vec::new();
+        for code in [48, 26, 26] {
+            tap(&mut state, &[code]);
+            lengths.push(state.lock_auth.length());
+        }
+        assert_eq!(lengths, [0, 1, 2]);
+    }
+
     /// **Submit with the stand-in's yes unlocks, and its no counts an
     /// attempt**, typed through the real keyboard path: a wrong password and
     /// Return leave the session locked with one attempt counted; Backspace
@@ -3043,6 +3092,82 @@ mod tests {
         });
     }
 
+    /// **A held key is told only when the configuration asks**
+    /// (`lock.keypad_held`): off, the default, no key's `held` is ever true,
+    /// a finger on 5 or not; on, 5's is true while the finger is down and
+    /// false once it lifts, and no other key's is. The key types either way.
+    #[test]
+    fn a_held_key_is_told_only_when_the_configuration_asks() {
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let mut locked = Locked::new(
+                "held",
+                Some(
+                    r#"import QtQuick
+                import Solium
+                Item {
+                    id: root
+                    readonly property int length: field.length
+                    // Which key says it is held, counted from 1, or 0.
+                    readonly property int held: {
+                        for (var i = 0; i < pad.children.length; i++)
+                            if (pad.children[i].held) return i + 1;
+                        return 0;
+                    }
+                    readonly property int helds: {
+                        var n = 0;
+                        for (var i = 0; i < pad.children.length; i++) if (pad.children[i].held) n++;
+                        return n;
+                    }
+                    SecretField { id: field }
+                    SecretKeypad {
+                        id: pad
+                        width: 300
+                        height: 400
+                        delegate: Rectangle {
+                            required property string label
+                            property string letters
+                            property string kind
+                            property int row
+                            property int column
+                            property bool held: false
+                        }
+                    }
+                }"#,
+                ),
+            );
+            let region = locked.region();
+            // 5, the middle of the second row.
+            crate::synth::touch_down(&mut locked.state, region, 0, (150.0, 150.0), 10);
+            crate::synth::touch_frame(&mut locked.state, region);
+            assert_eq!(locked.int("length"), 1, "the premise: the finger typed");
+            assert_eq!(
+                locked.int("held"),
+                0,
+                "a held key was told with lock.keypad_held off"
+            );
+            crate::synth::touch_up(&mut locked.state, region, 0, 11);
+            crate::synth::touch_frame(&mut locked.state, region);
+
+            locked.state.lock_auth.configure(Settings {
+                keypad_held: true,
+                ..Settings::default()
+            });
+            locked.state.lock_auth_changed();
+            crate::synth::touch_down(&mut locked.state, region, 0, (150.0, 150.0), 20);
+            crate::synth::touch_frame(&mut locked.state, region);
+            assert_eq!(locked.int("length"), 2);
+            assert_eq!(locked.int("held"), 5, "5 was not told it is held");
+            assert_eq!(locked.int("helds"), 1, "another key was told it is held");
+            crate::synth::touch_up(&mut locked.state, region, 0, 21);
+            crate::synth::touch_frame(&mut locked.state, region);
+            assert_eq!(
+                locked.int("held"),
+                0,
+                "5 was still held after the finger lifted"
+            );
+        });
+    }
+
     /// **The fallback shows what is typed as dots**, so a native lock whose
     /// own scene will not load can still be unlocked: its field counts the
     /// characters, from `SecretField`, compiled in like the fallback.
@@ -3163,6 +3288,7 @@ mod tests {
             crate::lock_scene::settle(&mut locked.state);
             assert!(locked.state.lock.is_none(), "the yes did not unlock");
             // The exit's first frame, which its bound is counted from.
+            let before = locked.state.clock.now();
             crate::render::frame_tick(&mut locked.state);
             let now = locked.state.clock.now();
             assert!(
@@ -3182,13 +3308,23 @@ mod tests {
                 "a click during the exit reached the lock's scene, not the desktop"
             );
 
-            locked.state.clock.advance(Duration::from_millis(399));
+            // To the millisecond against a time handed in. The clock itself
+            // runs on while the test does, so moved to 399 ms it left the
+            // test one real millisecond, which a loaded machine takes.
+            assert!(
+                locked
+                    .state
+                    .lock_scenes
+                    .exiting(before + Duration::from_millis(399)),
+                "the exit is bound to end before `exit_ms`"
+            );
+            locked.state.clock.advance(Duration::from_millis(200));
             crate::lock_scene::settle(&mut locked.state);
             assert!(
                 locked.state.lock_scenes.exiting(locked.state.clock.now()),
                 "the exit ended before `exit_ms`"
             );
-            locked.state.clock.advance(Duration::from_millis(1));
+            locked.state.clock.advance(Duration::from_millis(200));
             crate::lock_scene::settle(&mut locked.state);
             assert!(
                 !locked.state.lock_scenes.exiting(locked.state.clock.now()),
@@ -3882,7 +4018,8 @@ mod tests {
         // A directory of its own: Qt has listed the lock scene's already.
         let directory = locked.directory.join("session");
         std::fs::create_dir_all(&directory).expect("a directory for the scene");
-        let path = directory.join("Session.qml");
+        // Not `Session.qml`: a file of that name is what `Session` would be.
+        let path = directory.join("Desktop.qml");
         std::fs::write(&path, source).expect("writing the scene");
         crate::surface::ShellSurface::hosted(path, "{}", &locked.output.name())
             .expect("the session's scene builds")
@@ -3902,16 +4039,24 @@ mod tests {
                     readonly property int tray: Tray.items.count
                     readonly property int media: Media.players.count
                     readonly property int playing: Media.active.present ? 1 : 0
+                    readonly property int groups: Object.keys(Solium.groups).length
                     readonly property string monitor: Solium.monitor.name
                     readonly property int layouts: Keyboard.layouts.length
                     WorkspaceList { id: list }
                 }"#;
 
     /// The session as `READS_THE_SESSION` reads it: a status, an app, two
-    /// workspaces in an arrangement on `monitor`, and a tray item.
+    /// workspaces in an arrangement on `monitor`, a tray item, a media
+    /// player, and a group a window manager declared.
     fn fill_the_session(state: &mut Solium, monitor: &str) {
         use crate::models::workspaces::{Arrangement, Declared, Group, Workspace};
         state.status = "a window's secret title".to_owned();
+        state.groups.declare(
+            "a desk someone works on",
+            crate::group::Selection::default(),
+            None,
+            std::time::Duration::ZERO,
+        );
         state.apps_scan_pending = false;
         state.apps = std::rc::Rc::new(vec![crate::apps::Entry {
             id: "solium-lock-redaction-test".to_owned(),
@@ -3981,15 +4126,15 @@ mod tests {
 
     /// What a scene reading `READS_THE_SESSION` reads of the session: the
     /// status, the apps, the workspaces, a `WorkspaceList` of them, the
-    /// arrangement, the tray's items and the media players (the active one
-    /// counted with them).
+    /// arrangement and the groups (counted together), the tray's items and
+    /// the media players (the active one counted with them).
     fn session_read(scene: &mut crate::qml::Scene) -> (String, i32, i32, i32, i32, i32, i32) {
         (
             scene.get_string_for_test("status"),
             scene.get_int("apps"),
             scene.get_int("workspaces"),
             scene.get_int("listed"),
-            scene.get_int("arranged"),
+            scene.get_int("arranged") + scene.get_int("groups"),
             scene.get_int("tray"),
             scene.get_int("media") + scene.get_int("playing"),
         )
@@ -4002,7 +4147,7 @@ mod tests {
             && *apps >= 1
             && *workspaces >= 2
             && *listed >= 2
-            && *arranged > 0
+            && *arranged > 3
             && *tray >= 1
             && *media >= 2
     }
@@ -4013,8 +4158,9 @@ mod tests {
     }
 
     /// **A lock scene reads only what a lock may show, at all times**:
-    /// `Solium.status`, `Apps`, `Workspaces`, a `WorkspaceList`, the
-    /// arrangement, `Tray.items`, `Media.players` and `Media.active` read
+    /// `Solium.status`, `Solium.groups`, `Apps`, `Workspaces`, a
+    /// `WorkspaceList`, the arrangement, `Tray.items`, `Media.players` and
+    /// `Media.active` read
     /// empty in it while Solium holds the
     /// lock, through the entry and after it, and still empty once it is
     /// unlocked and the scene waits, quiet, for the next lock; the monitor
@@ -4033,6 +4179,8 @@ mod tests {
             fill_the_session(&mut locked.state, &name);
 
             locked.state.publish_models();
+            let now = locked.state.clock.now();
+            locked.state.publish_groups(now);
             assert_eq!(
                 session_read(locked.scene()),
                 read_empty(),
@@ -4047,6 +4195,8 @@ mod tests {
 
             locked.state.unlock_natively();
             locked.state.publish_models();
+            let now = locked.state.clock.now();
+            locked.state.publish_groups(now);
             let read = session_read(desktop.scene_for_test());
             assert!(reads_it_all(&read), "a desktop scene, unlocked: {read:?}");
             assert_eq!(
@@ -4057,6 +4207,8 @@ mod tests {
 
             locked.state.lock_natively();
             locked.state.publish_models();
+            let now = locked.state.clock.now();
+            locked.state.publish_groups(now);
             assert_eq!(
                 session_read(locked.scene()),
                 read_empty(),
@@ -4066,6 +4218,8 @@ mod tests {
             locked.state.clock.advance(enter);
             crate::lock_scene::settle(&mut locked.state);
             locked.state.publish_models();
+            let now = locked.state.clock.now();
+            locked.state.publish_groups(now);
             assert_eq!(
                 session_read(locked.scene()),
                 read_empty(),
@@ -4076,6 +4230,98 @@ mod tests {
                 reads_it_all(&read),
                 "a desktop scene, after the entry: {read:?}"
             );
+            locked.state.unpublish_session_for_test();
+        });
+    }
+
+    /// **A lock scene reads the time of a battery and whether there is a
+    /// network, and none of their names** (#167): no network's, no device's,
+    /// no question anybody asked and no program that holds the machine
+    /// awake. A desktop scene beside it reads them all.
+    #[test]
+    fn a_lock_scene_reads_no_network_no_device_and_no_inhibitor() {
+        use crate::{
+            json::Json,
+            services::system::{Row, View, Which},
+        };
+        const READS: &str = r#"import QtQuick
+                import Solium
+                Item {
+                    readonly property int online: Network.online ? 1 : 0
+                    readonly property int charge: Math.round(Power.level * 100)
+                    readonly property string names: Network.name + Bluetooth.name
+                        + (Network.asking ? Network.asking.ssid : "")
+                    readonly property int points: Network.accessPoints.count
+                    readonly property int devices: Bluetooth.devices.count
+                    readonly property int holders: Session.inhibitors.count
+                    readonly property int batteries: Power.batteries.count
+                }"#;
+        crate::qml::qt_test::on_the_qt_thread(|| {
+            let mut locked = Locked::new("services", Some(READS));
+            let mut desktop = session_scene(&locked, READS);
+            let text = |text: &str| Json::Text(text.to_owned());
+            let asking = Json::parse(r#"{"ssid":"Café"}"#).expect("JSON");
+            let services = &mut locked.state.services.system;
+            for (which, values, list) in [
+                (
+                    Which::Network,
+                    Row::from([
+                        ("online", Json::Bool(true)),
+                        ("name", text("Home")),
+                        ("asking", asking),
+                    ]),
+                    "accessPoints",
+                ),
+                (
+                    Which::Bluetooth,
+                    Row::from([("name", text("laptop"))]),
+                    "devices",
+                ),
+                (
+                    Which::Power,
+                    Row::from([("level", Json::Number(0.5))]),
+                    "batteries",
+                ),
+                (Which::Session, Row::new(), "inhibitors"),
+            ] {
+                let row = Row::from([("id", text("one")), ("name", text("one"))]);
+                services.show(
+                    which,
+                    View {
+                        available: true,
+                        values,
+                        lists: vec![(list, vec![row])],
+                    },
+                );
+            }
+            locked.state.publish_models();
+            let read = |scene: &mut crate::qml::Scene| {
+                (
+                    scene.get_int("online"),
+                    scene.get_int("charge"),
+                    scene.get_string_for_test("names"),
+                    (
+                        scene.get_int("points"),
+                        scene.get_int("devices"),
+                        scene.get_int("holders"),
+                        // A phone's or a headset's own name, which is often
+                        // its owner's.
+                        scene.get_int("batteries"),
+                    ),
+                )
+            };
+            assert_eq!(read(locked.scene()), (1, 50, String::new(), (0, 0, 0, 0)));
+            assert_eq!(
+                read(desktop.scene_for_test()),
+                (1, 50, "HomelaptopCafé".to_owned(), (1, 1, 1, 1))
+            );
+            for which in Which::ALL {
+                locked.state.services.system.show(
+                    which,
+                    View::absent(&["accessPoints", "devices", "batteries", "inhibitors"]),
+                );
+            }
+            locked.state.publish_models();
             locked.state.unpublish_session_for_test();
         });
     }
@@ -4093,6 +4339,7 @@ mod tests {
                     readonly property int workspaces: Workspaces.count
                     readonly property int listed: list.count
                     readonly property int arranged: Object.keys(Workspaces.arrangement).length
+                        + Object.keys(Solium.groups).length
                     readonly property int windows: Windows.count + windowList.count
                     readonly property int folder: Folder.count
                     readonly property int monitors: Monitors.count
@@ -4103,8 +4350,8 @@ mod tests {
 
     /// **The pointer's scene reads only what a lock may show, at all
     /// times**: it is drawn over Solium's own lock, the one scene of the
-    /// session that is, so `Solium.status`, `Solium.dirs`, `Apps`,
-    /// `Workspaces`, a `WorkspaceList`, the arrangement, `Windows`, a
+    /// session that is, so `Solium.status`, `Solium.dirs`, `Solium.groups`,
+    /// `Apps`, `Workspaces`, a `WorkspaceList`, the arrangement, `Windows`, a
     /// `WindowList` and `Folder` read empty in it, unlocked, natively locked
     /// through the entry and after it, and unlocked again, while a desktop
     /// scene beside it reads the session; the monitors and the keyboard
@@ -4145,6 +4392,8 @@ mod tests {
 
             let mut check = |locked: &mut Locked, when: &str| {
                 locked.state.publish_models();
+                let now = locked.state.clock.now();
+                locked.state.publish_groups(now);
                 let session = session_read(desktop.scene_for_test());
                 assert!(
                     reads_it_all(&session),

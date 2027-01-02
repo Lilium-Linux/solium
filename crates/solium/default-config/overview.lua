@@ -10,6 +10,7 @@
 -- Windows minimised into the taskbar (taskbar.lua) stay where they are.
 
 local monitors = require("monitors")
+local grid = require("layouts.grid")
 
 local kept = sol.keep("overview", { active = false })
 
@@ -86,7 +87,7 @@ function overview.enter()
     for _, each in ipairs(monitors.each(windows)) do
         if #each.windows > 0 then
             local area = each.monitor
-            local slots = sol.layout.grid(each.windows, {
+            local slots = grid.arrange(each.windows, {
                 x = area.x,
                 y = area.y,
                 w = area.w,
@@ -132,7 +133,11 @@ end
 
 sol.bind("super+space", overview.toggle)
 
+-- And after this window manager stopped and was started again, which took
+-- its grab with it.
 if overview.active then
+    sol.grab_input(true)
+    sol.status("overview")
     showing(true)
 end
 

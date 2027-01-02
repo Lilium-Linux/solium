@@ -82,7 +82,7 @@ pub(super) struct Opened {
     /// A script answered with commands of its own, so the built-in open
     /// animation is not wanted.
     handled: bool,
-    /// A script asked for the keyboard to go somewhere -- a `sol.focus`
+    /// A script asked for the keyboard to go somewhere -- a `focus`
     /// among its commands. Where a new window's keyboard goes is then the
     /// script's decision and not [`Solium::offer_keyboard`]'s: see
     /// `a_script_that_moves_the_keyboard_at_open_has_the_last_word`.
@@ -122,7 +122,7 @@ impl ClientKind {
 /// How a window is given the keyboard as it is first shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FirstFocus {
-    /// Through [`Solium::focus_window`], as a click or `sol.focus` would be:
+    /// Through [`Solium::focus_window`], as a click or `focus` would be:
     /// raised, handed the keyboard through the gate, activated in X11's own
     /// terms, and announced to the scripts as `focus`.
     Focus,
@@ -210,7 +210,7 @@ impl Solium {
         u32::try_from(credentials.pid).ok()
     }
 
-    /// Which process a window belongs to, as `sol.windows()` and the
+    /// Which process a window belongs to, as the `window` rows and the
     /// `Windows` model both say it: a Wayland window's connection, as the
     /// kernel reports it ([`Self::client_pid`]); an X11 window's own X
     /// connection, as Xwayland reports it, or failing that the
@@ -240,7 +240,7 @@ impl Solium {
     /// only a token that is not falls through to being a request for focus.
     ///
     /// **Already** is the ordinary case, and it is asked first. An application
-    /// that is itself the process `sol.spawn` started was adopted by its pid
+    /// that is itself the process `spawn` started was adopted by its pid
     /// in `new_toplevel`, so by the time it activates with the token it was
     /// handed -- GTK, Qt and winit all do, alacritty among them -- its window
     /// is no longer loading. Asked after the loading test, as it was, this
@@ -317,6 +317,9 @@ impl Solium {
             return Claimed::Arrived;
         }
 
+        let covered = self
+            .real_geometry(&window)
+            .and_then(|real| self.output_of(real));
         if let Some(held) = self.panes.get_mut(pane) {
             held.adopt(window.clone());
             // Claimed by its token: it is the application's whatever it is,
@@ -335,7 +338,19 @@ impl Solium {
         // leaving. Removed first because for this one line both panes hold
         // the same `Window`, and `close`'s snapshot would list it twice.
         self.panes.remove(wrong);
+        // Into the slot that was kept for it, as a window that arrives by its
+        // process is put there (#136): left where it had opened, it was drawn
+        // there, beside the room the layout had made for it.
+        // `asking::a_window_claimed_by_its_token_takes_the_slot_kept_for_it`.
+        // Its first frame has been drawn, so the hold's patience runs now.
+        self.take_slot_as_it_is(pane, &window, covered);
+        self.arrival_drawn(pane, self.clock.now());
         self.trigger_close(wrong);
+        // The launch's window had no name until now, and has one: a window
+        // rule is asked of it (#56), as where its application arrived by its
+        // process and named itself after.
+        // `rules::a_rule_reaches_a_launched_window_its_token_claims`.
+        self.tell_renamed(&window);
         tracing::debug!(
             pane = pane.get(),
             was = wrong.get(),
@@ -355,14 +370,15 @@ impl Solium {
     }
 
     /// Tell the scripts a window asked to be brought forward, once the
-    /// compositor has answered it, and why: see [`Claimed::why`]. Fired from
+    /// compositor has answered it, and why: see [`Claimed::why`], or `refused`
+    /// for one the user's hand was not behind (#136). Fired from
     /// `request_activation` alone, for every token that did not arrive.
-    pub(super) fn trigger_activate(&mut self, pane: crate::pane::PaneId, claim: Claimed) {
+    pub(super) fn trigger_activate(&mut self, pane: crate::pane::PaneId, why: &'static str) {
         let snapshot = self.snapshot();
         let Some(mut scripts) = self.scripts.take() else {
             return;
         };
-        let outcome = scripts.activated(pane.get(), claim.why(), snapshot);
+        let outcome = scripts.activated(pane.get(), why, snapshot);
         self.scripts = Some(scripts);
         self.apply(outcome);
     }
@@ -397,8 +413,16 @@ impl Solium {
             return self.take_pane(window);
         };
         pane.adopt(window);
-        let slot = pane.slot();
         tracing::debug!(pane = id.get(), "an application arrived in its window");
+        self.take_slot(id);
+        id.get()
+    }
+
+    /// Put the window a pane has just adopted into the pane's slot.
+    fn take_slot(&mut self, id: crate::pane::PaneId) {
+        let Some(slot) = self.panes.get(id).map(Pane::slot) else {
+            return;
+        };
 
         // Told its size straight away, rather than on its first commit. A
         // client that learns its size only after it has drawn paints one frame
@@ -423,7 +447,44 @@ impl Solium {
             self.map_stacked(window.clone(), slot.loc, false);
             self.hold_arrival(id, &window, self.clock.now());
         }
-        id.get()
+    }
+
+    /// [`Self::take_slot`], for a window that has been shown somewhere already
+    /// and may have gone fullscreen there, on `covered`, or maximised: a game
+    /// goes on covering its monitor, with the slot as its way back. A
+    /// maximised one is let into a tile, as one its client asks for in a tile
+    /// is, and is maximised again where there is none.
+    /// `asking::a_window_claimed_while_it_covers_its_monitor_goes_on_covering_it`.
+    fn take_slot_as_it_is(
+        &mut self,
+        id: crate::pane::PaneId,
+        window: &Window,
+        covered: Option<Output>,
+    ) {
+        let states = window_state::states(window);
+        let Some((slot, tiled)) = self
+            .panes
+            .get(id)
+            .map(|pane| (pane.slot(), pane.placed().is_some()))
+        else {
+            return;
+        };
+        if states.fullscreen {
+            window_state::write_fullscreen(window, false);
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.set_restore(Some(slot));
+            }
+            self.map_stacked(window.clone(), slot.loc, false);
+            self.fullscreen(window, covered);
+            return;
+        }
+        if states.maximized {
+            window_state::write_maximized(window, false);
+        }
+        self.take_slot(id);
+        if states.maximized && !tiled {
+            self.maximize_toggled(window, window_state::Asker::Client);
+        }
     }
 
     /// Hand a window that arrived in a launch's pane back, if it cannot take
@@ -568,6 +629,10 @@ impl Solium {
         // Before the fork, so the window is on screen and the other windows
         // have moved aside by the time the program has been asked to start.
         let pane = self.begin_loading(program, None);
+        let entry = crate::apps::launched(&self.apps, program, args).map(|entry| entry.id.clone());
+        if let Some(pane) = self.panes.get_mut(pane) {
+            pane.set_launched_as(entry);
+        }
 
         // And a token in the child's environment, naming the window we just
         // opened for it.
@@ -605,7 +670,7 @@ impl Solium {
         }
     }
 
-    /// Start a program that shows no window (`sol.run`, #319): the child
+    /// Start a program that shows no window (`run`, #319): the child
     /// [`Self::spawn`] starts, but with no loading window opened for it and no
     /// activation token, since nothing will come back to fill either.
     /// `tests::a_program_run_in_the_background_opens_no_window`.
@@ -619,7 +684,7 @@ impl Solium {
         }
     }
 
-    /// Start a program whose output comes back (`sol.run{}`, #472): the
+    /// Start a program whose output comes back (`run{}`, #472): the
     /// child [`Self::run`] starts, with its output piped to `crate::runs`
     /// and stdin on `/dev/null`.
     pub(crate) fn run_read(&mut self, request: crate::runs::Request) {
@@ -778,6 +843,7 @@ impl Solium {
             pane.set_slot(client);
         }
         tracing::debug!(program = name, ?pid, "a window opened for an application");
+        self.launched_by_seat(id);
 
         // Told as an *open*, not as a relayout. A layout keeps its own
         // arrangement and adds to it when it hears a window opened; a relayout
@@ -791,7 +857,14 @@ impl Solium {
         // however the snapshot were filtered afterwards.
         if self.loading.reserves_a_slot {
             self.trigger_open(id);
+            if let Some(held) = self.panes.get_mut(id) {
+                held.set_swap(None);
+            }
         }
+        // The window is on screen from here, its loading scene in it, so what
+        // brings it in plays now and not again when its application arrives.
+        // `tests::real_client::reflow_on_close::transitions::a_launched_window_opens_through_its_effect_once`.
+        self.open_with_effect(id);
         self.redraw = true;
         id
     }
@@ -1024,7 +1097,7 @@ impl Solium {
             self.arrival_drawn(pane, now);
             // Its place was decided at the launch, so the keyboard is decided
             // now: nothing was asked of a script on the way here.
-            self.offer_keyboard(window, pane);
+            self.as_launcher(pane, |state| state.offer_keyboard(window, pane));
             return;
         }
 
@@ -1046,15 +1119,22 @@ impl Solium {
             if size != window.geometry().size {
                 size_window(window, Rectangle::new(location, size));
             }
-            self.map_stacked(window.clone(), location, true);
+            self.map_stacked(window.clone(), location, false);
         }
 
         // How a window appears is a script's decision — that is what makes the
         // dock-icon genie a script rather than a feature. The built-in is only
         // a fallback for when nothing has an opinion; a window popping into
         // existence with no animation at all is worse than a plain one.
-        let opened = self.trigger_open(pane);
-        if !opened.handled
+        let opened = self.as_launcher(pane, |state| state.trigger_open(pane));
+        // The size its layout just gave it is its first: nothing of it was on
+        // screen at another.
+        // `tests::real_client::reflow_on_close::transitions::a_window_that_has_just_opened_is_not_crossfaded`.
+        if let Some(held) = self.panes.get_mut(pane) {
+            held.set_swap(None);
+        }
+        if !self.open_with_effect(pane)
+            && !opened.handled
             && let Some(outer) = self.outer_geometry(window)
             && let Some(pane) = self.panes.get(pane)
         {
@@ -1063,7 +1143,7 @@ impl Solium {
         // After `open`, which is where the layout says where the window goes,
         // and only if no script said where the keyboard goes.
         if !opened.focused {
-            self.offer_keyboard(window, pane);
+            self.as_launcher(pane, |state| state.offer_keyboard(window, pane));
         }
     }
 
@@ -1075,7 +1155,7 @@ impl Solium {
     /// is going: a window opened by its application is told to the layout only
     /// here, at its first frame, so every new toplevel took the keyboard before
     /// anything had placed it -- and one a layout then parked on a workspace
-    /// nobody is looking at kept it. A window launched with `sol.spawn` was
+    /// nobody is looking at kept it. A window launched with `spawn` was
     /// placed before its application existed, and took the keyboard when the
     /// application arrived, wherever that was. With `follow_overflow = false`
     /// both are ordinary, and every key typed afterwards went to a window the
@@ -1098,7 +1178,7 @@ impl Solium {
     /// note says what an X11 window does when it is not). Before the second
     /// round of #134's review a new xdg window in floating or tiling got the
     /// bare grant and no `focus`, while in scrolling it got all of it through
-    /// the strip's own `sol.focus`; the three modes now take one path, which
+    /// the strip's own `focus`; the three modes now take one path, which
     /// `a_window_opening_while_floating_takes_the_keyboard_as_a_focus` and its
     /// `tiling` and `scrolling` twins pin.
     ///
@@ -1111,10 +1191,13 @@ impl Solium {
     fn offer_keyboard(&mut self, window: &Window, pane: crate::pane::PaneId) {
         let landed = self.settling();
         let screens = self.screens();
+        // A rule's `focus = false` (#56): the window opens, and the keyboard
+        // stays where it is until the user goes to it.
+        let waits = self.by_hand.contains(&pane.get());
         let offer = self.panes.get(pane).map_or(FirstFocus::Stay, |held| {
             first_focus(
                 ClientKind::of(window),
-                held.managed(),
+                held.managed() && !waits,
                 self.on_stage(held, &screens, landed),
             )
         });
@@ -1126,7 +1209,8 @@ impl Solium {
             ),
             FirstFocus::Stay => tracing::debug!(
                 pane = pane.get(),
-                "a window opened where nobody can see it, and the keyboard stayed put"
+                "a window opened where nobody can see it, or waits for the hand, and the keyboard \
+                 stayed put"
             ),
         }
     }

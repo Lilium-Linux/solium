@@ -14,11 +14,11 @@
 //! ## What this module does
 //!
 //! On `Lock`, it locks the session the way [`Solium::lock_now`](crate::state::Solium::lock_now) does for every
-//! other caller (`sol.lock_now`, the shipped lock key, `idle.lock_after`):
+//! other caller (`lock-now`, the shipped lock key, `idle.lock_after`):
 //! with Solium's own lock while `lock.native` is in effect, which it is
 //! unless `lock.command` names a locker
 //! (`a_lock_signal_locks_natively_unless_a_locker_is_set`), and otherwise by
-//! running `lock.command` (`sol.lock{ command = "swaylock -f" }`), unless the
+//! running `lock.command` (`lock{ command = "swaylock -f" }`), unless the
 //! session already has a lock object
 //! (`a_lock_signal_while_already_locked_runs_nothing`) — running a second
 //! locker would only hear `finished` and exit, see `lock.rs`.
@@ -135,7 +135,7 @@ const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const SESSION_WAIT: Duration = Duration::from_secs(2);
 
 /// `lock.*` in the configuration: logind's `Lock` and sleep signals, handed
-/// over by `sol.lock`.
+/// over by `lock`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     /// What to run on `Lock`, and before sleep: `swaylock -f`, say. Split on
@@ -431,7 +431,7 @@ impl crate::state::Solium {
     /// while `lock.native` is in effect, and otherwise `lock.command`'s
     /// locker, unless the session already has a lock. The one way to lock
     /// that logind's `Lock`, the moment before sleep, `idle.lock_after`,
-    /// `sol.lock_now` and the shipped lock key all share.
+    /// `lock-now` and the shipped lock key all share.
     ///
     /// Only ever locks: over a session already locked, natively or by a
     /// client, it changes nothing, and nothing here can unlock
@@ -722,13 +722,20 @@ fn spawn_inhibit(address: Option<String>, events: Events) {
                             Event::Inhibitor(None, Duration::from_secs(5))
                         }
                     };
-                lock(&events).push_back(event);
+                tell(&events, event);
             }
         });
     if let Err(err) = spawned {
         tracing::warn!(?err, "no thread to take the delay inhibitor for sleep");
         lock(&events).push_back(Event::Inhibitor(None, Duration::from_secs(5)));
     }
+}
+
+/// Leave `event` for [`settle`], and wake the loop that runs it: the sleep it
+/// announces waits for us.
+fn tell(events: &Events, event: Event) {
+    lock(events).push_back(event);
+    crate::stillness::ring();
 }
 
 /// `Session.SetLockedHint`, off the main thread. Waits briefly for the
@@ -850,11 +857,11 @@ fn listen(address: Option<String>, events: Events, session_path: SessionPath) {
             continue;
         };
         match (interface.as_str(), member.as_str()) {
-            (SESSION_INTERFACE, "Lock") => lock(&events).push_back(Event::Lock),
-            (SESSION_INTERFACE, "Unlock") => lock(&events).push_back(Event::Unlock),
+            (SESSION_INTERFACE, "Lock") => tell(&events, Event::Lock),
+            (SESSION_INTERFACE, "Unlock") => tell(&events, Event::Unlock),
             (MANAGER_INTERFACE, "PrepareForSleep") => {
                 if let Ok(asleep) = message.body().deserialize::<bool>() {
-                    lock(&events).push_back(Event::PrepareForSleep(asleep));
+                    tell(&events, Event::PrepareForSleep(asleep));
                 }
             }
             _ => {}

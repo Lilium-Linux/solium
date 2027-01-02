@@ -1,0 +1,14 @@
+# Its input at `amount` of its opacity: a window's own pixels
+# (`source = "self"`) made see-through, so the blur behind the window
+# (looks.lua) shows through it frosted. A group's opacity would not do: it
+# fades everything the window draws, the blur behind it too, and what showed
+# through then was the sharp wallpaper.
+api = 2
+inputs = ["backdrop"]
+frag = "alpha.frag"
+# All it does, so a window of one surface is drawn at this opacity as it is,
+# with no picture of it taken first.
+opacity = "amount"
+
+[params]
+amount = { default = 1, min = 0, max = 1 }

@@ -74,6 +74,11 @@ line; with none it starts a compositor: nested, as a window, when
     Internal. The child process the QML GPU trial runs in; see
     [QML on the GPU](../../dev/README.md#qml-on-the-gpu).
 
+--list
+    Only after `solium msg`, as `solium msg --list`: print the names the
+    running session's configuration answers, one a line. `solium msg <name>
+    [<argument>...]` calls one.
+
 --debug-mode
     Add the Developer Tweaks panel, on `super+shift+d`. Read anywhere on the
     command line.
@@ -86,8 +91,10 @@ line; with none it starts a compositor: nested, as a window, when
 ## Running a session
 
 SOLIUM_LUA_INIT=<path>
-    Load this configuration instead of `~/.config/solium/init.lua` or the
-    shipped `init.lua`.
+    The shipped window manager, `solium-lua`, loads this configuration
+    instead of `~/.config/solium/init.lua` or its shipped `init.lua`, and the
+    compositor reloads it when a file beside it changes. Read by `solium-lua`,
+    not by the compositor; started safe, it is not read.
 
 SOLIUM_TERMINAL=<command line>
     The terminal `super+return` opens, split on spaces. Unset, the shipped
@@ -155,6 +162,24 @@ SOLIUM_LOGIND_BUS=<address>
     (`lock.command`, `lock.before_sleep`), instead of the system bus. Nested,
     or `solium --tty` without `--session`, this is the only way either
     happens, so a nested run or a test never reaches the real logind. Blank
+    counts as unset.
+
+SOLIUM_SYSTEM_BUS=<address>
+    The D-Bus address to find NetworkManager, BlueZ, UPower,
+    power-profiles-daemon and logind on, for `sol.network` and the services
+    beside it, instead of the system bus. Nested, or `solium --tty` without
+    `--session`, this is the only way any of them is reached, so a nested run
+    or a test never switches the real Wi-Fi off. Blank counts as unset.
+
+SOLIUM_BACKLIGHT=<directory>
+    The directory to find the machine's panels in, laid out as
+    `/sys/class/backlight` is, for `sol.brightness`. Nested, or `solium --tty`
+    without `--session`, there is none without it. Blank counts as unset.
+
+SOLIUM_IIO=<directory>
+    The directory to find the machine's accelerometer and gyroscope in, laid
+    out as `/sys/bus/iio/devices` is, for `sol.sensors` and `Sensors`. Nested,
+    or `solium --tty` without `--session`, there is none without it. Blank
     counts as unset.
 
 ## Hosting a shell

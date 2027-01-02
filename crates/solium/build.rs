@@ -22,9 +22,14 @@ const MOC_HEADERS: &[&str] = &[
     "qml/audio.h",
     "qml/tray.h",
     "qml/media.h",
+    "qml/system.h",
     "qml/keyboard.h",
     "qml/pointer.h",
+    "qml/drag.h",
     "qml/lock.h",
+    "qml/thumbnail.h",
+    "qml/morph.h",
+    "qml/popout.h",
 ];
 
 fn main() {
@@ -38,6 +43,22 @@ fn main() {
     println!("cargo:rerun-if-changed=qml/host.cpp");
     println!("cargo:rerun-if-changed=qml/host.h");
     println!("cargo:rerun-if-changed=qml/attached.cpp");
+    println!("cargo:rerun-if-changed=qml/data.cpp");
+    println!("cargo:rerun-if-changed=qml/data.h");
+    println!("cargo:rerun-if-changed=qml/region.cpp");
+    println!("cargo:rerun-if-changed=qml/region.h");
+    println!("cargo:rerun-if-changed=qml/thumbnail.cpp");
+    println!("cargo:rerun-if-changed=qml/thumbnail.h");
+    println!("cargo:rerun-if-changed=qml/rounded.cpp");
+    println!("cargo:rerun-if-changed=qml/rounded.h");
+    println!("cargo:rerun-if-changed=qml/morph.cpp");
+    println!("cargo:rerun-if-changed=qml/morph.h");
+    println!("cargo:rerun-if-changed=qml/flight.cpp");
+    println!("cargo:rerun-if-changed=qml/flight.h");
+    println!("cargo:rerun-if-changed=qml/popout.cpp");
+    println!("cargo:rerun-if-changed=qml/popout.h");
+    println!("cargo:rerun-if-changed=qml/exchange.cpp");
+    println!("cargo:rerun-if-changed=qml/exchange.h");
     println!("cargo:rerun-if-changed=qml/attached.h");
     println!("cargo:rerun-if-changed=qml/rows.cpp");
     println!("cargo:rerun-if-changed=qml/rows.h");
@@ -49,10 +70,14 @@ fn main() {
     println!("cargo:rerun-if-changed=qml/tray.h");
     println!("cargo:rerun-if-changed=qml/media.cpp");
     println!("cargo:rerun-if-changed=qml/media.h");
+    println!("cargo:rerun-if-changed=qml/system.cpp");
+    println!("cargo:rerun-if-changed=qml/system.h");
     println!("cargo:rerun-if-changed=qml/keyboard.cpp");
     println!("cargo:rerun-if-changed=qml/keyboard.h");
     println!("cargo:rerun-if-changed=qml/pointer.cpp");
     println!("cargo:rerun-if-changed=qml/pointer.h");
+    println!("cargo:rerun-if-changed=qml/drag.cpp");
+    println!("cargo:rerun-if-changed=qml/drag.h");
     println!("cargo:rerun-if-changed=qml/icon.cpp");
     println!("cargo:rerun-if-changed=qml/icon.h");
     println!("cargo:rerun-if-changed=qml/lock.cpp");
@@ -86,13 +111,23 @@ fn main() {
         .flag_if_supported("-Wno-unused-parameter")
         .file("qml/host.cpp")
         .file("qml/attached.cpp")
+        .file("qml/data.cpp")
+        .file("qml/region.cpp")
+        .file("qml/thumbnail.cpp")
+        .file("qml/rounded.cpp")
+        .file("qml/morph.cpp")
+        .file("qml/flight.cpp")
+        .file("qml/popout.cpp")
+        .file("qml/exchange.cpp")
         .file("qml/rows.cpp")
         .file("qml/notifications.cpp")
         .file("qml/audio.cpp")
         .file("qml/tray.cpp")
         .file("qml/media.cpp")
+        .file("qml/system.cpp")
         .file("qml/keyboard.cpp")
         .file("qml/pointer.cpp")
+        .file("qml/drag.cpp")
         .file("qml/icon.cpp")
         .file("qml/lock.cpp")
         .include("qml");

@@ -1,8 +1,8 @@
 //! The windows, for a shell that is its own program (#50): a dock, a task
 //! switcher, a panel's window list.
 //!
-//! Two protocols, both views of one list, `Solium::window_infos`, the same
-//! windows a layout and `sol.windows()` see:
+//! Two protocols, both views of one list, `Solium::seen_windows`, the same
+//! windows a layout and the `window` rows see:
 //!
 //! * `ext-foreign-toplevel-list-v1`: each window's identity, title and
 //!   `app_id`, and when it goes. Smithay's.
@@ -12,7 +12,7 @@
 //!   here, since Smithay has none.
 //!
 //! **What a client asks is an action, and the configuration answers it.** A
-//! request reaches Lua as an action of the `windows` vocabulary from the
+//! request reaches the window manager as an action of the `windows` vocabulary from the
 //! surface named [`SURFACE`] -- `windows.focus`, `windows.close` and the
 //! rest, exactly what Solium's own taskbar sends -- so `actions.lua` routes
 //! it, an override of the configuration's answers it, and a dock that is a
@@ -35,6 +35,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use smithay::{
+    input::Seat,
     output::Output,
     reexports::{
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
@@ -53,10 +54,10 @@ use smithay::{
 };
 
 use crate::json::Json;
-use crate::state::Solium;
+use crate::state::{SeenWindow, Solium};
 
 /// The surface name a client's request reaches Lua's `surface` listeners
-/// with: `sol.on("surface", function(surface, action, data) end)` hears
+/// with: `surface-action end)` hears
 /// `surface == "foreign-toplevel"`.
 pub(crate) const SURFACE: &str = "foreign-toplevel";
 
@@ -64,7 +65,7 @@ pub(crate) const SURFACE: &str = "foreign-toplevel";
 /// fullscreen (2) and a window's parent (3).
 const WLR_VERSION: u32 = 3;
 
-/// `config.toplevels`, handed over by `sol.toplevels`.
+/// `config.toplevels`, handed over by `toplevels`.
 /// `script::tests::sol_toplevels_reads_each_protocol_as_a_flag`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -200,7 +201,7 @@ pub(crate) struct Toplevels {
     asked: Vec<(String, Json)>,
     /// Where each window's dock icon is, as a client said with
     /// `set_rectangle`: by window, the surface's rectangle in the
-    /// compositor's space. `sol.windows()` gives it as `icon`.
+    /// compositor's space. the `window` rows gives it as `icon`.
     icons: BTreeMap<u64, Rectangle<i32, Logical>>,
 }
 
@@ -270,10 +271,9 @@ impl Toplevels {
 
 /// A window's facts now, by id: the windows a script is told of, and what
 /// each client of either protocol may know of it.
-fn facts_now(state: &Solium) -> BTreeMap<u64, Facts> {
-    state
-        .window_infos()
-        .into_iter()
+fn facts_now(state: &Solium, windows: &[SeenWindow]) -> BTreeMap<u64, Facts> {
+    windows
+        .iter()
         .filter(|info| !info.leaving)
         .filter_map(|info| {
             let pane = state.panes.by_script_id(info.id)?;
@@ -306,12 +306,19 @@ impl Solium {
     /// pass, beside the models, and as cheap when nothing changed: one walk
     /// of the windows and a comparison each.
     pub(crate) fn publish_toplevels(&mut self) {
+        let windows = self.seen_windows();
+        self.publish_toplevels_from(&windows);
+    }
+
+    /// The same, from the windows the pass has already walked, which the
+    /// models are built from too (#216).
+    pub(crate) fn publish_toplevels_from(&mut self, windows: &[SeenWindow]) {
         self.follow_window_captures();
         if !self.toplevels.settings.list && self.toplevels.managers.is_empty() {
             self.toplevels.listed.clear();
             return;
         }
-        let now = facts_now(self);
+        let now = facts_now(self, windows);
         let gone: Vec<u64> = self
             .toplevels
             .listed
@@ -443,7 +450,9 @@ impl Solium {
             return;
         };
         manager.toplevel(&handle);
-        let facts = facts_now(self).remove(&id).unwrap_or_default();
+        let facts = facts_now(self, &self.seen_windows())
+            .remove(&id)
+            .unwrap_or_default();
         let outputs = self.outputs_named(&[&facts.monitor]);
         let parent = facts.parent.and_then(|parent| {
             self.toplevels
@@ -628,6 +637,15 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for Solium {
             // already on its way is nobody's.
             return;
         };
+        // Somebody other than the first person's taskbar or agent: theirs to
+        // type into, and nothing the first is using moves.
+        // `state::tests::real_client::lock_focus::seats::a_window_is_activated_for_the_seat_that_asks`.
+        if let Request::Activate { seat } = &request
+            && let Some(seat) = Seat::<Self>::from_resource(seat)
+            && state.activated_by_another(&seat, id)
+        {
+            return;
+        }
         // The vocabulary's toggles, sent only when they change something: a
         // client asking to maximise a maximised window asks for nothing.
         let action = match request {

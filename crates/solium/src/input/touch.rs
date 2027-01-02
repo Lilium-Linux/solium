@@ -46,12 +46,37 @@ pub(crate) enum TouchTarget {
 #[derive(Clone, Debug)]
 pub(crate) struct Contact {
     target: TouchTarget,
-    location: Point<f64, Logical>,
+    pub(crate) location: Point<f64, Logical>,
     output: String,
     hit: Hit,
     accepting: bool,
     /// Where it has been, for the velocity every event reports (#284).
     tracker: super::velocity::Tracker,
+    /// What it went down on, of a window drawn in three dimensions, and the
+    /// corner its client measures from (`super::held`).
+    hold: Option<(super::held::Hold, Point<f64, Logical>)>,
+}
+
+impl Contact {
+    /// Whether the finger is a scene's.
+    pub(crate) fn on_a_scene(&self) -> bool {
+        matches!(self.target, TouchTarget::Scene(_) | TouchTarget::Grab(_))
+    }
+
+    pub(crate) fn place(&self) -> (&str, Point<f64, Logical>) {
+        (&self.output, self.location)
+    }
+}
+
+/// Take a finger from the scene that has it, which hears it cancelled, for a
+/// drag that goes wherever the finger does from here.
+pub(crate) fn take_from_scene(state: &mut Solium, slot: i32) {
+    let Some(contact) = state.touches.get_mut(&slot) else {
+        return;
+    };
+    let target = std::mem::replace(&mut contact.target, TouchTarget::Client);
+    let (location, time) = (contact.location, state.touch_time);
+    deliver(state, &target, location, TouchKind::Cancel, slot, time);
 }
 
 /// The velocity fit's window: `input.touchscreen.velocity_window_ms`, or
@@ -73,7 +98,8 @@ struct Hit {
     edges: Option<&'static str>,
 }
 
-fn edge_name(edges: ResizeEdge) -> Option<&'static str> {
+/// An edge or corner, by the name a window manager is told it by.
+pub(crate) fn edge_name(edges: ResizeEdge) -> Option<&'static str> {
     Some(match edges {
         ResizeEdge::Top => "top",
         ResizeEdge::Bottom => "bottom",
@@ -218,11 +244,7 @@ fn target(state: &mut Solium, location: Point<f64, Logical>) -> TouchTarget {
         }
         return TouchTarget::Lock;
     }
-    if let Some(grab) = state.hosted_grab.clone() {
-        let inside = state
-            .surfaces
-            .get(grab.surface)
-            .is_some_and(|surface| surface.grab_contains(&grab.output, grab.area, location));
+    if let Some((grab, inside)) = state.grab_at(location) {
         if inside {
             return TouchTarget::Grab(ScenePress {
                 surface: grab.surface,
@@ -322,6 +344,7 @@ pub(crate) fn down(
             location.y,
             velocity_window(state),
         ),
+        hold: None,
     };
     queue(state, &contact, "down", slot.into());
     state.touches.insert(slot.into(), contact);
@@ -335,6 +358,14 @@ pub(crate) fn down(
     match &target {
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
+            // Its serial may bring a window forward, as a press's may (#136).
+            state.note_hand(under.as_ref().map(|(surface, _)| surface), serial, true);
+            let hold = under
+                .as_ref()
+                .and_then(|(surface, corner)| Some((state.hold_on(surface, location)?, *corner)));
+            if let Some(contact) = state.touches.get_mut(&slot.into()) {
+                contact.hold = hold;
+            }
             if let Some(touch) = state.seat.get_touch() {
                 touch.down(
                     state,
@@ -370,16 +401,28 @@ pub(crate) fn motion(
     match &contact.target {
         TouchTarget::Client | TouchTarget::Lock => {
             let under = state.touch_under(location);
+            let under = state.drag_over(location, under);
+            // Smithay keeps the corner the finger went down by, and a finger
+            // is nowhere but where it says: so it says the point that corner
+            // makes the right one.
+            let location = contact
+                .hold
+                .as_ref()
+                .and_then(|(hold, corner)| Some(state.held_at(hold, location)? + *corner))
+                .unwrap_or(location);
             if let Some(touch) = state.seat.get_touch() {
-                touch.motion(
-                    state,
-                    under,
-                    &MotionEvent {
-                        slot,
-                        location,
-                        time,
-                    },
-                );
+                let over = under.as_ref().map(|(surface, _)| surface.clone());
+                state.carry_over(over.as_ref(), Some(slot), |state| {
+                    touch.motion(
+                        state,
+                        under,
+                        &MotionEvent {
+                            slot,
+                            location,
+                            time,
+                        },
+                    );
+                });
                 state.touch_frame_pending = true;
             }
         }
@@ -403,15 +446,11 @@ pub(crate) fn up(state: &mut Solium, slot: TouchSlot, time: u32, time_us: u64) {
     contact.tracker.at(time_us);
     match &contact.target {
         TouchTarget::Client | TouchTarget::Lock => {
+            let serial = SERIAL_COUNTER.next_serial();
+            let under = state.touch_under(contact.location);
+            state.note_hand(under.as_ref().map(|(surface, _)| surface), serial, false);
             if let Some(touch) = state.seat.get_touch() {
-                touch.up(
-                    state,
-                    &UpEvent {
-                        slot,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time,
-                    },
-                );
+                touch.up(state, &UpEvent { slot, serial, time });
                 state.touch_frame_pending = true;
             }
         }
@@ -557,8 +596,11 @@ fn deliver(
             }
         }
         TouchTarget::Scene(held) | TouchTarget::Grab(held) => {
+            let at = state
+                .on_scene(held.surface, &held.output, held.area, location)
+                .map_or(location, |on| on.at);
             if let Some(surface) = state.surfaces.get_mut(held.surface) {
-                surface.deliver_touch(&held.output, held.area, location, &event);
+                surface.deliver_touch(&held.output, held.area, at, &event);
             }
         }
         TouchTarget::Frame(id) => {
@@ -567,6 +609,9 @@ fn deliver(
             };
             let outer = state.pane_outer(pane);
             let drawn = state.drawn_at(pane, outer, state.clock.now());
+            let location = state
+                .touched(pane, &drawn, location)
+                .map_or(location, |touch| touch.at);
             let local =
                 crate::present::to_window_space(drawn, outer, location) - outer.loc.to_f64();
             if let Some(decoration) = state.panes.get_mut(*id).and_then(Pane::decoration_mut) {

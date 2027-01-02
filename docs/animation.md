@@ -231,14 +231,45 @@ application closes it fades the same way, from the last picture it drew
 (#126), and so does a loading window whose application never arrives, once
 `loading.patience` runs out.
 
-An application can refuse: by saying nothing for a second after it is asked,
-or by answering with a dialog. Then the window comes back. A layout that puts
+An application is asked first, and its window waits for the answer for
+`close.patience`, 100 ms. One that goes fades from that moment, which for an
+application that simply closes is the next frame or two. One that draws its
+answer in the window itself, as a terminal asking "are you sure?" does, keeps
+its window exactly as it is: nothing fades. One that says nothing for that
+long fades anyway.
+
+A window that has started fading can still be refused: by a dialog, by a
+late answer drawn in the window, or by saying nothing for a second. Then the
+window comes back. A layout that puts
 it back moves it over the layout's own duration; if nothing places it, it fades
 back in where it vanished over 150 ms, on `outCubic`.
 
-None of these numbers is in `config.lua` yet, so none can be tuned: they are
-the exception to the rule above, and so are overview's 260 and 200 ms, which
-live in `overview.lua`.
+Those numbers are the plain fade's, and it is what plays until you name
+something else. To tune a close, or an opening, a move or a size change, give
+it an effect of its own in `effects.on`: how long it takes and how it is eased
+are then yours, and so is what it looks like.
+
+```lua
+-- ~/.config/solium/user.lua
+return { effects = { on = {
+    open = { "fold", duration = 400, easing = "outCubic" },
+    close = { "burn", duration = 700 },
+    resize = "crossfade",
+    move = { "cloth", stiffness = 300 },
+} } }
+```
+
+A longer close keeps nobody waiting: the other windows move at once, the
+application is still asked to close 190 ms in (or as a shorter effect ends),
+and the effect plays on over the window's last picture. An application that
+refuses gets its window back through the same effect, backwards.
+[The effects reference](../crates/solium/effects/README.md) has every key, how
+to play one on some windows only, and how to write your own. To keep the
+shrink and the fade but change how long they take is a folder of your own too:
+a `.vert` and a `.frag` of a line each.
+
+Overview's 260 and 200 ms are the exception that is left; they live in
+`overview.lua`.
 
 ## Animations you should not write
 

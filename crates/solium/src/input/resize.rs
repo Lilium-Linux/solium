@@ -12,16 +12,16 @@
 use smithay::{
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, CursorIcon, GestureHoldBeginEvent, GestureHoldEndEvent,
+        AxisFrame, ButtonEvent, CursorIcon, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
         GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
         GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData,
-        MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
+        MotionEvent, PointerGrab, PointerHandle, PointerInnerHandle, RelativeMotionEvent,
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Serial, Size},
 };
 
 use crate::state::Solium;
@@ -149,6 +149,35 @@ pub(crate) fn busy(state: &Solium) -> bool {
         })
 }
 
+/// Resize a window by `edges` with `pointer` until the button that started
+/// it goes up: from a press on its border, or as its application asked
+/// (`xdg_toplevel.resize`). `window` is it and the rectangle it stands at.
+pub(crate) fn start(
+    state: &mut Solium,
+    pointer: &PointerHandle<Solium>,
+    start_data: GrabStartData<Solium>,
+    (window, outer): (Window, Rectangle<i32, Logical>),
+    edges: ResizeEdge,
+    serial: Serial,
+) {
+    // Before the grab, so the new drag cannot inherit the previous one's
+    // unsettled hold. Its answer is the rectangle to drag from rather than
+    // `outer`, which was read before that hold was reconciled: see
+    // `begin_resize`.
+    let began = state.begin_resize(&window).unwrap_or(outer);
+    // And the layout's own rectangle beside it, which is a different
+    // rectangle for any client that has not committed exactly what it was
+    // asked for. `began` is what this *window* is; `laid_out` is where the
+    // layout put it, and a tiled drag moves a seam from the second. Read
+    // after `begin_resize` like `began` is, though for this one it makes no
+    // difference: reconciling a hold writes the client's size into the slot
+    // and `Pane::placed` is the field that does not hear about it. See
+    // `Solium::pane_laid_out`.
+    let laid_out = state.pane_laid_out(&window).unwrap_or(LaidOut(began));
+    let grab = ResizeGrab::new(state, start_data, window, edges, began, laid_out);
+    pointer.set_grab(state, grab, serial, Focus::Clear);
+}
+
 /// Resizes a window with the pointer until the button is released.
 pub(crate) struct ResizeGrab {
     start_data: GrabStartData<Solium>,
@@ -161,6 +190,10 @@ pub(crate) struct ResizeGrab {
 pub(crate) struct ResizeDrag {
     window: Window,
     drag: u64,
+    /// The plane the window is drawn in, tilted or posed, as the drag began:
+    /// what the edge follows the hand along.
+    /// `state::tests::real_client::reflow_on_close::scene3d::a_resize_of_a_tilted_window_is_measured_along_it`.
+    plane: Option<crate::ray::Plane>,
 }
 
 /// One resize under way, the pointer's or a finger's: its geometry, and what
@@ -201,7 +234,7 @@ pub(crate) struct Resizing {
     from: Point<f64, Logical>,
     /// Where the pointer, or the finger, is now.
     at: Point<f64, Logical>,
-    /// Whether `sol.resize_hold` keeps the window as it is.
+    /// Whether `resize-hold` keeps the window as it is.
     held: bool,
 }
 
@@ -264,7 +297,12 @@ impl ResizeDrag {
             super::grab::Phase::Begin,
             from,
         );
-        Self { window, drag }
+        let plane = state.drawn_plane(&window);
+        Self {
+            window,
+            drag,
+            plane,
+        }
     }
 
     /// The resize is over, however it ended: released, its `end` told once
@@ -290,7 +328,7 @@ impl ResizeDrag {
 }
 
 /// A script keeping a window a resize has as it is, or letting the resize go
-/// on (`sol.resize_hold`, #454). While held, a motion asks nothing of the
+/// on (`resize-hold`, #454). While held, a motion asks nothing of the
 /// window or of the layouts. Let go, the resize goes on from where the
 /// pointer is then and from the rectangle the window has then, and the one
 /// the layout gives it, so nothing jumps: what the drag would have done while
@@ -350,12 +388,11 @@ pub(crate) const fn pulls_top(edges: ResizeEdge) -> bool {
 /// a seam from an axis: a window that is the second child of a vertical split
 /// has that split's seam on its left and no seam on its right, and "the
 /// horizontal axis is being dragged" is true in both cases. That conflation is
-/// #120. See `solium_layout::tree::Edge`.
+/// #120.
 ///
-/// `&'static str` rather than a layout type because these cross into Lua,
-/// where an edge is spelled — and the spellings have to match
-/// `solium_layout::tree::Edge`'s parser in `script.rs`, which is the one place
-/// they are read back.
+/// `&'static str` rather than a type of the compositor's because these cross
+/// to the window manager in the `resize` event, spelled `left`, `right`, `top`
+/// and `bottom`, which is what a layout reads back.
 pub(crate) const fn sides(edges: ResizeEdge) -> (Option<&'static str>, Option<&'static str>) {
     // Two questions per axis, and only the first is this function's own:
     // whether the axis is in play at all, and then which of its two sides the
@@ -462,14 +499,13 @@ pub(crate) const fn sides(edges: ResizeEdge) -> (Option<&'static str>, Option<&'
 /// be both.
 ///
 /// **The value is in the layout's outer coordinate space, by construction
-/// rather than by argument.** `laid_out` is the rectangle `sol.place` was
+/// rather than by argument.** `laid_out` is the rectangle `place` was
 /// handed — `Solium::place` takes a script's rect as the pane's outer rectangle
-/// and subtracts the insets itself — so this is the space `tree:layout` returns
-/// and therefore the space `solium_layout::tree::Tiling::node_box` measures a
-/// seam in. It is the layout's own number going back to the layout. Verified
+/// and subtracts the insets itself — so this is the space a layout returns
+/// rectangles in, and therefore the space it measures a seam in. It is the layout's own number going back to the layout. Verified
 /// across that boundary rather than assumed:
 /// `crate::state::tests::real_client::a_client_that_rounds_its_size_does_not_move_the_seam`
-/// lays a real `Tiling` out through `Solium::place`, lets its client commit a
+/// lays a real tree out through `Solium::place`, lets its client commit a
 /// cell less than it was asked for, and pins that the edge this hands over
 /// still leaves the tree's own seam where it was.
 ///
@@ -482,7 +518,7 @@ pub(crate) const fn sides(edges: ResizeEdge) -> (Option<&'static str>, Option<&'
 /// window is what is being sized. Applying it here put a window's floor on a
 /// seam's position, which is the sub-`MINIMUM` jump above. The layout's floor
 /// does not jump either: a tile already under it is held where it is rather
-/// than moved up to it -- see `solium_layout::tree::minimum_tests::a_drag_on_a_seam_already_under_the_minimum_does_not_jump`.
+/// than moved up to it.
 ///
 /// An axis the drag has no hold of has no dragged edge, and there the
 /// pointer's own coordinate is passed through unchanged. The only shipped
@@ -638,7 +674,7 @@ pub(crate) fn drag_rect(
 impl ResizeDrag {
     /// The pointer, or the finger, is at `location`: the resize it asks for
     /// is recorded for the next pass, unless a script holds the window
-    /// (`sol.resize_hold`), when nothing is.
+    /// (`resize-hold`), when nothing is.
     pub(crate) fn to(&self, data: &mut Solium, location: Point<f64, Logical>) {
         let Some(resizing) = data
             .resizes
@@ -658,6 +694,9 @@ impl ResizeDrag {
             from,
             ..
         } = *resizing;
+        let (from, location) = self.plane.map_or((from, location), |plane| {
+            (plane.along(from), plane.along(location))
+        });
         // Recorded, not applied. A layout may want this to move a seam rather
         // than change one window's size, and asking it from in here would call
         // a script while the seat holds the pointer's lock — the deadlock the

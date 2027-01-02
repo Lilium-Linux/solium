@@ -24,7 +24,7 @@
 //!
 //! **The configuration hears every move drag and may steer it** (#452). Each
 //! one is told to the `drag` listeners as it begins, moves and ends
-//! ([`settle_drags`]), and `sol.drag_hold` and `sol.drag_grip` hold its window
+//! ([`settle_drags`]), and `drag-hold` and `drag-grip` hold its window
 //! still while the pointer goes on, and say where the pointer holds it. That
 //! is all the compositor does: what a drag of a maximised window does --
 //! nothing for a few pixels, then restored under the pointer -- is
@@ -75,7 +75,11 @@ pub(crate) struct Moving {
     offset: Point<f64, Logical>,
     /// Where the pointer, or the finger, is now.
     at: Point<f64, Logical>,
-    /// Whether `sol.drag_hold` holds the window where it is.
+    /// The plane its group poses it in, which it is dragged along: a window
+    /// on a wall follows the hand over the wall.
+    /// `state::tests::real_client::reflow_on_close::scene3d::a_window_on_a_wall_is_dragged_along_it`.
+    plane: Option<crate::ray::Plane>,
+    /// Whether `drag-hold` holds the window where it is.
     held: bool,
     /// Let go of, and `end` not told yet: whether it is to be dropped. It is
     /// kept until then, so a motion told after the release -- the pointer let
@@ -218,7 +222,7 @@ pub(crate) fn settle_drags(state: &mut Solium, edges: bool) {
 }
 
 /// A script holding a dragged window where it is, or letting it go on
-/// (`sol.drag_hold`). Let go, it moves on from where it stands, so nothing
+/// (`drag-hold`). Let go, it moves on from where it stands, so nothing
 /// jumps.
 /// `state::tests::real_client::reflow_on_close::drag_primitives::a_held_window_stays_while_the_pointer_moves_and_goes_on_from_where_it_is`.
 pub(crate) fn hold(state: &mut Solium, window: &Window, held: bool) {
@@ -231,13 +235,28 @@ pub(crate) fn hold(state: &mut Solium, window: &Window, held: bool) {
         .filter(|moving| moving.window == *window)
     {
         if moving.held && !held {
-            moving.offset = location.to_f64() - moving.at;
+            moving.offset = location.to_f64() - moving.along();
         }
         moving.held = held;
     }
 }
 
-/// Where a script has the pointer hold a dragged window (`sol.drag_grip`):
+/// Have the pointer hold a dragged window where it is now: one whose body was
+/// taken away while it was in the hand goes on as any other is dragged.
+pub(crate) fn regrip(state: &mut Solium, window: &Window) {
+    let Some(location) = state.space.element_location(window) else {
+        return;
+    };
+    for moving in state
+        .moves
+        .iter_mut()
+        .filter(|moving| moving.window == *window)
+    {
+        moving.offset = location.to_f64() - moving.along();
+    }
+}
+
+/// Where a script has the pointer hold a dragged window (`drag-grip`):
 /// `along` of its frame's width and `down` of its height, and `by` pixels
 /// further, from the frame's top-left corner, held inside the frame. The
 /// window is put there at once, a glide it is part of the way through is
@@ -278,7 +297,7 @@ pub(crate) fn grip(state: &mut Solium, window: &Window, along: (f64, f64), by: (
         .iter_mut()
         .filter(|moving| moving.window == *window)
     {
-        moving.offset = location.to_f64() - moving.at;
+        moving.offset = location.to_f64() - moving.along();
     }
     state.redraw = true;
 }
@@ -370,6 +389,32 @@ impl MoveGrab {
     }
 }
 
+impl Moving {
+    /// Where the hand is in the plane the window is dragged along.
+    pub(crate) fn along(&self) -> Point<f64, Logical> {
+        self.plane.map_or(self.at, |plane| plane.along(self.at))
+    }
+
+    pub(crate) const fn window(&self) -> &Window {
+        &self.window
+    }
+
+    /// Where the hand is.
+    pub(crate) const fn at(&self) -> Point<f64, Logical> {
+        self.at
+    }
+
+    /// Whether its window manager holds the window still (`drag-hold`).
+    pub(crate) const fn stopped(&self) -> bool {
+        self.held
+    }
+
+    /// Whether the hand has let go of it.
+    pub(crate) const fn over(&self) -> bool {
+        self.ending.is_some()
+    }
+}
+
 impl MoveDrag {
     /// The window being dragged.
     pub(crate) const fn window(&self) -> &Window {
@@ -387,13 +432,15 @@ impl MoveDrag {
     ) -> Self {
         state.next_drag += 1;
         let drag = state.next_drag;
+        let plane = state.posed_plane(&window);
         state.moves.push(Moving {
             drag,
             window: window.clone(),
             // Without it the window jumps so its corner meets the cursor on
             // the first motion, which reads as the compositor dropping it.
-            offset: window_location.to_f64() - from,
+            offset: window_location.to_f64() - plane.map_or(from, |plane| plane.along(from)),
             at: from,
+            plane,
             held: false,
             ending: None,
         });
@@ -402,7 +449,7 @@ impl MoveDrag {
     }
 
     /// The pointer, or the finger, is at `at`: the window follows it, unless
-    /// a script holds it (`sol.drag_hold`).
+    /// a script holds it (`drag-hold`).
     pub(crate) fn to(&self, state: &mut Solium, at: Point<f64, Logical>) {
         let Some(moving) = state
             .moves
@@ -412,12 +459,19 @@ impl MoveDrag {
             return;
         };
         moving.at = at;
-        let (held, offset) = (moving.held, moving.offset);
+        let (held, offset, along) = (moving.held, moving.offset, moving.along());
         tell(state, Gesture::Move, &self.window, Phase::Move, at);
         if held {
             return;
         }
-        let location = (at + offset).to_i32_round();
+        // One with a body is in the hand as a body is, and is moved with the
+        // rest of them in the pass that draws it (`Solium::tick_bodies`).
+        // `state::tests::real_client::reflow_on_close::bodies::a_window_let_go_of_goes_on_at_the_speed_of_the_hand`.
+        if !state.bodies.idle() && state.bodies.drags(state.window_id(&self.window)) {
+            state.redraw = true;
+            return;
+        }
+        let location = (along + offset).to_i32_round();
         let was = state.space.element_location(&self.window);
         // Keep the stacking order alone: dragging does not restack.
         state

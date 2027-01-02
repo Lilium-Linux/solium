@@ -11,18 +11,36 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# The two protocols a program moves a pointer and presses keys through
+# (`programs.rs`), at the versions smithay already brings.
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
+wayland-protocols-misc = { version = "0.3", features = ["server"] }
+# Where the shipped files are, as every program of Solium's finds them.
+solium-paths = { path = "../paths" }
+# The server code of river's window management protocols (`src/river/`),
+# generated from their interface in `protocols/`. Already in the lockfile, at
+# this version, through wayland-protocols.
+wayland-scanner = "0.31"
+# Named by that generated code. Both already in the lockfile, at these
+# versions, through smithay.
+wayland-backend = "0.3"
+bitflags = "2"
 # The animation engine, as a crate so that curves can be tested and previewed
 # without a compositor. See crates/animation/preview.
 solium-animation = { path = "../animation" }
+# What moves the bodies a window manager gives its windows (`bodies.rs`): boxes
+# with weight, springs, walls and collisions, tested with no window in sight.
+solium-bodies = { path = "../bodies" }
 
 # The vertex deformations -- genie, and whatever comes after it -- as a crate
 # so an effect is a file with unit tests and a preview slider rather than an
 # arm of an enum in `present.rs`. See crates/effects.
 solium-effects = { path = "../effects" }
 
-# The window arrangements, as a crate so the same code that arranges real
-# windows arranges the boxes in the preview. See crates/layout.
-solium-layout = { path = "../layout" }
+solium-json = { path = "../json" }
+# The window manager protocol: what the compositor says to whichever window
+# manager it started, and hears from it.
+solium-wm-protocol = { path = "../wm-protocol" }
 
 # The lock screen's password check (#281): the protocol the `solium-auth`
 # helper speaks and the zeroised `Secret`, both sides of which live there so
@@ -59,7 +77,14 @@ anyhow = "1"
 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
+
+# `wm.toml`, which says which window manager is started (`src/wm/chosen.rs`):
+# read before any window manager runs, so it cannot be the window manager's
+# own configuration, and TOML because that is what a small file of this kind
+# is expected to be. Only the parser: no serde, no writer. Already in the
+# lockfile, with everything it pulls in, through `pipewire`'s build scripts;
+# MIT OR Apache-2.0.
+toml = { version = "1.2", default-features = false, features = ["std", "parse"] }
 
 # XCursor themes: finding one on the icon search path, following what it
 # inherits, and parsing the files. Smithay ships no loader of its own, so this
@@ -96,6 +121,9 @@ signal-hook-registry = "1.4"
 # lockfile through most of the crates above, and MIT OR Apache-2.0. Tested by
 # `launch::tests::a_spawned_program_holds_no_descriptor_beyond_stdio`.
 libc = "0.2"
+# A gamma table as a DRM blob: its length is the driver's, and the `drm` crate
+# makes blobs only of types whose size it knows when it is compiled.
+drm-ffi = "0.9"
 
 # The desktop folder's live updates (`src/folder.rs`): a thin wrapper over
 # `inotify_init1`/`inotify_add_watch`, ISC. Default features off -- its
@@ -120,6 +148,14 @@ pipewire = "0.10"
 # lockfile with this feature through smithay's `xwayland`, which keeps its own
 # connection private, so this only adds an edge to the graph.
 x11rb = { version = "0.13", default-features = false, features = ["xfixes"] }
+# The client side of `crate::window_scene`: a scene that is an ordinary
+# window is one of a client in this process, so that everything that knows a
+# window knows it. And the real clients of the tests. Both already resolve to
+# these versions with these features, through `wl-probe` and smithay.
+# `staging` is `wp_single_pixel_buffer_v1`, and, with `unstable`, what the
+# tests speak.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 
 [build-dependencies]
 # Qt Quick is hosted in-process, so a small C++ shim is compiled in. See
@@ -128,23 +164,19 @@ cc = "1"
 pkg-config = "0.3"
 
 [dev-dependencies]
-# A real Wayland client, for `state::tests::scale_resend`. `Window` only
-# wraps a real `ToplevelSurface`, and nothing fabricates one except a client
-# actually asking for one over the wire -- `wl-probe` (see its own
-# `Cargo.toml`) exists for the identical reason. Both already resolve to
-# these versions with these features in the lockfile, since `wl-probe`
-# depends on them too; this only adds an edge to a graph that does not change.
-#
-# `staging` because `wp_single_pixel_buffer_v1` (and `xdg_dialog_v1`, which the
-# tests were already using) live there. It was reaching these tests anyway,
-# unified in through smithay's own dependency on the crate; stating it means
-# they compile because they asked for it, not because smithay happens to.
-wayland-client = "0.31"
-#
-# `unstable` for `zwp_idle_inhibit_v1`, which the #54 tests hold a film
-# awake with. Already on for this crate through smithay's own dependency, so,
-# as with `staging`, the lockfile does not change.
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# Lua, for the tests alone: they write rules and settings in it as the Lua
+# window manager does, and run that window manager on a thread. The
+# compositor runs no Lua: an effect is an effect.toml and its shaders, and a
+# window manager is a process of its own
+# (`script::reference::tests::the_compositor_names_nothing_of_the_lua_window_manager`).
+mlua = { version = "0.12.1", features = ["lua54", "vendored"] }
+# And JSON to and from Lua values, which the scenarios read their worlds with.
+solium-json = { path = "../json", features = ["lua"] }
+# The Lua window manager, which a session runs as a program of its own
+# (`solium-lua`). The tests run it on a thread instead, over a socket pair,
+# so each of them crosses the protocol without starting a process: the only
+# place this crate links it.
+solium-lua = { path = "../solium-lua" }
 # The client halves of two wlroots protocols, both for tests. `zwlr_screencopy_v1`
 # is for the test that a capture is refused while the session is locked.
 # `zwlr_layer_shell_v1` gives the #92 tests a bar: maximise fills the work area
@@ -168,4 +200,4 @@ smithay = { version = "0.7", default-features = false, features = ["renderer_tes
 # without a real bus anywhere near them.
 # `session::tests::the_calls_reach_systemd_and_dbus_as_their_methods`, and the
 # stand-in bus of `screensaver::tests`.
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io", "p2p"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io", "p2p", "bus-impl"] }

@@ -1,0 +1,18 @@
+# The fold: the window folded up like a paper screen, its panels turning away
+# from each other until it is edge on and there is nothing of it to see.
+# Geometry in three dimensions, and a frag that lights each panel by how it
+# has turned. Played backwards, the same file unfolds a window.
+api = 2
+duration = 480
+easing = "inOutCubic"
+inputs = ["self"]
+# 48 steps along the way it folds, so 2, 3, 4, 6, 8 and 12 panels have their
+# creases on the grid.
+grid = { along = 48, across = 1 }
+mesh = "fold.vert"
+frag = "fold.frag"
+
+[params]
+panels = { default = 4, min = 1, max = 12, int = true }   # how many it folds into
+spread = { default = 0.6, min = 0, max = 4 }              # how long after the first the last one starts; 0 folds all at once
+shade = { default = 0.45, min = 0, max = 1 }              # how dark a panel gets as it turns from you

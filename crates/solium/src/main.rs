@@ -1,4 +1,5 @@
-//! Solium — a configurable Wayland compositor with Lua scripting and QML scenes.
+//! Solium — a Wayland compositor whose window manager is a program of its
+//! own, in any language, and whose look is QML scenes.
 //!
 //! See `docs/architecture.md`. Layout and presentation are deliberately not in
 //! the protocol handlers; every mode is a transform over window textures.
@@ -14,28 +15,45 @@ mod assets;
 mod auth;
 mod autoreload;
 mod background_effect;
+mod band;
+mod bend;
+mod bodies;
+mod body;
 mod cadence;
+mod calls;
 mod capture;
+mod capture_target;
 mod check;
 mod cli;
 mod clip;
 mod clocks;
+mod colour;
 #[cfg(test)]
 mod commit;
+mod compose;
 mod cursor;
 mod decoration;
 mod dev;
+mod direct;
+mod drag;
 mod drawing;
 mod edge;
 mod effect;
+mod exchange;
 mod explicit_sync;
 mod ext_workspace;
+mod fifo;
 mod files;
+mod flight;
 mod focus;
 mod folder;
+mod frame_clock;
 mod framing;
+mod gamma;
 mod gputime;
 mod group;
+mod handover;
+mod hdr;
 mod icon;
 mod idle;
 mod image_copy;
@@ -46,6 +64,7 @@ mod keyed;
 mod keymap;
 mod launch;
 mod layer;
+mod lent;
 mod lock;
 mod lock_auth;
 mod lock_scene;
@@ -55,6 +74,7 @@ mod models;
 mod monitor;
 mod offscreen;
 mod output_management;
+mod owner;
 mod pacing;
 mod pane;
 mod pass;
@@ -63,18 +83,23 @@ mod pin_cli;
 mod pool;
 mod power;
 mod present;
+mod programs;
 mod qml;
+mod ray;
 mod remains;
 mod render;
 mod resizing;
+mod river;
 mod runs;
 mod scanout;
 #[cfg(test)]
 mod scenario;
+mod scene3d;
 mod screencopy;
 mod screensaver;
 mod script;
 mod scripted;
+mod seats;
 mod services;
 mod session;
 mod shortcuts_inhibit;
@@ -82,17 +107,26 @@ mod signals;
 mod single_pixel;
 mod stack;
 mod state;
+mod stillness;
 mod style;
 mod successor;
 mod surface;
 mod synth;
+mod tearing;
+mod tearing_control;
 mod text_input;
+mod thumbnail;
 mod timers;
 mod toplevels;
+mod transition;
 mod tty;
+mod virtual_monitors;
+mod vrr;
 mod warm;
 mod warp;
+mod window_scene;
 mod winit;
+mod wm;
 mod xwayland;
 
 use std::{io::IsTerminal, path::PathBuf};
@@ -265,7 +299,7 @@ fn main() -> Result<std::process::ExitCode> {
             return Ok(std::process::ExitCode::from(cli::USAGE_ERROR));
         }
     };
-    match command {
+    match &command {
         cli::Command::Help => {
             print!("{}", cli::help());
             return Ok(std::process::ExitCode::SUCCESS);
@@ -278,7 +312,10 @@ fn main() -> Result<std::process::ExitCode> {
         cli::Command::ProbeQmlGpu => qml::renderer::probe_child(),
         // Before logging starts too: nothing it reads is logged, and it
         // starts nothing but the helper.
-        cli::Command::Pin(action) => return Ok(pin_cli::run(action)),
+        cli::Command::Pin(action) => return Ok(pin_cli::run(*action)),
+        // Nor does this: it asks the session that is running and prints what
+        // it answers.
+        cli::Command::Msg(request) => return Ok(calls::run(request)),
         _ => {}
     }
     // On the hardware the screen belongs to the compositor, so anything printed

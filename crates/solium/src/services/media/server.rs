@@ -39,7 +39,10 @@ use super::{
     content,
     model::{Art, Call, Loop, Props, Status},
 };
-use crate::services::notifications::{content::Image, server::lock};
+use crate::{
+    services::notifications::{content::Image, server::lock},
+    stillness::Ringing as _,
+};
 
 /// Every player's name starts with this.
 pub(crate) const PREFIX: &str = "org.mpris.MediaPlayer2.";
@@ -223,6 +226,15 @@ impl Registry {
                 pending.values.insert((interface, name), None);
             }
         }
+        // A player may come up stopped, with no track, and then tell of its
+        // track alone: what it does with it is asked.
+        // `tests::bus::a_player_already_on_the_bus_is_found_read_and_followed`.
+        if pending.values.contains_key(&(PLAYER, "Metadata")) {
+            pending
+                .values
+                .entry((PLAYER, "PlaybackStatus"))
+                .or_insert(None);
+        }
         let grew = pending.values.len() + usize::from(pending.seeked.is_some()) > before;
         if queue && !grew {
             // Nothing this reader follows: nothing to read.
@@ -376,7 +388,7 @@ fn run(
         Ok(connection) => connection,
         Err(err) => {
             tracing::warn!(?err, bus = address, "no session bus: no media");
-            let _ = facts.send(Fact::Down);
+            let _ = facts.send_and_ring(Fact::Down);
             return;
         }
     };
@@ -393,7 +405,7 @@ fn run(
         tracing::warn!(?err, "MPRIS: the session bus refused this");
         let _ = connection.close();
     }
-    let _ = facts.send(Fact::Down);
+    let _ = facts.send_and_ring(Fact::Down);
 }
 
 fn follow(
@@ -532,7 +544,7 @@ fn appeared_or_left(
         // Told while the registry is held, so a read of it the reader is
         // finishing reaches the loop before this, never after.
         if registry.remove(name) {
-            let _ = facts.send(Fact::Gone {
+            let _ = facts.send_and_ring(Fact::Gone {
                 key: name.to_owned(),
             });
         }
@@ -545,7 +557,7 @@ fn appeared_or_left(
             });
         }
         Added::Moved => {
-            let _ = facts.send(Fact::Gone {
+            let _ = facts.send_and_ring(Fact::Gone {
                 key: name.to_owned(),
             });
             let _ = work.try_send(Work::Read {
@@ -807,6 +819,22 @@ fn spawn_reader(
         .map_err(|err| zbus::Error::Failure(format!("no reader thread: {err}")))
 }
 
+/// The process behind a name on the bus, for the windows that are its.
+fn process(connection: &zbus::blocking::Connection, owner: &str) -> Option<u32> {
+    connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &owner,
+        )
+        .ok()?
+        .body()
+        .deserialize()
+        .ok()
+}
+
 /// What is waiting for `key` read, or the whole player when it has not been
 /// read from its owner yet, and told to the loop. False once the loop is
 /// gone.
@@ -850,7 +878,7 @@ fn read(
                         if registry.holds(key, &owner) {
                             registry.remove(key);
                             return facts
-                                .send(Fact::Gone {
+                                .send_and_ring(Fact::Gone {
                                     key: key.to_owned(),
                                 })
                                 .is_ok();
@@ -864,6 +892,9 @@ fn read(
                 }
             }
         }
+        player.props.family = process(connection, &owner)
+            .map(crate::state::ancestry)
+            .unwrap_or_default();
         effects.art = true;
     } else {
         for ((interface, name), value) in pending.values {
@@ -919,7 +950,7 @@ fn read(
     if !registry.holds(key, &owner) {
         return true;
     }
-    facts.send(fact).is_ok()
+    facts.send_and_ring(fact).is_ok()
 }
 
 fn spawn_caller(

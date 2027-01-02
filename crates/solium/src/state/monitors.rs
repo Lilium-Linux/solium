@@ -67,7 +67,7 @@ impl Solium {
     /// The monitor the user is working on.
     ///
     /// **The one the pointer is on.** One rule, and it needs no state: a new
-    /// window opens where you are looking, `sol.monitor()` means the screen in
+    /// window opens where you are looking, the `monitors` change means the screen in
     /// front of you, and there is nothing to get out of step.
     ///
     /// The alternative — the focused window's monitor — sounds more careful and
@@ -125,6 +125,10 @@ impl Solium {
                     .find(|output| output.name() == name)
                     .cloned()
             })
+            // One with a display behind it before one without: a virtual
+            // monitor that outlives the real ones' going and coming back is
+            // the first there is, and no less in the way for it.
+            .or_else(|| self.displays().next().cloned())
             .or_else(|| self.space.outputs().next().cloned())
     }
 
@@ -274,9 +278,13 @@ impl Solium {
         // `super+shift+r` can change a scale without ending the session.
         self.scale_outputs();
 
-        let monitors: Vec<_> = self
-            .space
-            .outputs()
+        // Those with no display behind them last, so one the configuration
+        // does not place goes to the right of the real ones, whichever came
+        // first (`tests::real_client::virtual_monitors::one_comes_up_beside_the_real_ones`).
+        let mut outputs: Vec<Output> = self.space.outputs().cloned().collect();
+        outputs.sort_by_key(|output| self.is_virtual(output));
+        let monitors: Vec<_> = outputs
+            .iter()
             .map(|output| {
                 let size = output
                     .current_mode()
@@ -310,7 +318,6 @@ impl Solium {
                 "could not be placed beside what it names -- put it at the right-hand end"
             );
         }
-        let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         for (output, at) in outputs.iter().zip(layout.at) {
             // Clients are told where it is, as well as the space. Mapping an
             // output into the space moves it there and nowhere else:
@@ -424,10 +431,15 @@ impl Solium {
     /// differs between the two callers, and that part is not shared -- see
     /// `resend_fractional_scale`'s own doc comment for why.
     pub(super) fn fractional_scale_for(&self, surface: &WlSurface) -> f64 {
-        self.window_for(surface)
+        let window = self.window_for(surface);
+        // And as much more as it is seen near in three dimensions
+        // (`effects.detail`).
+        let near = window.as_ref().map_or(1.0, |window| self.detail_of(window));
+        window
             .and_then(|window| self.space.outputs_for_element(&window).first().cloned())
             .or_else(|| self.active_output())
             .map_or(1.0, |output| output.current_scale().fractional_scale())
+            * near
     }
 
     /// Arrange anchored surfaces on every monitor.
@@ -514,19 +526,70 @@ impl Solium {
     /// `startup` and a `changed` means a script cannot handle one and forget
     /// the other.
     pub(crate) fn monitors_ready(&mut self) {
+        self.virtual_monitors_ready();
         self.settle_monitors();
     }
 
     /// The monitors changed size without one coming or going, as the nested
     /// window's do when it is resized: everything a hotplug does, the
     /// scripts' `monitors` event among it, since a configuration that placed
-    /// a surface on a rectangle it read from `sol.monitors()` would otherwise
+    /// a surface on a rectangle it read from `monitors` would otherwise
     /// keep the old one, off the screen (#376). Places them again, and gives
     /// every surface an instance on each monitor it now covers.
     /// `tests::a_resized_monitor_tells_the_scripts_its_new_size`,
     /// `tests::real_client::a_resize_that_brings_a_monitor_under_a_surface_gives_it_an_instance_there`.
     pub(crate) fn outputs_resized(&mut self) {
         self.settle_monitors();
+    }
+
+    /// A monitor has gone: taken from the clients, then from the space. Both
+    /// backends' half of an unplug; [`Self::settle_monitors`] follows.
+    ///
+    /// **Every surface leaves it before its global goes** (#446). A client
+    /// told of the global first lets go of its `wl_output`, and a `leave`
+    /// sent after that names nothing: kitty exited on it, with every shell
+    /// in it, when a screen slept.
+    ///
+    /// The global is only disabled, so a client that binds it before it has
+    /// read that it went is not killed for it; the ones disabled by an
+    /// earlier unplug, long read by now, are freed.
+    /// `tests::real_client::lock_focus::every_surface_leaves_a_monitor_before_its_global_goes`.
+    pub(crate) fn monitor_gone(
+        &mut self,
+        output: &Output,
+        global: smithay::reexports::wayland_server::backend::GlobalId,
+    ) {
+        use smithay::desktop::space::SpaceElement;
+        use smithay::desktop::utils::with_surfaces_surface_tree;
+        for window in self
+            .panes
+            .iter()
+            .filter_map(crate::pane::Pane::client)
+            .chain(self.space.elements())
+        {
+            // Through the window, which else remembers it was on this monitor
+            // and has its surfaces enter it once more before the space says
+            // it has gone.
+            SpaceElement::output_leave(window, output);
+        }
+        for layer in smithay::desktop::layer_map_for_output(output).layers() {
+            layer.with_surfaces(|surface, _| output.leave(surface));
+        }
+        for surface in self.lock.iter().flat_map(crate::lock::Lock::surfaces) {
+            with_surfaces_surface_tree(surface.wl_surface(), |surface, _| output.leave(surface));
+        }
+        let now = self.clock.now();
+        self.globals_gone.retain(|(at, old)| {
+            let held = now.saturating_sub(*at) < std::time::Duration::from_secs(5);
+            if !held {
+                self.display_handle.remove_global::<Self>(old.clone());
+            }
+            held
+        });
+        self.display_handle.disable_global::<Self>(global.clone());
+        self.globals_gone.push((now, global));
+        crate::layer::close_all(output);
+        self.space.unmap_output(output);
     }
 
     pub(crate) fn settle_monitors(&mut self) {
@@ -537,7 +600,7 @@ impl Solium {
         self.settle_power();
         self.rescue_offscreen();
         // Held as one dispatch, as a reload holds its handlers, so a
-        // `sol.monitors{}` in a `monitors` handler places no surface before
+        // `monitors{}` in a `monitors` handler places no surface before
         // the `layout` handlers have run too: they are placed once, below.
         // `a_hotplug_whose_handler_rearranges_the_monitors_places_the_surfaces_once`.
         self.dispatching += 1;
@@ -552,7 +615,7 @@ impl Solium {
         // And the native lock's, if it is held: a monitor that arrived shows
         // its scene, or the fallback, from its first frame.
         self.sync_lock_scenes();
-        // And what the held handlers' `sol.act`s came to, which no dispatch
+        // And what the held handlers' `act`s came to, which no dispatch
         // inside the hold could tell
         // (`a_sol_act_in_a_hotplugs_handler_hears_done_in_the_hotplugs_dispatch`).
         self.tell_settled_attempts();

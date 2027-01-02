@@ -23,7 +23,7 @@ impl Solium {
     ///
     /// A layer's `Solium.send("close" | "maximize" | "minimize")` is the
     /// built-in action, as its `action` property is; any other name goes to
-    /// Lua as `sol.on("frame", id, name, data)`, in the order the layers sent
+    /// Lua as `frame-action`, in the order the layers sent
     /// them.
     /// `tests::real_client::reflow_on_close::frames::a_frame_sends_a_named_action_with_its_data_to_lua`.
     ///
@@ -109,8 +109,8 @@ impl Solium {
         self.settle_scenes_once_dispatched();
     }
 
-    /// Tell the scripts a frame sent something: `sol.on("frame", id, name,
-    /// data)`.
+    /// Tell the window manager a frame sent something: the `frame-action`
+    /// event.
     fn trigger_frame(&mut self, pane: PaneId, name: &str, data: &Json) {
         let snapshot = self.snapshot();
         let Some(mut scripts) = self.scripts.take() else {
@@ -235,7 +235,7 @@ impl Solium {
     }
 
     /// Whether a pane is held in a size: in a layout's tile, or maximised.
-    fn held_in_a_size(pane: &Pane) -> bool {
+    pub(super) fn held_in_a_size(pane: &Pane) -> bool {
         pane.placed().is_some() || pane.client().is_some_and(over_the_arrangement)
     }
 
@@ -252,7 +252,6 @@ impl Solium {
         // floating, and a frame kept at that size put the window back to it
         // once the bar had folded (#431).
         let outer = self.asked_outer(pane);
-        let geometry = self.pane_geometry(pane);
         let slot = pane.slot();
         let held = Self::held_in_a_size(pane);
         let window = pane.client().cloned();
@@ -275,42 +274,65 @@ impl Solium {
             return;
         };
         if held {
-            // The pane stays; the client is what is left of it under the
-            // taller frame, held there until it is told.
-            let client = inner(outer, self.insets_of(id));
-            if let Some(pane) = self.panes.get_mut(id) {
-                pane.set_slot(client);
-            }
-            self.relocate(&window, client.loc);
-            // Held again at every step, so the hold's patience runs from the
-            // last one: never out while the frame is still moving, and out
-            // `resize.patience` after it stops being followed at all -- a
-            // style switched to none part of the way -- where the client's
-            // own size wins, as at the end of any change.
-            self.hold_for_answer(id, &window, now, now);
+            self.fit_under_frame(id, &window, outer, now);
         } else {
-            // The client keeps its size and moves down by what the frame
-            // took. The slot too, which a drag on the window's edge holds.
-            let by = wanted - was;
-            let to: Point<i32, Logical> = (geometry.loc.x, geometry.loc.y + by).into();
-            if let Some(pane) = self.panes.get_mut(id) {
-                pane.set_slot(Rectangle::new(
-                    (slot.loc.x, slot.loc.y + by).into(),
-                    slot.size,
-                ));
-            }
-            self.relocate(&window, to);
-            // A glide it is on was aimed at the rectangle it had (#438).
-            if let Some(pane) = self.panes.get(id) {
-                crate::present::reaim(pane, self.pane_outer(pane), now);
-            }
-            // An X11 client is told where it is; a Wayland one never is.
-            if let Some(x11) = window.x11_surface()
-                && !x11.is_override_redirect()
-                && let Err(err) = x11.configure(Some(Rectangle::new(to, window.geometry().size)))
-            {
-                tracing::warn!(?err, "could not move an X11 window under its frame");
-            }
+            self.shift_client(id, wanted - was, now);
+        }
+    }
+
+    /// A window held in a size whose frame has just changed what it reserves:
+    /// the pane stays in `outer`, and the client is what is left of it under
+    /// the frame, held there until it is told ([`Self::configure_grown`]).
+    pub(super) fn fit_under_frame(
+        &mut self,
+        id: PaneId,
+        window: &Window,
+        outer: Rectangle<i32, Logical>,
+        now: Duration,
+    ) {
+        let client = inner(outer, self.insets_of(id));
+        if let Some(pane) = self.panes.get_mut(id) {
+            pane.set_slot(client);
+        }
+        self.relocate(window, client.loc);
+        // Held again at every step, so the hold's patience runs from the
+        // last one: never out while the frame is still moving, and out
+        // `resize.patience` after it stops being followed at all -- a
+        // style switched to none part of the way -- where the client's
+        // own size wins, as at the end of any change.
+        self.hold_for_answer(id, window, now, now);
+    }
+
+    /// Move a window's client down by `by` under its frame, at the size it
+    /// has. The slot too, which a drag on the window's edge holds.
+    pub(super) fn shift_client(&mut self, id: PaneId, by: i32, now: Duration) {
+        let Some(pane) = self.panes.get(id) else {
+            return;
+        };
+        let Some(window) = pane.client().cloned() else {
+            return;
+        };
+        let slot = pane.slot();
+        // The client's own place, which no frame's insets are part of.
+        let at = self.pane_geometry(pane).loc;
+        let to: Point<i32, Logical> = (at.x, at.y + by).into();
+        if let Some(pane) = self.panes.get_mut(id) {
+            pane.set_slot(Rectangle::new(
+                (slot.loc.x, slot.loc.y + by).into(),
+                slot.size,
+            ));
+        }
+        self.relocate(&window, to);
+        // A glide it is on was aimed at the rectangle it had (#438).
+        if let Some(pane) = self.panes.get(id) {
+            crate::present::reaim(pane, self.pane_outer(pane), now);
+        }
+        // An X11 client is told where it is; a Wayland one never is.
+        if let Some(x11) = window.x11_surface()
+            && !x11.is_override_redirect()
+            && let Err(err) = x11.configure(Some(Rectangle::new(to, window.geometry().size)))
+        {
+            tracing::warn!(?err, "could not move an X11 window under its frame");
         }
     }
 

@@ -1,7 +1,7 @@
 //! Effect rules (\[16\] §1): which effect goes in which slot of which part,
 //! for which windows or surfaces. Pure: nothing here draws or binds.
 //!
-//! A rule is read whole from a [`Tree`], its list part and its named keys
+//! A rule is read whole from a [`Doc`], its list part and its named keys
 //! together, and a broken one is refused with its number, its key and, for a
 //! part or a slot, what was probably meant (Ruling 13).
 //! `tests::an_unknown_part_is_refused_with_its_rule_number_and_a_suggestion`.
@@ -13,20 +13,13 @@
 //! `tests::a_users_rule_beats_the_styles`,
 //! `tests::tiers_follow_what_the_plan_reads_and_the_source`.
 
+/// A string match, one answer for these rules and a window manager's own.
+/// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
+pub(crate) use solium_effects::matching::Glob;
 use solium_effects::spec::Value;
 use solium_effects::stage::Reads;
 
-use crate::effect::tree::Tree;
-
-/// A string match: exact, `*`, or a prefix ending in `*`; no Lua patterns,
-/// which could not be evaluated per frame in Rust (Ruling 13).
-/// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Glob {
-    Any,
-    Exact(String),
-    Prefix(String),
-}
+use crate::script::{Doc, DocTable};
 
 /// Where an effect is drawn (Ruling 15). `part = "output"` is no variant: it
 /// is refused until X4.2 adds it.
@@ -38,8 +31,15 @@ pub(crate) enum Part {
     Popup,
     Layer(String),
     Region(String),
+    /// An item of a hosted scene, by the name its scene gives it
+    /// (`Solium.region`), in the surfaces and on the monitors its `match`
+    /// takes.
+    /// `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+    Hosted(Glob),
     Surface(String),
     LayerShell(Glob),
+    /// What a drag and drop carries (`crate::drag`).
+    Drag,
 }
 
 /// What a part belongs to, which decides the match keys a rule for it may
@@ -47,8 +47,11 @@ pub(crate) enum Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Family {
     Window,
+    /// An item of a hosted scene.
+    Hosted,
     Surface,
     LayerShell,
+    Drag,
 }
 
 /// Where around a part an effect sits: below it, above it, or in its place.
@@ -102,6 +105,11 @@ pub(crate) struct Match {
     pub(crate) focused: Option<bool>,
     pub(crate) fullscreen: Option<bool>,
     pub(crate) maximized: Option<bool>,
+    /// Whether no layout holds the window in a tile, and whether it is drawn
+    /// in one now (#234): a frame's own `floating` and `tiled`.
+    /// `tests::a_windows_layout_state_is_matched`.
+    pub(crate) floating: Option<bool>,
+    pub(crate) tiled: Option<bool>,
     pub(crate) monitor: Option<Glob>,
     pub(crate) style: Option<Glob>,
     /// Whether the window's application draws its own titlebar, and its frame
@@ -112,8 +120,14 @@ pub(crate) struct Match {
     pub(crate) blur_region: Option<bool>,
     pub(crate) surface: Option<Glob>,
     pub(crate) layer_shell: Option<Glob>,
+    /// What a drag is doing, `crate::drag::State`'s name for it, and what
+    /// would be done with what it carries.
+    pub(crate) state: Option<Glob>,
+    pub(crate) action: Option<Glob>,
+    /// A type what is dragged is offered as: any one of them.
+    pub(crate) mime: Option<Glob>,
     /// `values = { key = value }`: what the configuration handed the window
-    /// with `sol.frame(id, { ... })`, each key given equal to the value
+    /// with `frame-values(id, { ... })`, each key given equal to the value
     /// given, and `false` matching a key never handed too (#454). The
     /// configuration's own way to tag a window for a rule, a snapped one say,
     /// with no word of it in the compositor.
@@ -268,85 +282,63 @@ pub(crate) struct RuleError {
 
 /// The parts a word names whole, and the kinds of part a name follows.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-const PARTS: [&str; 4] = ["pane", "client", "popup", "region:titlebar"];
+const PARTS: [&str; 5] = ["pane", "client", "popup", "drag", "region:titlebar"];
 const KINDS: [&str; 4] = ["layer", "region", "surface", "layer_shell"];
-const PART_LIST: &str =
-    "pane, client, popup, layer:<name>, region:titlebar, surface:<name> or layer_shell:<namespace>";
+const PART_LIST: &str = "pane, client, popup, drag, layer:<name>, region:titlebar, region:<name>, surface:<name> or layer_shell:<namespace>";
 const SLOTS: [&str; 3] = ["behind", "front", "replace"];
 const KEYS: [&str; 9] = [
     "match", "part", "slot", "effect", "source", "mask", "memo", "cut", "fade",
 ];
 const FADE_KEYS: [&str; 2] = ["duration", "easing"];
 const CUTS: [&str; 2] = ["below", "background"];
-const WINDOW_KEYS: [&str; 10] = [
+const WINDOW_KEYS: [&str; 12] = [
     "app_id",
     "title",
     "focused",
     "fullscreen",
     "maximized",
+    "floating",
+    "tiled",
     "monitor",
     "style",
     "client_side",
     "blur_region",
     "values",
 ];
-const MATCH_KEYS: [&str; 12] = [
+const MATCH_KEYS: [&str; 17] = [
     "blur_region",
     "app_id",
     "title",
     "focused",
     "fullscreen",
     "maximized",
+    "floating",
+    "tiled",
     "monitor",
     "style",
     "client_side",
     "values",
     "surface",
     "layer_shell",
+    "state",
+    "action",
+    "mime",
 ];
+/// What a hosted scene's region is matched by: its surface, its monitor, and
+/// whether a window fills that monitor.
+/// `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+const HOSTED_KEYS: [&str; 3] = ["surface", "monitor", "fullscreen"];
 const SOURCES: [&str; 4] = ["xray", "live", "auto", "self"];
 const MASKS: [&str; 3] = ["shape", "alpha", "region"];
-const NO_EFFECT: &str = "`effect` names no effect: give its name, a link such as { \"blur\", passes = 3 }, a chain of links, or false to empty the slot";
-const NOT_A_LINK: &str = "a chain is a list of links, each a name or { \"name\", params }";
+const NO_EFFECT: &str = "`effect` names no effect: give its name, a link such as { \"blur\", passes = 3 } or { effect = \"blur\", passes = 3 }, a chain of links, or false to empty the slot";
+const NOT_A_LINK: &str = "a chain is a list of links, each a name, { \"name\", params } or { effect = \"name\", params }";
 
 /// What `nearest` found among `among`, as the end of a message.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-fn meant(word: &str, among: &[&str]) -> String {
+pub(super) fn meant(word: &str, among: &[&str]) -> String {
     solium_effects::spec::nearest(word, among)
         .map(|meant| format!("; did you mean `{meant}`?"))
         .unwrap_or_default()
-}
-
-/// `*` ends a prefix and appears nowhere else (Ruling 13).
-/// `tests::a_broken_rule_is_refused_at_its_key`.
-fn glob_word(text: &str) -> Result<Glob, String> {
-    if text.trim_end_matches('*').contains('*') || text.ends_with("**") {
-        return Err(format!(
-            "`{text}`: `*` only ends a prefix, such as `org.gnome.*`; there are no other patterns"
-        ));
-    }
-    Ok(Glob::parse(text))
-}
-
-impl Glob {
-    /// Exact, `*`, or a prefix ending in `*` (Ruling 13).
-    /// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-    pub(crate) fn parse(text: &str) -> Self {
-        match text.strip_suffix('*') {
-            Some("") => Self::Any,
-            Some(prefix) => Self::Prefix(prefix.to_owned()),
-            None => Self::Exact(text.to_owned()),
-        }
-    }
-
-    /// `tests::match_star_matches_everything_and_a_trailing_star_is_a_prefix`.
-    pub(crate) fn matches(&self, value: &str) -> bool {
-        match self {
-            Self::Any => true,
-            Self::Exact(exact) => value == exact,
-            Self::Prefix(prefix) => value.starts_with(prefix.as_str()),
-        }
-    }
 }
 
 impl Part {
@@ -357,6 +349,7 @@ impl Part {
             "pane" => return Ok(Self::Pane),
             "client" => return Ok(Self::Client),
             "popup" => return Ok(Self::Popup),
+            "drag" => return Ok(Self::Drag),
             "output" => return Err("`part = \"output\"` arrives with X4.2 (FX6)".to_owned()),
             _ => {}
         }
@@ -380,13 +373,9 @@ impl Part {
         Ok(match kind {
             "layer" => Self::Layer(name.to_owned()),
             "region" if name == "titlebar" => Self::Region(name.to_owned()),
-            "region" => {
-                return Err(format!(
-                    "`region:{name}`: regions other than the titlebar arrive with P15's Solium.region"
-                ));
-            }
+            "region" => Self::Hosted(Glob::word(name)?),
             "surface" => Self::Surface(name.to_owned()),
-            _ => Self::LayerShell(glob_word(name)?),
+            _ => Self::LayerShell(Glob::word(name)?),
         })
     }
 
@@ -399,11 +388,13 @@ impl Part {
         match (self, part) {
             (Self::Pane, PartRef::Pane)
             | (Self::Client, PartRef::Client)
-            | (Self::Popup, PartRef::Popup) => true,
+            | (Self::Popup, PartRef::Popup)
+            | (Self::Drag, PartRef::Drag) => true,
             (Self::Layer(name), PartRef::Layer(named))
             | (Self::Region(name), PartRef::Region(named))
             | (Self::Surface(name), PartRef::Surface(named)) => name == named,
-            (Self::LayerShell(glob), PartRef::LayerShell(namespace)) => glob.matches(namespace),
+            (Self::LayerShell(glob), PartRef::LayerShell(named))
+            | (Self::Hosted(glob), PartRef::Hosted(named)) => glob.matches(named),
             _ => false,
         }
     }
@@ -414,8 +405,10 @@ impl Part {
             Self::Pane | Self::Client | Self::Popup | Self::Layer(_) | Self::Region(_) => {
                 Family::Window
             }
+            Self::Hosted(_) => Family::Hosted,
             Self::Surface(_) => Family::Surface,
             Self::LayerShell(_) => Family::LayerShell,
+            Self::Drag => Family::Drag,
         }
     }
 }
@@ -423,7 +416,7 @@ impl Part {
 /// Parse a list of rules. Every error is collected, each with its rule number
 /// (counting from 1, as Lua does) and its key.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-pub(crate) fn parse(rules: &Tree) -> Result<Vec<Rule>, Vec<RuleError>> {
+pub(crate) fn parse(rules: &Doc) -> Result<Vec<Rule>, Vec<RuleError>> {
     let mut read = Vec::new();
     let mut errors = Vec::new();
     for (index, each) in rules.list().iter().enumerate() {
@@ -447,8 +440,8 @@ type Refused = (&'static str, String);
 
 /// One rule, or the key it is refused at and why.
 /// `tests::a_broken_rule_is_refused_at_its_key`.
-fn rule(each: &Tree) -> Result<Rule, Refused> {
-    let Tree::Table { list, fields } = each else {
+fn rule(each: &Doc) -> Result<Rule, Refused> {
+    let Doc::Table(DocTable { list, fields, .. }) = each else {
         return Err((
             "rule",
             "a rule is a table: { match = …, part = …, slot = …, effect = … }".to_owned(),
@@ -482,12 +475,12 @@ fn rule(each: &Tree) -> Result<Rule, Refused> {
     let needs = |key: &'static str, what: &str| (key, format!("a rule needs `{key}`: {what}"));
     let part = match each.field("part") {
         None => return Err(needs("part", PART_LIST)),
-        Some(Tree::Text(text)) => Part::parse(text).map_err(|message| ("part", message))?,
+        Some(Doc::Text(text)) => Part::parse(text).map_err(|message| ("part", message))?,
         Some(_) => return Err(("part", format!("`part` is a word: {PART_LIST}"))),
     };
     let slot = match each.field("slot") {
         None => return Err(needs("slot", "behind, front or replace")),
-        Some(Tree::Text(text)) => match text.as_str() {
+        Some(Doc::Text(text)) => match text.as_str() {
             "behind" => Slot::Behind,
             "front" => Slot::Front,
             "replace" => Slot::Replace,
@@ -503,6 +496,14 @@ fn rule(each: &Tree) -> Result<Rule, Refused> {
         },
         Some(_) => return Err(("slot", "`slot` is behind, front or replace".to_owned())),
     };
+    // Its scene is one picture, the item's pixels among the rest.
+    // `tests::a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor`.
+    if slot == Slot::Replace && matches!(part, Part::Hosted(_)) {
+        return Err((
+            "slot",
+            "a scene draws its region itself: `slot` is behind or front".to_owned(),
+        ));
+    }
     let matches = match each.field("match") {
         None => {
             return Err(needs(
@@ -533,10 +534,10 @@ fn rule(each: &Tree) -> Result<Rule, Refused> {
     };
     let mask = match each.field("mask") {
         None => MaskKind::Shape,
-        Some(Tree::Text(text)) if text == "shape" => MaskKind::Shape,
-        Some(Tree::Text(text)) if text == "alpha" => MaskKind::Alpha,
-        Some(Tree::Text(text)) if text == "region" => MaskKind::Region,
-        Some(Tree::Text(text)) => {
+        Some(Doc::Text(text)) if text == "shape" => MaskKind::Shape,
+        Some(Doc::Text(text)) if text == "alpha" => MaskKind::Alpha,
+        Some(Doc::Text(text)) if text == "region" => MaskKind::Region,
+        Some(Doc::Text(text)) => {
             return Err((
                 "mask",
                 format!(
@@ -563,14 +564,14 @@ fn rule(each: &Tree) -> Result<Rule, Refused> {
     // configurable). `tests::rules_read_memo_and_cut`.
     let memo = match each.field("memo") {
         None => true,
-        Some(Tree::Bool(memo)) => *memo,
+        Some(Doc::Bool(memo)) => *memo,
         Some(_) => return Err(("memo", "`memo` is true or false".to_owned())),
     };
     let cut = match each.field("cut") {
         None => CutChoice::Below,
-        Some(Tree::Text(text)) if text == "below" => CutChoice::Below,
-        Some(Tree::Text(text)) if text == "background" => CutChoice::Background,
-        Some(Tree::Text(text)) => {
+        Some(Doc::Text(text)) if text == "below" => CutChoice::Below,
+        Some(Doc::Text(text)) if text == "background" => CutChoice::Background,
+        Some(Doc::Text(text)) => {
             return Err((
                 "cut",
                 format!(
@@ -601,12 +602,13 @@ fn rule(each: &Tree) -> Result<Rule, Refused> {
 }
 
 /// `fade`: `{ duration = <ms>, easing = "<curve>" }`, the curve `outCubic`
-/// when not given; `false` is none. `tests::rules_read_fade`.
-fn read_fade(fade: &Tree) -> Result<Option<Fade>, String> {
+/// when not given, or four numbers, a cubic bezier's control points as
+/// an animation's `easing` takes them; `false` is none. `tests::rules_read_fade`.
+pub(crate) fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
     const SHAPE: &str = "`fade` is { duration = <ms>, easing = \"<curve>\" }, or false";
     let fields = match fade {
-        Tree::Bool(false) => return Ok(None),
-        Tree::Table { list, fields } if list.is_empty() => fields,
+        Doc::Bool(false) => return Ok(None),
+        Doc::Table(DocTable { list, fields, .. }) if list.is_empty() => fields,
         _ => return Err(SHAPE.to_owned()),
     };
     if let Some(key) = fields.keys().find(|key| !FADE_KEYS.contains(&key.as_str())) {
@@ -617,9 +619,9 @@ fn read_fade(fade: &Tree) -> Result<Option<Fade>, String> {
     }
     let ms = match fields.get("duration") {
         None => return Err(format!("`fade` needs `duration`: {SHAPE}")),
-        Some(Tree::Number(number)) => *number,
+        Some(Doc::Num(number)) => *number,
         #[expect(clippy::cast_precision_loss, reason = "milliseconds, far below 2^52")]
-        Some(Tree::Int(int)) => *int as f64,
+        Some(Doc::Int(int)) => *int as f64,
         Some(_) => f64::NAN,
     };
     if !(0.0..=FADE_MAX_MS).contains(&ms) {
@@ -629,7 +631,7 @@ fn read_fade(fade: &Tree) -> Result<Option<Fade>, String> {
     }
     let curve = match fields.get("easing") {
         None => solium_animation::Curve::OutCubic,
-        Some(Tree::Text(name)) => solium_animation::Curve::from_name(name).ok_or_else(|| {
+        Some(Doc::Text(name)) => solium_animation::Curve::from_name(name).ok_or_else(|| {
             let names: Vec<&str> = solium_animation::Curve::all()
                 .iter()
                 .map(|(name, _)| *name)
@@ -640,7 +642,8 @@ fn read_fade(fade: &Tree) -> Result<Option<Fade>, String> {
                 meant(name, &names)
             )
         })?,
-        Some(_) => return Err("`fade.easing` is a curve's name, such as \"outCubic\"".to_owned()),
+        Some(Doc::Table(DocTable { list, fields, .. })) if fields.is_empty() => read_bezier(list)?,
+        Some(_) => return Err(EASING_SHAPE.to_owned()),
     };
     Ok(Some(Fade {
         duration: std::time::Duration::from_secs_f64(ms / 1000.0),
@@ -648,21 +651,54 @@ fn read_fade(fade: &Tree) -> Result<Option<Fade>, String> {
     }))
 }
 
+/// What `fade.easing` may be, for an error.
+const EASING_SHAPE: &str = "`fade.easing` is a curve's name, such as \"outCubic\", or a cubic \
+     bezier's four numbers, such as { 0.2, 0, 0, 1 }";
+
+/// The four control-point numbers of a cubic bezier, `x1` and `x2` held
+/// within 0 to 1 as an animation's are: outside it time would run backwards.
+/// `tests::rules_read_fade`.
+fn read_bezier(points: &[Doc]) -> Result<solium_animation::Curve, String> {
+    let numbers = points
+        .iter()
+        .map(|point| match point {
+            Doc::Num(number) => Some(*number),
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a control point, far below 2^52"
+            )]
+            Doc::Int(int) => Some(*int as f64),
+            _ => None,
+        })
+        .collect::<Option<Vec<f64>>>();
+    let Some([x1, y1, x2, y2]) = numbers.as_deref() else {
+        return Err(EASING_SHAPE.to_owned());
+    };
+    Ok(solium_animation::Curve::Bezier {
+        x1: x1.clamp(0.0, 1.0),
+        y1: *y1,
+        x2: x2.clamp(0.0, 1.0),
+        y2: *y2,
+    })
+}
+
 /// `match`: `"*"`, or a table of the keys the part's family has.
 /// `tests::every_match_key_is_read_for_its_family`.
-fn read_match(matched: &Tree, part: &Part) -> Result<Match, String> {
+pub(super) fn read_match(matched: &Doc, part: &Part) -> Result<Match, String> {
     let fields = match matched {
-        Tree::Text(text) if text == "*" => return Ok(Match::default()),
-        Tree::Table { list, fields } if list.is_empty() => fields,
-        Tree::Table { .. } => {
+        Doc::Text(text) if text == "*" => return Ok(Match::default()),
+        Doc::Table(DocTable { list, fields, .. }) if list.is_empty() => fields,
+        Doc::Table(_) => {
             return Err("`match` takes named keys, such as { app_id = \"mpv\" }".to_owned());
         }
         _ => return Err("`match` is \"*\" or a table such as { app_id = \"mpv\" }".to_owned()),
     };
     let (family_keys, whose): (&[&str], &str) = match part.family() {
         Family::Window => (&WINDOW_KEYS, "a window's"),
+        Family::Hosted => (&HOSTED_KEYS, "a scene's region's"),
         Family::Surface => (&["surface"], "a scripted surface's"),
         Family::LayerShell => (&["layer_shell", "blur_region"], "a layer surface's"),
+        Family::Drag => (&["state", "action", "mime", "monitor"], "a drag's"),
     };
     let mut read = Match::default();
     for (key, value) in fields {
@@ -679,14 +715,17 @@ fn read_match(matched: &Tree, part: &Part) -> Result<Match, String> {
                 family_keys.join(", ")
             ));
         }
-        if let "focused" | "fullscreen" | "maximized" | "client_side" | "blur_region" = key.as_str()
+        if let "focused" | "fullscreen" | "maximized" | "floating" | "tiled" | "client_side"
+        | "blur_region" = key.as_str()
         {
-            let Tree::Bool(yes) = value else {
+            let Doc::Bool(yes) = value else {
                 return Err(format!("`{key}` is true or false"));
             };
             match key.as_str() {
                 "focused" => read.focused = Some(*yes),
                 "fullscreen" => read.fullscreen = Some(*yes),
+                "floating" => read.floating = Some(*yes),
+                "tiled" => read.tiled = Some(*yes),
                 "client_side" => read.client_side = Some(*yes),
                 "blur_region" => read.blur_region = Some(*yes),
                 _ => read.maximized = Some(*yes),
@@ -697,7 +736,7 @@ fn read_match(matched: &Tree, part: &Part) -> Result<Match, String> {
             read.values = read_values(value)?;
             continue;
         }
-        let Tree::Text(text) = value else {
+        let Doc::Text(text) = value else {
             return Err(format!(
                 "`{key}` is a word: exact, \"*\", or a prefix ending in `*`"
             ));
@@ -707,25 +746,50 @@ fn read_match(matched: &Tree, part: &Part) -> Result<Match, String> {
                 "`{text}`: matching a plane (`shell/dock`) arrives with P8"
             ));
         }
-        let glob = Some(glob_word(text)?);
+        let glob = Some(Glob::word(text)?);
         match key.as_str() {
             "app_id" => read.app_id = glob,
             "title" => read.title = glob,
             "monitor" => read.monitor = glob,
             "style" => read.style = glob,
             "surface" => read.surface = glob,
+            "state" => read.state = named(text, glob, &DRAG_STATES)?,
+            "action" => read.action = named(text, glob, &DRAG_ACTIONS)?,
+            "mime" => read.mime = glob,
             _ => read.layer_shell = glob,
         }
     }
     Ok(read)
 }
 
+/// What `state` and `action` may name: [`crate::drag::State::name`] and
+/// [`crate::drag::Action::name`], every one
+/// (`tests::a_drags_rule_matches_its_state_its_action_and_its_types`).
+const DRAG_STATES: [&str; 5] = ["carrying", "accepts", "refuses", "dropping", "returning"];
+const DRAG_ACTIONS: [&str; 4] = ["none", "copy", "move", "ask"];
+
+/// `glob`, where `text` is one of `names` or reaches one: a word that could
+/// never match is a slip, and said to be one.
+fn named(text: &str, glob: Option<Glob>, names: &[&str]) -> Result<Option<Glob>, String> {
+    let reaches = glob
+        .as_ref()
+        .is_some_and(|glob| names.iter().any(|name| glob.matches(name)));
+    if reaches {
+        return Ok(glob);
+    }
+    Err(format!(
+        "`{text}` is none of {}{}",
+        names.join(", "),
+        meant(text, names)
+    ))
+}
+
 /// `values`: a table of named keys, each a boolean, a number or a word,
 /// which the window's own values must have.
 /// `tests::a_values_match_reads_its_keys_and_refuses_what_it_cannot_compare`.
-fn read_values(value: &Tree) -> Result<Vec<(String, crate::json::Json)>, String> {
+fn read_values(value: &Doc) -> Result<Vec<(String, crate::json::Json)>, String> {
     const SHAPE: &str = "`values` is a table of named keys, such as { snapped = true }";
-    let Tree::Table { list, fields } = value else {
+    let Doc::Table(DocTable { list, fields, .. }) = value else {
         return Err(SHAPE.to_owned());
     };
     if !list.is_empty() {
@@ -735,15 +799,15 @@ fn read_values(value: &Tree) -> Result<Vec<(String, crate::json::Json)>, String>
         .iter()
         .map(|(key, value)| {
             let value = match value {
-                Tree::Bool(yes) => crate::json::Json::Bool(*yes),
+                Doc::Bool(yes) => crate::json::Json::Bool(*yes),
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "a value handed from Lua, which is an f64 there too"
                 )]
-                Tree::Int(int) => crate::json::Json::Number(*int as f64),
-                Tree::Number(number) => crate::json::Json::Number(*number),
-                Tree::Text(text) => crate::json::Json::Text(text.clone()),
-                Tree::Table { .. } => {
+                Doc::Int(int) => crate::json::Json::Number(*int as f64),
+                Doc::Num(number) => crate::json::Json::Number(*number),
+                Doc::Text(text) => crate::json::Json::Text(text.clone()),
+                Doc::Table(_) | Doc::Nil | Doc::Other(_) => {
                     return Err(format!(
                         "`values.{key}` is true or false, a number or a word"
                     ));
@@ -756,20 +820,24 @@ fn read_values(value: &Tree) -> Result<Vec<(String, crate::json::Json)>, String>
 
 /// `effect`: `false`, a name, a link, or a chain of links; and the `source`
 /// its first link gave. `tests::a_list_of_tables_is_a_chain_in_order`.
-fn read_fill(effect: &Tree) -> Result<(Fill, Option<Source>), Refused> {
+fn read_fill(effect: &Doc) -> Result<(Fill, Option<Source>), Refused> {
     let refused = |message: &str| ("effect", message.to_owned());
     match effect {
-        Tree::Bool(false) => Ok((Fill::Off, None)),
-        Tree::Text(_) => {
+        Doc::Bool(false) => Ok((Fill::Off, None)),
+        Doc::Text(_) => {
             let (link, _) = read_link(effect, true)?;
             Ok((Fill::Chain(vec![link]), None))
         }
-        Tree::Table { list, fields } => match list.first() {
-            Some(Tree::Text(_)) => {
+        Doc::Table(DocTable { list, fields, .. }) => match list.first() {
+            Some(Doc::Text(_)) => {
                 let (link, source) = read_link(effect, true)?;
                 Ok((Fill::Chain(vec![link]), source))
             }
-            Some(Tree::Table { .. }) => {
+            None if fields.contains_key("effect") => {
+                let (link, source) = read_link(effect, true)?;
+                Ok((Fill::Chain(vec![link]), source))
+            }
+            Some(Doc::Table(_)) => {
                 if !fields.is_empty() {
                     return Err(refused(
                         "a chain's params go in its links: { { \"blur\", passes = 3 }, { \"tint\" } }",
@@ -789,21 +857,32 @@ fn read_fill(effect: &Tree) -> Result<(Fill, Option<Source>), Refused> {
             )),
             _ => Err(refused(NO_EFFECT)),
         },
-        Tree::Bool(true) | Tree::Number(_) | Tree::Int(_) => Err(refused(NO_EFFECT)),
+        Doc::Bool(true) | Doc::Num(_) | Doc::Int(_) | Doc::Nil | Doc::Other(_) => {
+            Err(refused(NO_EFFECT))
+        }
     }
 }
 
 /// One link: a name, or a table whose `[1]` is the name and whose named keys
 /// are its params, its `reach` and `bleed`, and (in a first link) `source`.
+/// The name may be its `effect` key instead, for a language whose tables
+/// have keys or a list part but not both, such as TOML or JSON:
+/// `{ effect = "blur", passes = 3 }`. `effect` is no param's name
+/// (`solium_effects::spec::RESERVED`), so the two cannot be confused.
 /// `tests::a_mixed_table_keeps_its_params_beside_the_name`,
+/// `tests::a_link_may_name_its_effect_by_key`,
 /// `tests::a_links_reach_and_bleed_override_the_files`.
-fn read_link(link: &Tree, first: bool) -> Result<(Link, Option<Source>), Refused> {
+pub(super) fn read_link(link: &Doc, first: bool) -> Result<(Link, Option<Source>), Refused> {
     let refused = |message: String| ("effect", message);
     let (name, fields) = match link {
-        Tree::Text(name) => (name, None),
-        Tree::Table { list, fields } => match list.as_slice() {
-            [Tree::Text(name)] => (name, Some(fields)),
-            [Tree::Text(_), ..] => {
+        Doc::Text(name) => (name, None),
+        Doc::Table(DocTable { list, fields, .. }) => match list.as_slice() {
+            [Doc::Text(name)] => (name, Some(fields)),
+            [] => match fields.get("effect") {
+                Some(Doc::Text(name)) => (name, Some(fields)),
+                _ => return Err(refused(NOT_A_LINK.to_owned())),
+            },
+            [Doc::Text(_), ..] => {
                 return Err(refused(
                     "a link is one effect's name and its params; a chain is a list of links: { { \"blur\" }, { \"tint\" } }"
                         .to_owned(),
@@ -821,6 +900,7 @@ fn read_link(link: &Tree, first: bool) -> Result<(Link, Option<Source>), Refused
     let mut source = None;
     for (key, value) in fields.into_iter().flatten() {
         match key.as_str() {
+            "effect" => {}
             "source" if !first => {
                 return Err(refused(
                     "`source` goes on the rule or in the first link: it rebinds the chain's first input"
@@ -830,9 +910,9 @@ fn read_link(link: &Tree, first: bool) -> Result<(Link, Option<Source>), Refused
             "source" => source = Some(read_source(value)?),
             "reach" | "bleed" => {
                 let pixels = match value {
-                    Tree::Number(number) => Some(*number),
+                    Doc::Num(number) => Some(*number),
                     #[expect(clippy::cast_precision_loss, reason = "a number of pixels")]
-                    Tree::Int(int) => Some(*int as f64),
+                    Doc::Int(int) => Some(*int as f64),
                     _ => None,
                 };
                 let Some(pixels) = pixels.filter(|pixels| *pixels >= 0.0) else {
@@ -844,7 +924,7 @@ fn read_link(link: &Tree, first: bool) -> Result<(Link, Option<Source>), Refused
                     read.extents.bleed = Some(pixels);
                 }
             }
-            _ => match value.value() {
+            _ => match crate::effect::param_value(value) {
                 Some(value) => read.params.push((key.clone(), value)),
                 None => {
                     return Err(refused(format!(
@@ -859,9 +939,9 @@ fn read_link(link: &Tree, first: bool) -> Result<(Link, Option<Source>), Refused
 
 /// `source`: what the chain's first input is rebound to.
 /// `tests::the_rest_of_a_rule_is_read_as_written`.
-fn read_source(source: &Tree) -> Result<Source, Refused> {
+fn read_source(source: &Doc) -> Result<Source, Refused> {
     match source {
-        Tree::Text(text) => match text.as_str() {
+        Doc::Text(text) => match text.as_str() {
             "xray" => Ok(Source::Xray),
             "live" => Ok(Source::Live),
             "auto" => Ok(Source::Auto),
@@ -900,8 +980,28 @@ pub(crate) enum PartRef<'a> {
     Popup,
     Layer(&'a str),
     Region(&'a str),
+    Hosted(&'a str),
     Surface(&'a str),
     LayerShell(&'a str),
+    Drag,
+}
+
+/// An item's material as the rule that draws it: `material` read as a rule's
+/// `effect` is, behind the region, and the key it is bound under.
+/// `tests::a_material_is_read_as_a_rules_effect_is`.
+pub(crate) fn material_rule(name: &str, material: &Doc) -> Result<Rule, String> {
+    let (fill, source) = read_fill(material).map_err(|(_, message)| message)?;
+    Ok(Rule {
+        matches: Match::default(),
+        part: Part::Hosted(Glob::Exact(name.to_owned())),
+        slot: Slot::Behind,
+        fill,
+        source,
+        mask: MaskKind::Shape,
+        memo: true,
+        cut: CutChoice::Below,
+        fade: None,
+    })
 }
 
 /// What a frame knows of a window, a scripted surface or a layer surface,
@@ -914,13 +1014,19 @@ pub(crate) struct Facts<'a> {
     pub(crate) focused: bool,
     pub(crate) fullscreen: bool,
     pub(crate) maximized: bool,
+    pub(crate) floating: bool,
+    pub(crate) tiled: bool,
     pub(crate) monitor: &'a str,
     pub(crate) style: &'a str,
     pub(crate) client_side: bool,
     pub(crate) blur_region: bool,
     pub(crate) surface: &'a str,
     pub(crate) layer_shell: &'a str,
-    /// The window's own values, `sol.frame(id, { ... })`; none for a part
+    /// A drag's state and action by name, and the types it is offered as.
+    pub(crate) state: &'a str,
+    pub(crate) action: &'a str,
+    pub(crate) mime: &'a [String],
+    /// The window's own values, `frame-values(id, { ... })`; none for a part
     /// that is not a window's.
     pub(crate) values: Option<&'a std::collections::BTreeMap<String, crate::json::Json>>,
 }
@@ -977,12 +1083,20 @@ impl Match {
             && flag(self.focused, facts.focused)
             && flag(self.fullscreen, facts.fullscreen)
             && flag(self.maximized, facts.maximized)
+            && flag(self.floating, facts.floating)
+            && flag(self.tiled, facts.tiled)
             && word(self.monitor.as_ref(), facts.monitor)
             && word(self.style.as_ref(), facts.style)
             && flag(self.client_side, facts.client_side)
             && flag(self.blur_region, facts.blur_region)
             && word(self.surface.as_ref(), facts.surface)
             && word(self.layer_shell.as_ref(), facts.layer_shell)
+            && word(self.state.as_ref(), facts.state)
+            && word(self.action.as_ref(), facts.action)
+            && self
+                .mime
+                .as_ref()
+                .is_none_or(|glob| facts.mime.iter().any(|each| glob.matches(each)))
             && self.values.iter().all(|(key, wanted)| {
                 let had = facts.values.and_then(|values| values.get(key));
                 match (had, wanted) {
@@ -1024,7 +1138,7 @@ impl Rules {
         self.lists.iter().all(Vec::is_empty)
     }
 
-    /// The user's rules, as `sol.effects` gave them: what a rebind after the
+    /// The user's rules, as `effects` gave them: what a rebind after the
     /// formats probe binds again.
     /// `state::tests::the_formats_probe_rebinds_the_rules_after_the_frame`.
     pub(crate) fn user(&self) -> &[Rule] {
@@ -1096,7 +1210,21 @@ impl Rules {
         part: PartRef<'_>,
         facts: &Facts<'_>,
     ) -> Resolved {
-        let mut resolved = Resolved::default();
+        self.resolve_over(Resolved::default(), style, style_generation, part, facts)
+    }
+
+    /// [`Self::resolve`], over what a part has already: an item's own
+    /// material, which a rule of the user's on the same slot replaces and
+    /// `effect = false` takes away.
+    /// `tests::a_users_rule_beats_an_items_material`.
+    pub(crate) fn resolve_over(
+        &self,
+        mut resolved: Resolved,
+        style: &[Rule],
+        style_generation: u32,
+        part: PartRef<'_>,
+        facts: &Facts<'_>,
+    ) -> Resolved {
         for (origin, generation, list) in self.origins(style, style_generation) {
             for (index, rule) in list.iter().enumerate() {
                 if !rule.part.is(part) || !rule.matches.accepts(facts) {
@@ -1204,14 +1332,65 @@ impl Tier {
 mod tests {
     use solium_effects::spec::Value;
 
-    use super::{Fill, Glob, Link, MaskKind, Part, Slot, Source, parse};
-    use crate::effect::tree::Tree;
+    use super::{Facts, Fill, Glob, Link, MaskKind, Part, PartRef, Slot, Source, parse};
+    use crate::script::Doc;
 
     /// Rules from Lua source, read the way `sol.effects` reads them.
-    fn rules(lua: &str) -> Tree {
+    fn rules(lua: &str) -> Doc {
         let state = mlua::Lua::new();
         let value: mlua::Value = state.load(lua).eval().expect("the test's Lua");
-        Tree::from_lua(&value).expect("readable").expect("a value")
+        crate::effect::lua_doc::doc_of_plain(&value)
+            .expect("readable")
+            .expect("a value")
+    }
+
+    /// **A rule matches a window by whether a layout holds it** (#234):
+    /// `floating` and `tiled` are flags of a window's parts, and a window
+    /// maximised out of its tile is neither.
+    #[test]
+    fn a_windows_layout_state_is_matched() {
+        let parsed = |key: &str| {
+            parse(&rules(&format!(
+                "{{ {{ match = {{ {key} = true }}, part = 'pane', slot = 'front', effect = 'e' }} }}"
+            )))
+            .expect("read")
+            .remove(0)
+            .matches
+        };
+        let [floats, tiles] = ["floating", "tiled"].map(parsed);
+        let is = |floating, tiled| super::Facts {
+            floating,
+            tiled,
+            ..super::Facts::default()
+        };
+        assert!(floats.accepts(&is(true, false)) && !floats.accepts(&is(false, true)));
+        assert!(tiles.accepts(&is(false, true)) && !tiles.accepts(&is(true, false)));
+        let out_of_its_tile = is(false, false);
+        assert!(!floats.accepts(&out_of_its_tile) && !tiles.accepts(&out_of_its_tile));
+        let refused = parse(&rules(
+            "{ { match = { tiled = 'yes' }, part = 'pane', slot = 'front', effect = 'e' } }",
+        ));
+        assert!(refused.is_err());
+    }
+
+    /// **A window rule matches on what an effect rule does** (#56), but for
+    /// `values`, which are given to a window once it is there, and for where
+    /// the layout has it (#234), which no layout has said as it opens.
+    #[test]
+    fn the_keys_shared_with_window_rules_are_every_one_but_what_comes_later() {
+        use solium_effects::matching::{WINDOW_FLAGS, WINDOW_WORDS};
+        let mut shared: Vec<&str> = WINDOW_WORDS.into_iter().chain(WINDOW_FLAGS).collect();
+        shared.extend(["values", "floating", "tiled"]);
+        shared.sort_unstable();
+        let mut ours = super::WINDOW_KEYS.to_vec();
+        ours.sort_unstable();
+        assert_eq!(ours, shared);
+        for word in WINDOW_WORDS {
+            let rule = format!(
+                "{{ {{ match = {{ {word} = 'a*' }}, part = 'pane', slot = 'behind', effect = 'e' }} }}"
+            );
+            assert!(parse(&rules(&rule)).is_ok(), "{word} is a word here too");
+        }
     }
 
     /// **`mask = "region"` and `blur_region` are read** (#78): for a
@@ -1286,6 +1465,73 @@ mod tests {
         assert_eq!(rule.mask, MaskKind::Shape);
     }
 
+    /// **A drag's rule matches the state it is in, the action and any one of
+    /// its types** (#112), and no other part's rule reads those keys nor is
+    /// one to be matched on a window's. A word no state or action has is
+    /// refused, with the one meant.
+    #[test]
+    fn a_drags_rule_matches_its_state_its_action_and_its_types() {
+        for state in [
+            crate::drag::State::Carrying,
+            crate::drag::State::Accepts,
+            crate::drag::State::Refuses,
+            crate::drag::State::Dropping,
+            crate::drag::State::Returning,
+        ] {
+            assert!(super::DRAG_STATES.contains(&state.name()), "{state:?}");
+        }
+        for action in [
+            crate::drag::Action::None,
+            crate::drag::Action::Copy,
+            crate::drag::Action::Move,
+            crate::drag::Action::Ask,
+        ] {
+            assert!(super::DRAG_ACTIONS.contains(&action.name()), "{action:?}");
+        }
+        let read = |matches: &str| {
+            parse(&rules(&format!(
+                r#"{{ {{ match = {matches}, part = "drag", slot = "behind", effect = "glow" }} }}"#
+            )))
+        };
+        let types = ["text/uri-list".to_owned(), "image/png".to_owned()];
+        let facts = Facts {
+            monitor: "DP-1",
+            state: "accepts",
+            action: "move",
+            mime: &types,
+            ..Facts::default()
+        };
+        for (matches, wanted) in [
+            (r#""*""#, true),
+            (r#"{ state = "accepts" }"#, true),
+            (r#"{ state = "refuses" }"#, false),
+            (r#"{ action = "move", state = "accepts" }"#, true),
+            (r#"{ action = "copy" }"#, false),
+            (r#"{ mime = "image/*" }"#, true),
+            (r#"{ mime = "text/uri-list" }"#, true),
+            (r#"{ mime = "video/*" }"#, false),
+            (r#"{ monitor = "DP-2" }"#, false),
+        ] {
+            let read = read(matches).expect("parses");
+            assert_eq!(read[0].matches.accepts(&facts), wanted, "{matches}");
+            assert!(read[0].part.is(PartRef::Drag) && !read[0].part.is(PartRef::Client));
+        }
+        let message = |matches: &str| format!("{:?}", read(matches).expect_err("refused"));
+        assert!(
+            message(r#"{ state = "accept" }"#).contains("did you mean `accepts`"),
+            "{}",
+            message(r#"{ state = "accept" }"#)
+        );
+        assert!(message(r#"{ app_id = "foot" }"#).contains("app_id"));
+        assert!(
+            parse(&rules(
+                r#"{ { match = { state = "accepts" }, part = "client", slot = "behind", effect = "glow" } }"#
+            ))
+            .is_err(),
+            "a window has no such state"
+        );
+    }
+
     /// **`reach` and `bleed` in a link override the file's** (Ruling 5), so
     /// \[16\] §1's `{ "burn", bleed = 48 }` reads as written; they are not
     /// params, and a non-number is refused.
@@ -1330,6 +1576,43 @@ mod tests {
                 ("radius".to_owned(), Value::Int(12)),
                 ("tint".to_owned(), Value::Vec4([1.0, 0.0, 0.0, 1.0]))
             ]
+        );
+    }
+
+    /// **A link may name its effect by key**, `{ effect = "glow", … }`, as
+    /// a style's `effects.toml` must, and a chain may be made of such links;
+    /// the same rule reads the same either way.
+    #[test]
+    fn a_link_may_name_its_effect_by_key() {
+        let listed = parse(&rules(
+            r#"{ { match = "*", part = "pane", slot = "behind", effect = { "glow", radius = 12, tint = { 1, 0, 0, 1 } } } }"#,
+        ))
+        .expect("parses");
+        let keyed = parse(&rules(
+            r#"{ { match = "*", part = "pane", slot = "behind", effect = { effect = "glow", radius = 12, tint = { 1, 0, 0, 1 } } } }"#,
+        ))
+        .expect("parses");
+        assert_eq!(listed, keyed);
+        let chain = parse(&rules(
+            r#"{ { match = "*", part = "client", slot = "behind", effect = { { effect = "blur", source = "self" }, { effect = "tint", amount = 0.1 } } } }"#,
+        ))
+        .expect("parses");
+        let Fill::Chain(links) = &chain[0].fill else {
+            panic!("a chain")
+        };
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| link.effect.as_str())
+                .collect::<Vec<_>>(),
+            ["blur", "tint"]
+        );
+        assert!(
+            parse(&rules(
+                r#"{ { match = "*", part = "pane", slot = "behind", effect = { effect = 3 } } }"#,
+            ))
+            .is_err(),
+            "the key names an effect"
         );
     }
 
@@ -1405,10 +1688,6 @@ mod tests {
             (
                 r#"{ { match = "*", part = "output", slot = "front", effect = false } }"#,
                 "X4.2",
-            ),
-            (
-                r#"{ { match = "*", part = "region:bar", slot = "behind", effect = false } }"#,
-                "P15",
             ),
             (
                 r#"{ { match = { surface = "shell/dock" }, part = "surface:shell", slot = "behind", effect = false } }"#,
@@ -1583,8 +1862,8 @@ mod tests {
     }
 
     /// **A rule reads its `fade`**: a duration in milliseconds and a curve
-    /// by name, `outCubic` when not given; none when it is left out or
-    /// `false`; and each way it can be wrong refused at `fade`, a curve or a
+    /// by name, `outCubic` when not given, or by a bezier's four numbers, its
+    /// x held within 0 to 1; none when it is left out or `false`; and each way it can be wrong refused at `fade`, a curve or a
     /// key misspelled with the one meant.
     #[test]
     fn rules_read_fade() {
@@ -1596,7 +1875,9 @@ mod tests {
                  { match = "*", part = "pane", slot = "front", effect = "blur", fade = false },
                  { match = "*", part = "pane", slot = "front", effect = "blur", fade = { duration = 240 } },
                  { match = "*", part = "pane", slot = "front", effect = "blur",
-                   fade = { duration = 90.5, easing = "linear" } } }"#,
+                   fade = { duration = 90.5, easing = "linear" } },
+                 { match = "*", part = "pane", slot = "front", effect = "blur",
+                   fade = { duration = 90.5, easing = { 0.34, 1.56, 2, 1 } } } }"#,
         ))
         .expect("parses");
         assert_eq!((read[0].fade, read[1].fade), (None, None));
@@ -1614,6 +1895,18 @@ mod tests {
                 curve: Curve::Linear
             })
         );
+        assert_eq!(
+            read[4].fade,
+            Some(Fade {
+                duration: Duration::from_micros(90_500),
+                curve: Curve::Bezier {
+                    x1: 0.34,
+                    y1: 1.56,
+                    x2: 1.0,
+                    y2: 1.0
+                }
+            })
+        );
         for (fade, says) in [
             ("240", "`fade` is { duration"),
             ("true", "`fade` is { duration"),
@@ -1626,6 +1919,11 @@ mod tests {
                 "did you mean `outCubic`",
             ),
             ("{ duration = 100, easing = 3 }", "a curve's name"),
+            ("{ duration = 100, easing = { 0.2, 0, 0 } }", "four numbers"),
+            (
+                "{ duration = 100, easing = { 0.2, 0, 0, \"1\" } }",
+                "four numbers",
+            ),
             (
                 "{ duration = 100, curve = \"linear\" }",
                 "duration or easing",
@@ -1898,6 +2196,128 @@ mod tests {
                 .map(|key| (key.origin, key.generation)),
             Some((super::Origin::Style, 7))
         );
+    }
+
+    /// **A rule reaches a hosted scene's region by its name**, in the
+    /// surfaces and on the monitors it matches and as a window fills the
+    /// monitor; a window's titlebar is another part, whatever a scene calls
+    /// an item; and its slots are behind and front.
+    #[test]
+    fn a_rule_reaches_a_hosted_region_by_its_name_surface_and_monitor() {
+        let rules = user(
+            r#"{ { match = { surface = "shell", monitor = "DP-*", fullscreen = false },
+                   part = "region:panel", slot = "behind", effect = "blur" },
+                 { match = "*", part = "region:titlebar", slot = "behind", effect = "blur" } }"#,
+        );
+        let facts = |surface, monitor, fullscreen| super::Facts {
+            surface,
+            monitor,
+            fullscreen,
+            ..super::Facts::default()
+        };
+        let at = |name, facts| {
+            rules
+                .resolve(&[], 0, super::PartRef::Hosted(name), &facts)
+                .behind
+                .is_some()
+        };
+        assert!(at("panel", facts("shell", "DP-1", false)));
+        assert!(!at("panel", facts("shell", "HDMI-1", false)));
+        assert!(!at("panel", facts("shell", "DP-1", true)));
+        assert!(!at("panel", facts("other", "DP-1", false)));
+        assert!(!at("dock", facts("shell", "DP-1", false)));
+        assert!(!at("titlebar", facts("shell", "DP-1", false)));
+        let every = user(
+            r#"{ { match = "*", part = "region:tray-*", slot = "behind", effect = "blur" } }"#,
+        );
+        for (name, reached) in [("tray-net", true), ("clock", false)] {
+            let found = every.resolve(
+                &[],
+                0,
+                super::PartRef::Hosted(name),
+                &super::Facts::default(),
+            );
+            assert_eq!(found.behind.is_some(), reached, "{name}");
+        }
+        for (rule, key) in [
+            (
+                r#"{ { match = "*", part = "region:panel", slot = "replace", effect = "blur" } }"#,
+                "slot",
+            ),
+            (
+                r#"{ { match = { app_id = "a" }, part = "region:panel", slot = "behind", effect = "blur" } }"#,
+                "match",
+            ),
+        ] {
+            assert_eq!(
+                parse(&super::tests::rules(rule)).expect_err("refused")[0].key,
+                key
+            );
+        }
+    }
+
+    /// **A user's rule beats an item's material**, `effect = false` takes it
+    /// away, and with neither matching the item has its own.
+    #[test]
+    fn a_users_rule_beats_an_items_material() {
+        let material = super::RuleKey {
+            origin: super::Origin::Material,
+            index: 4,
+            generation: 1,
+        };
+        let base = super::Resolved {
+            behind: Some(material),
+            ..super::Resolved::default()
+        };
+        let behind = |rules: &super::Rules| {
+            rules
+                .resolve_over(
+                    base,
+                    &[],
+                    0,
+                    super::PartRef::Hosted("panel"),
+                    &super::Facts::default(),
+                )
+                .behind
+                .map(|key| key.origin)
+        };
+        let rule = |part: &str, effect: &str| {
+            user(&format!(
+                r#"{{ {{ match = "*", part = "region:{part}", slot = "behind", effect = {effect} }} }}"#
+            ))
+        };
+        assert_eq!(
+            behind(&super::Rules::default()),
+            Some(super::Origin::Material)
+        );
+        assert_eq!(
+            behind(&rule("dock", "'blur'")),
+            Some(super::Origin::Material)
+        );
+        assert_eq!(behind(&rule("panel", "'blur'")), Some(super::Origin::User));
+        assert_eq!(behind(&rule("panel", "false")), None);
+    }
+
+    /// **A material is read as a rule's effect is**: a name, a link with its
+    /// params, its reach and its source, a chain; what is none of them is
+    /// refused in the same words.
+    #[test]
+    fn a_material_is_read_as_a_rules_effect_is() {
+        let read = |lua: &str| super::material_rule("panel", &rules(lua));
+        let link = read("{ effect = 'blur', passes = 3, source = 'live' }").expect("read");
+        assert_eq!(link.source, Some(super::Source::Live));
+        assert_eq!(
+            (link.slot, link.mask),
+            (super::Slot::Behind, super::MaskKind::Shape)
+        );
+        let Fill::Chain(links) = &link.fill else {
+            panic!("{link:?}");
+        };
+        assert_eq!(links[0].effect, "blur");
+        assert_eq!(links[0].params.len(), 1);
+        let chain = read("{ { effect = 'blur' }, { effect = 'shade' } }").expect("read");
+        assert!(matches!(&chain.fill, Fill::Chain(links) if links.len() == 2));
+        assert!(read("{ passes = 3 }").is_err());
     }
 
     #[test]

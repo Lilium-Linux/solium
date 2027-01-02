@@ -305,6 +305,7 @@ impl RenderElement<GlesRenderer> for Edge {
                 src,
                 dst,
                 damage,
+                Transform::Normal,
                 self.alpha,
                 clip,
                 programs,

@@ -1,0 +1,34 @@
+title = "A window as a ball"
+what = "A live terminal wrapped round a ball and turned by a drag: what it draws goes on, and a click lands on the character under the pointer."
+keys = "super+ctrl+drag"
+how = "`bend` in `sol.effects` holds a part of the desktop on the mesh of an effect folder for as long as an entry matches, and `drive` says what moves the mesh's params."
+
+[stage]
+one_group = true
+apps = ["log"]
+files = ["docs/showcase/examples/lua/ball.lua:ball.lua"]
+patch = '''
+config.effects.bend = require("ball")
+'''
+
+[stage.places]
+"git log" = [380, 60, 860, 740]
+
+[[at]]
+ms = 6000
+drag = "880,430"
+from = "800,430"
+over = 500
+hold = "super+ctrl"
+
+[capture]
+from = 8500
+to = 8600
+
+[out]
+mp4 = false
+still = true
+poster = 0
+
+[[code]]
+file = "docs/showcase/examples/lua/ball.lua"

@@ -83,7 +83,7 @@ different list, not a longer one.
 
 [Every setting](https://lilium-linux.github.io/solium/generated/reference/settings.html)
 is the list of everything you can put in there, one row per section, and
-[the configuration reference](../crates/solium/lua/config.lua) explains each
+[the configuration reference](../crates/solium-lua/lua/config.lua) explains each
 key. Both are made from `config.lua`, the file that sets the defaults, so they
 cannot drift from it. [Key bindings](https://lilium-linux.github.io/solium/generated/reference/bindings.html)
 is every key that ships, and what it does.
@@ -106,8 +106,9 @@ Three guides go deeper than the recipes below:
 | your pane styles | `~/.config/solium/qml/panes/<name>/` |
 | your loading window | `~/.config/solium/qml/loading/*.qml` |
 | your pointer | any QML file, named by `cursor.scene` ([below](#your-own-pointer)) |
+| your drag and drop | the `drag` table, and QML files it names ([below](#your-own-drag)) |
 | your colours and fonts | `~/.config/solium/qml/Solium/Theme.qml`, once [#88](https://github.com/Lilium-Linux/solium/issues/88) is fixed |
-| the shipped files, to copy from | `crates/solium/qml` and `crates/solium/lua` in a checkout; `share/solium/qml` and `share/solium/lua` under the prefix of an install: `/usr` for the Fedora package, `~/.local` for `dev/install.sh` |
+| the shipped files, to copy from | `crates/solium/qml` and `crates/solium-lua/lua` in a checkout; `share/solium/qml` and `share/solium/lua` under the prefix of an install: `/usr` for the Fedora package, `~/.local` for `dev/install.sh` |
 | the log | `~/.local/state/solium/session.log`, for a session started with `solium --tty` or from the login screen. A nested run logs to the terminal it was started from |
 
 `~/.config` is `$XDG_CONFIG_HOME` when that is set, and `~/.local/state` is
@@ -146,6 +147,65 @@ they have while the new ones are built, a few of their scenes a frame, and
 then all change together, so the windows go on moving meanwhile; each keeps
 the frame it had, so switching back is immediate. `pane_build` is how many
 milliseconds a frame may spend building them, 2 unless you say.
+
+### One window's own frame
+
+A window can be framed in another style than the rest, by a
+[window rule](#window-rules) or from Lua at any time:
+
+```lua
+return {
+    windows = { rules = {
+        { match = { app_id = "kitty" }, pane = "border" },
+        { match = { app_id = "mpv" }, pane = "none" },
+    } },
+}
+```
+
+```lua
+sol.pane(id, "top")     -- this window's, whatever the others have
+sol.pane(id)            -- the others' again
+```
+
+Only that window's frame is built, a few of its scenes a frame as above. When
+it is ready the two are drawn over each other, the old one fading, while the
+window's content glides to where the new frame puts it: a floating window
+keeps its content's size, a tiled or maximised one its own outer size.
+`pane_change = { duration = 200, easing = "outCubic" }` is how, and `false` is
+at once. A change asked for on the way is carried on from, not started over.
+
+### A style's parameters
+
+A style can read its colours, widths and the like from your configuration, for
+every window and for one. They reach its QML as two objects, `values` and
+`windowValues`, and a binding reads the nearer first:
+
+```qml
+readonly property color accent: windowValues.accent ?? values.accent ?? "#7aa2f7"
+```
+
+```lua
+return {
+    pane = "slate",
+    pane_values = { accent = "#8be9fd", thickness = 2 },
+    windows = { rules = {
+        { match = { app_id = "org.telegram.*" }, values = { accent = "#ff79c6" } },
+    } },
+}
+```
+
+`sol.pane_values{ accent = "#50fa7b" }` and `sol.frame(id, { thickness = 4 })`
+change them while the session runs: nothing is built again, so a `Behavior` in
+the style animates the change, and an effect rule matches a window by its own
+(`match = { values = { ... } }`). What a style reserves from the client is
+read as its frame is built, and is not a parameter.
+
+A style is told its window's state too, `tiled`, `floating`, `maximized`,
+`fullscreen` and `focused`, so one style can have several looks and animate
+between them. [`slate`](showcase/examples/panes/slate/Pane.qml) is a small
+one that does all of this: a card with a bar whose accent, thickness and
+corners are parameters, and which squares its corners in a tile. Copy its
+folder to `~/.config/solium/qml/panes/`.
 
 ### No frame at all
 
@@ -343,7 +403,7 @@ rows, which in a terminal is the top half of the first line.
 
 ### Effects
 
-An effect is a folder of Lua and GLSL, yours in `~/.config/solium/effects/`
+An effect is a folder of a TOML description and GLSL, yours in `~/.config/solium/effects/`
 or one Solium ships, and a rule puts it in a slot of a part of a window. To
 blur what mpv itself draws, in its own place:
 
@@ -363,8 +423,8 @@ its pane style, its `region:titlebar`, or a scripted or layer surface; `slot`
 is `behind` it, in `front` of it, or `replace` it; `effect` is a name, a name
 with params (`{ "blur", passes = 3 }`), a chain of them, or `false` to empty
 the slot. A later rule for the same part and slot wins, and yours win over a
-pane style's: a style may give its own windows rules in an `effects.lua`
-beside its `Pane.qml` ([pane styles](../crates/solium/qml/panes/README.md#effectslua)). `source = "self"` is what makes this blur read mpv's own
+pane style's: a style may give its own windows rules in an `effects.toml`
+beside its `Pane.qml` ([pane styles](../crates/solium/qml/panes/README.md#effectstoml)). `source = "self"` is what makes this blur read mpv's own
 pixels. Without it, a blur reads what is behind the window: put it `behind`
 a translucent terminal and the wallpaper shows through blurred, the blur run
 once per monitor and shared by every window it is behind
@@ -375,8 +435,8 @@ once per monitor and shared by every window it is behind
 ```
 
 A window's `match` takes `app_id`, `title`, `monitor` and `style` as words,
-`focused`, `fullscreen` and `maximized` as booleans, and `values`: what your
-Lua handed the window with `sol.frame(id, { ... })`, each key given equal to
+`focused`, `fullscreen`, `maximized`, `floating` and `tiled` as booleans, and
+`values`: what your Lua handed the window with `sol.frame(id, { ... })`, each key given equal to
 the value given. So the configuration can tag a window and have rules follow
 the tag, with nothing in the compositor knowing what the tag means; `false`
 also matches a key never handed:
@@ -411,7 +471,8 @@ outline ([its folder](../crates/solium/effects/shade/README.md)), which the
 ```
 
 the compositor blending the result it has at another opacity on each frame
-and running nothing for it. Two rules for one slot, one with the keyboard and
+and running nothing for it. `easing` is a curve's name or, as `sol.animate`
+takes it, a cubic bezier's four numbers: `easing = { 0.2, 0, 0, 1 }`. Two rules for one slot, one with the keyboard and
 one without, each with a `fade`, crossfade from one result to the other as
 the keyboard moves: a window's own pixels eased between two opacities, say,
 with a blur behind it that stays solid
@@ -430,9 +491,50 @@ rule named it. An effect that reads nothing of the window, only its shape (a
 border, a glow behind it), is drawn too, with no capture of the window at
 all: it runs once, and again only when the window changes size or the rule's
 params change, however much the window draws.
+
+An effect can move by itself: `animate = true` in its `effect.toml`, and
+`sol_time` in its shader, seconds that go on. It is then drawn anew for every
+frame of the monitor it is on, whatever its rate, and only while some of it is
+seen: hidden under another window, on another workspace or with no window
+matching, it asks for nothing and the desktop sleeps.
+[`current`](showcase/examples/effects/current/current.frag) runs a light
+round a window's frame, here round the one with the keyboard:
+
+```lua
+{ match = { focused = true }, part = "pane", slot = "front",
+  effect = { "current", width = 2, speed = 0.25 }, fade = { duration = 200 } }
+```
+
+A still desktop with one on screen is no longer a still desktop: the monitor
+draws at its full rate for as long as it is seen.
+
 [The effects reference](../crates/solium/effects/README.md#tiers) says what
 each kind of effect costs, and [its rules](../crates/solium/effects/README.md#rules)
 every key a rule takes and how to write an effect of your own.
+
+### Windows, menus and panels that stand bent
+
+A window can be held on a mesh and used there: a ball it is wrapped round, a
+curved wall, a drum a menu turns on. `effects.bend` lists what is bent and by
+which effect folder, the later entry that matches a part winning, and `drive`
+what moves its params, each on a spring:
+
+```lua
+return { effects = { bend = {
+    { match = { app_id = "mpv" }, effect = { "sphere", tilt = 12 },
+      drive = { turn = { by = "wheel", with = "super", per = 20 } } },
+    { part = "popup", effect = "drum", press = "front",
+      drive = { front = { by = "wheel", per = 28, min = 14, max = "height" } } },
+} } }
+```
+
+The pointer, a finger and a drag land on what is drawn under them. Each key is
+in [the effects reference](../crates/solium/effects/README.md#what-stands-bent),
+beside [`effects.depth`](../crates/solium/effects/README.md#windows-that-cross),
+which lets windows in three dimensions cover each other pixel by pixel, and
+[`effects.detail`](../crates/solium/effects/README.md#how-much-of-a-far-window-is-drawn),
+which captures each at the size it is seen at. All three are off until you
+say.
 
 ### What a window shows before its application exists
 
@@ -861,10 +963,15 @@ does not exist here.
 | `x`, `y` | the top-left corner outright, if you would rather |
 | `mode` | `"2560x1440@165"`. The refresh is optional; so is the whole thing — see below |
 | `vrr` | variable refresh rate, where the monitor and driver offer it |
+| `hdr` | `true` drives it in HDR, where the monitor and driver offer it — see below |
+| `sdr_white` | with `hdr`, how bright ordinary white is, in nits: 203 |
+| `max_nits`, `min_nits` | with `hdr`, the panel's brightest and darkest, over what its EDID says |
+| `bit_depth` | `10` for ten bits a channel without HDR; 8 by default, and always 10 with `hdr` |
 | `transform` | `"90"`, `"180"`, `"270"`, `"normal"`, or the same with `flipped-` |
 | `enabled = false` | do not drive it |
 | `primary = true` | where a layer surface that named no output goes, and a hosted shell or `sol.surface` declared with `on = "primary"` |
 | `scale` | device pixels per logical one. Left out, worked out from the panel |
+| `virtual = true` | no connector at all: see [a monitor that is not there](#a-monitor-that-is-not-there) |
 
 `super+shift+r` applies the placement keys (`right_of`, `left_of`, `above`,
 `below`, `align`, `x`, `y`), `scale`, `primary` and `enabled` without ending
@@ -929,6 +1036,60 @@ steady frame rate. It is not on by default because it interacts badly with some
 panels at low frame rates — visible flicker — and that is not something to turn
 on for somebody. The log says whether the connector actually offered it.
 
+`vrr = "fullscreen"` has it on only while a fullscreen window has the monitor to
+itself, which is where a frame rate wanders: on with the first frame that covers
+the monitor, off with the first that does not. A notification or the pointer
+over the window switches nothing. A display that goes dark for a moment at every
+switch is not switched: there it stays on, or off with `vrr_modeset = "off"`,
+and the log says so. Some displays show that they are one of those only when the
+first switch is refused; such a display goes dark that once, and is then left
+alone in the same way.
+
+```lua
+return {
+    monitors = {
+        { name = "DP-1", vrr = "fullscreen", vrr_cursor = "frame" },
+    },
+}
+```
+
+`vrr_cursor` is for a game with a pointer of its own. By default (`"commit"`)
+each move of it is a frame, and the display refreshes for it; `"frame"` keeps the
+move for the window's next, so the refresh follows the game alone.
+
+**`hdr = true` drives a monitor in HDR**: ten bits a channel, PQ and BT.2020.
+
+```lua
+{ name = "DP-1", hdr = true, sdr_white = 203 },
+```
+
+`solium --probe` says what the monitor offers, and the log says what came of
+asking. Whatever refuses — the monitor, the driver, the GPU, the first frame —
+leaves it lit in SDR, and the same settings are not tried again until they
+change or the monitor is plugged in again. Taking `hdr` out and reloading, or
+ending the session, tells the display SDR again.
+
+The desktop looks as it did, with white at `sdr_white` nits. That is the one
+to change if it is dim or glaring; a reload applies it with nothing going dark,
+while `hdr`, `max_nits`, `min_nits` and `bit_depth` light the monitor again. An
+ordinary window's values are read as a display of gamma 2.2 reads them, which
+is what an SDR monitor does, so shadows are as dark as they were.
+
+A program that makes HDR pictures describes them through
+`wp_color_management_v1`, which is offered from the first monitor lit in HDR: a
+program started before that has to be started again. PQ, linear (scRGB), gamma
+and sRGB in the sRGB, Display P3 and BT.2020 primaries are converted; ICC
+profiles and HLG are not taken. A PQ picture that fills the monitor with
+nothing over it, and whose reference white is `sdr_white`, is handed to the
+display as it is.
+
+What it does not do: content brighter than the panel is cut off and not
+compressed; translucent things are mixed in encoded values, as in SDR, and not
+in linear light; and effects, screenshots, screen sharing and a closing
+window's last picture hold eight bits, so HDR light in them ends at white. On
+a monitor in HDR the pointer is drawn into the frame instead of on a plane of
+its own. A game does not tear there, and waits for the vertical blank. `dev/hdr-tty.sh` is how to try it from a free VT.
+
 Three more are worth a sentence.
 
 **`align` is not cosmetic.** A 1080p beside a 1440p leaves 360 rows belonging
@@ -954,6 +1115,40 @@ One that goes takes no windows with it: a window left on no screen is moved
 onto one that remains, and the layouts run again.
 [dev/README.md](../dev/README.md#hotplug-and-how-to-test-it-without-a-cable)
 has how to try it without reaching behind the desk.
+
+### A monitor that is not there
+
+A monitor with no connector, for a tablet you stream to, a recording at a size
+no screen here has, or a second desk on a television:
+
+```lua
+monitors = {
+    { name = "TABLET", virtual = true, mode = "2388x1668@120", scale = 2, right_of = "DP-1" },
+}
+```
+
+`name` is any you like, and `mode` is its size and refresh outright, up to
+16384 pixels a side and 1000 Hz; without one it is 1920x1080 at 60 Hz. It is a
+monitor like the others to your layouts, workspaces, bars and windows, and
+every key above but `vrr` means what it does for them. What it shows is seen by
+capturing it: a screenshot, a screen share, a stream. It is drawn only when
+something captures it, at its own refresh and not your other monitors'. Take it
+out, or say `enabled = false`, and its windows come home.
+
+For one that is only there for a while, a script asks the running session:
+
+```sh
+solium msg virtual-monitor.add TABLET 2388x1668@120 scale=2 right_of=DP-1
+solium msg virtual-monitor.remove TABLET
+```
+
+After the mode come any of the placement keys, `scale`, `transform` and
+`primary`, as `key=value`. `alone` turns every other monitor off while it is
+there. The monitor is there when the command returns, and adding it again with
+another mode resizes it with its windows on it. It is kept over `super+shift+r`
+and gone with the session. Adding or removing one puts your other monitors
+where `config.lua` has them, whatever a program had arranged.
+[`examples/sunshine`](../examples/sunshine/README.md) uses this for a stream.
 
 ### Turning screens off
 
@@ -1036,8 +1231,10 @@ A window on a screen that is off is still told it may draw, once a second
 (`idle.off_frame_interval`, in milliseconds). Not telling it at all would freeze
 any program that waits for that inside its swap for as long as the screen is
 dark, which with the idle blank is all night. `0` stops them altogether, which
-is what sway does. A screenshot of a screen that is off is refused rather than
-left waiting.
+is what sway does. The same interval lets go of a frame a program queued behind
+a fifo barrier (a Vulkan game in FIFO mode) that no refresh has reached, on a
+dark screen or hidden, and `0` holds it until one does. A screenshot of a
+screen that is off is refused rather than left waiting.
 
 Nested, there is no display to power off: a monitor that is "off" is drawn
 black and then not drawn at all, so all of the above can be tried in a window.
@@ -1192,6 +1389,77 @@ focus-follows-mouse and the drag modifier (#159).
 
 Nested, none of this reaches anything: there is no libinput device in a
 window inside another compositor, only the host's own pointer and keyboard.
+
+### Two people, or you and an agent
+
+One session can have several pointers and keyboards at once, each with a focus
+of its own: two people on one machine, or an agent that works in its window
+while you work in yours. Say which devices are whose:
+
+```lua
+seats = {
+    { name = "guest",
+      devices = { { name = "trackball" }, { name = "k380" } },
+      cursor = { theme = "Bibata-Modern-Amber", size = 32 } },
+    { name = "agent", programs = true, bindings = false },
+},
+```
+
+Every device no row names stays the first person's. Each seat points, clicks,
+drags and types by itself, its bindings act on the window it is in, and what it
+launches is given its own keyboard. Both windows draw themselves as focused. The
+windows, the workspaces and the clipboard are shared: it is one desktop.
+
+`programs = true` lets a program move that seat through the virtual pointer and
+keyboard protocols, which tools such as `wtype` and `wlrctl` speak. The protocols
+are offered only while some seat allows it. Beside the rows, `programs = true`
+is about the first seat: a program may then move your own pointer.
+
+What such a program starts is its seat's too: the window opens with that seat's
+keyboard, and yours stays where you are typing.
+
+Under the lock the other seats hold nothing and programs do nothing, while any
+person's keyboard can type the password.
+
+An application has to know what a second seat is. GTK and Qt ones do; Chromium
+and the applications built on it listen to one seat only, so a second person's
+clicks do nothing in them. An input method, a touchscreen and a window that
+holds the compositor's shortcuts are the first seat's.
+
+### An agent at your desktop
+
+`solium-mcp` gives an agent the desktop: it takes screenshots, lists the
+windows, points, clicks, drags, scrolls and types. It is an MCP server on its
+standard input and output, so whatever speaks MCP can start it: Claude, ChatGPT's
+desktop applications, an editor, a program of yours. Most read a JSON file:
+
+```json
+{ "mcpServers": { "desktop": { "command": "solium-mcp", "args": ["--seat", "agent"] } } }
+```
+
+With the `agent` seat above it has a cursor and a focus of its own, and you go on
+working in another window. Its actions have the names and the arguments of
+computer-use tools (`screenshot`, `left_click`, `type`, `key`, `scroll`, `zoom`),
+with `windows`, `focus_window` and `launch` beside them; `solium-mcp --tools`
+lists them all. A coordinate is a pixel of the last screenshot, whatever it was
+scaled to.
+
+```sh
+solium-mcp --seat agent --max-edge 1280 --without launch,key
+```
+
+`--max-edge` is the longest side of a screenshot, `--settle-ms` how long after an
+action one is taken, `--key-ms` the pause between typed keys, and `--without`
+leaves actions out.
+
+An agent sees your whole screen and can do in it what you can, so nothing of this
+is on until you write `programs = true`, and an agent acts only where its seat is.
+For Chromium and what is built on it, which listen to the first seat alone, let it
+move your own pointer: `seats = { programs = true }` and no `--seat`.
+
+It needs nothing of Solium's but four protocols (`wlr-screencopy`,
+`wlr-virtual-pointer`, `virtual-keyboard` and `wlr-foreign-toplevel-management`),
+so it works in any compositor that has them.
 
 ### Locking and sleep
 
@@ -1966,7 +2234,9 @@ A player has `id`, `service` (its bus name), `identity` (its own name,
 `album`, `art`, `artUrl`, `trackId`, `length` and `position` (in seconds),
 `rate`, `volume` and `shuffle` (null when it offers none), `loopStatus`, and
 what it says it can do: `canPlay`, `canPause`, `canGoNext`,
-`canGoPrevious`, `canSeek` and `canControl`. `art` is
+`canGoPrevious`, `canSeek` and `canControl`. `windows` is the ids of its
+windows, as `Windows` has them: a player's own, or those of the browser or
+the terminal it plays in, and none when it has none. `art` is
 `image://solium/media/...`: a picture the player named on disk or sent
 inline, read, decoded (PNG or JPEG) and capped by Solium. `artUrl` is a
 picture the player names on the network, as it named it: Solium fetches
@@ -1999,6 +2269,220 @@ The shipped `XF86AudioPlay`, `Pause`, `Next` and `Prev` keys send
 `media.play_pause`, `media.next` and `media.previous`, at the lock too, and
 spawn `playerctl` only when `media.watch` is off. Nested, players are
 followed only on the bus `SOLIUM_SESSION_BUS` names.
+
+### The machine
+
+The network, Bluetooth, the batteries and the power profile, the panel's
+brightness, and sleeping, restarting and turning off are services as the tray
+and the players are: singletons in a scene (`Network`, `Bluetooth`, `Power`,
+`Brightness`, `Session`), a function, an event and actions in Lua. Nothing is
+followed until something reads it, and nothing is polled.
+[shell-boundary.md](shell-boundary.md#what-a-hosted-shell-is-given) lists what
+each has.
+
+Networks by strength, and a password typed past the scene:
+
+```qml
+import QtQuick
+import QtQuick.Controls
+import Solium
+
+Column {
+    Repeater {
+        model: Network.accessPoints
+        delegate: Button {
+            required property var modelData
+            text: modelData.ssid + (modelData.active ? "  connected" : "")
+            onClicked: modelData.connect()
+        }
+    }
+    // A new network asks; the characters go to Solium, and the field is told
+    // how many there are.
+    Row {
+        visible: !!Network.asking
+        focus: visible
+        Solium.keyboard.wants: visible
+        Text { text: Network.asking ? Network.asking.ssid : "" }
+        SecretField { id: password }
+        Repeater { model: password.length; Rectangle { width: 6; height: 6; radius: 3 } }
+        Button { text: "Join"; onClicked: Network.answer() }
+    }
+}
+```
+
+A new network is saved by NetworkManager with its password, for every user of
+the machine, as its own command line does. One that needs more than a
+password, as a company's does, is refused with `enterprise`: set it up once
+with NetworkManager's own tools, and it joins from here.
+
+A pairing asks the same way, and its answer is no secret: show
+`Bluetooth.asking.code` and call `Bluetooth.answer(true)` for `confirm`.
+
+```lua
+-- Save power below a fifth, and say so once.
+local low = false
+sol.on("power", function()
+    local p = sol.power()
+    local now = p.hasBattery and p.onBattery and p.level < 0.2
+    if now and not low then
+        sol.act("power.profile", { value = "power-saver" })
+        sol.notify{ summary = "Battery low", urgency = "critical" }
+    end
+    low = now
+end)
+
+sol.bind("super+F1", function() sol.act("network.airplane", { value = "toggle" }) end)
+sol.bind("super+F2", function() sol.act("brightness.set", { value = 0.3 }) end)
+sol.bind("super+ctrl+s", function() sol.act("session.suspend") end, { locked = true })
+```
+
+What a service refuses is an event too: `e.what == "failed"`, with `e.action`
+and `e.error`. At the lock, `network.*`, `bluetooth.*` and `session.log_out`
+are refused.
+
+The shipped brightness keys use `brightness.set` where Solium found a panel,
+and `brightnessctl` where it did not. Nested, the services are followed only
+on the bus `SOLIUM_SYSTEM_BUS` names, so trying a shell in a window never
+switches the real Wi-Fi off.
+
+### How the machine is held
+
+A tablet, or a laptop that folds, says which way up it is, how bright the room
+is and how it leans: `Sensors` in a scene, `sol.sensors()` in Lua.
+
+```lua
+-- config.lua
+sensors = {
+    rotate = "eDP-1",   -- this screen turns with the machine
+    motion_hz = 60,     -- and its lean is read, for what follows a hand
+},
+```
+
+A wallpaper with some depth in it:
+
+```qml
+Image {
+    source: "hills.jpg"
+    anchors.centerIn: parent
+    anchors.horizontalCenterOffset: -24 * Sensors.tiltX
+    anchors.verticalCenterOffset: -24 * Sensors.tiltY
+    width: parent.width + 48; height: parent.height + 48
+}
+```
+
+The orientation and the light are iio-sensor-proxy's, which has to be
+installed, and cost nothing while they stay the same. The lean is read from the
+kernel `motion_hz` times a second once a scene reads `Sensors`, and never at 0,
+the default. `smooth_ms` is how long it takes to follow a hand, and `still` how
+far it moves before anything is drawn for it. What a configuration may do with
+the orientation instead of turning the screen is its own: `sol.on("sensors",
+fn)` hears of it.
+
+### A night light
+
+```lua
+-- config.lua
+night_light = {
+    enabled = true,
+    temperature = 3400,   -- kelvins; 6500 is a screen as it is
+    from = "21:30",
+    to = "06:30",
+    ease_ms = 45 * 60000, -- dusk and dawn take this long, from each hour
+},
+```
+
+```lua
+sol.bind("super+n", function() sol.act("night_light.set", { on = "toggle" }) end)
+```
+
+By hand it stands until the next of the two hours, or until
+`{ on = "auto" }`. In a scene it is `NightLight`, with `setOn(on)`,
+`setTemperature(kelvins)` and `followSchedule()`.
+
+The display does it, in its own gamma table: no frame is drawn for it, no
+screenshot and no shared screen has it, and a monitor in HDR gets a table for
+HDR. During dusk the table moves a step too small to see every so often, and
+the desktop sleeps in between. gammastep, wlsunset and other programs of
+`wlr-gamma-control` work as well: a monitor one of them holds is its own, and
+Solium's night light leaves it alone. A monitor without such a table, and a
+nested run, have no night light: `sol.night_light().available` is false.
+
+<a id="widget-window"></a>
+### A widget that opens as a window
+
+An item in your bar and a window can be one thing: the window comes out of the
+item and goes back into it, and what both show, a cover, a title, goes along.
+Name the item, and give the window the same name:
+
+```qml
+Solium.morph.name: "player"     // the item, in any scene
+Solium.morph.part: "cover"      // and what is in both
+```
+
+```lua
+sol.window("player", { scene = "Player.qml", w = 320, h = 460, morph = "player" })
+```
+
+For an application's window the name is a window rule's:
+`{ match = { app_id = "org.gnome.Calculator" }, morph = "calculator" }`.
+
+Loading a scene and drawing it for the first time takes longer than a frame.
+With `keep = true` a scene's window keeps its scene when it closes, so the next
+time it opens in the frame it is asked for. Said once more with `open = false`
+as your configuration loads, the first time is as quick:
+
+```lua
+local player = { scene = "Player.qml", w = 320, h = 460, morph = "player", keep = true }
+sol.window("player", player)                       -- opens it
+player.open = false; sol.window("player", player)  -- only makes it ready
+```
+
+<a id="player-window"></a>
+A player's own window can go into the widget that shows what it plays. Every
+player says which windows are its (`windows`), so whatever plays, Spotify, a
+browser, mpv in a terminal, is put away into the bar and comes out of it:
+
+```lua
+local ends = {}
+local function whose(player)
+    for id in pairs(ends) do sol.morph(id) end
+    ends = {}
+    for _, id in ipairs(player and player.windows or {}) do
+        sol.morph(id, "player")
+        ends[id] = true
+    end
+end
+sol.on("media", function() whose(sol.media().active) end)
+
+-- What a press on the widget does.
+local function toggle()
+    for _, window in ipairs(sol.windows()) do
+        if ends[window.id] then
+            if window.minimized then sol.focus(window.id) else sol.minimize(window.id) end
+            return
+        end
+    end
+end
+```
+
+Put away by its own button or a key, it goes there as well.
+
+How it goes is `morph`:
+
+```lua
+morph = {
+    open = 380,                          -- ms out of the item,
+    back = 280,                          -- and back into it
+    blend = { from = 0.12, to = 0.4 },   -- where the pictures blend: 0 the item, 1 the window
+    lead = 0.5,                          -- how far its height is ahead of its width; 0 goes straight
+    tilt = 16,                           -- degrees it leans half way; 0 keeps it flat
+    perspective = 1400,                  -- how far off it is seen from, px
+},
+```
+
+What goes along, and what such a window can and cannot do, is in
+[shell-boundary.md](shell-boundary.md#window-morph);
+[`examples/widget-window`](../examples/widget-window/README.md) is one to copy.
 
 ### Running a command and reading what it says
 
@@ -2065,6 +2549,87 @@ sol.bind("super+ctrl+b", function() battery:cancel() end)
 Reloading the configuration kills every command a `sol.run{}` started and
 cancels every timer, so nothing the old configuration set going calls into
 the new one.
+
+### Feeding a scene
+
+`sol.publish` hands a value to every scene, your bar, your popups and your
+window frames alike, and only what reads it runs again:
+
+```lua
+sol.every(2000, function()
+    sol.run({ "nmcli", "-t", "-f", "NAME", "connection", "show", "--active" }, {
+        done = function(result)
+            sol.publish("network", { name = result.stdout:match("[^\n]+") })
+        end,
+    })
+end)
+```
+
+```qml
+Text { text: Solium.data.network?.name ?? "offline" }
+```
+
+A value that is the same as before changes nothing and draws nothing, so a
+timer may publish as often as it likes. What a scene asks for itself, a list
+when a popup opens, say, is `Solium.request` there and `sol.answer` here:
+[shell-boundary.md](shell-boundary.md#data) has both, and the rules.
+
+### Answering a script
+
+`solium msg` calls into the running session from a script, a terminal or
+another program. It can call the names you give it, and nothing else:
+
+```lua
+sol.ipc("monitor.off", function(name)
+    sol.monitor_power(name or "all", "off")
+end)
+
+sol.ipc("focused", function()
+    for _, window in ipairs(sol.windows()) do
+        if window.focused then
+            return { title = window.title, monitor = window.monitor }
+        end
+    end
+end)
+```
+
+```sh
+$ solium msg monitor.off DP-2
+$ solium msg focused
+{"monitor":"DP-1","title":"notes"}
+$ solium msg --list
+focused
+monitor.off
+virtual-monitor.add
+virtual-monitor.remove
+```
+
+The words after the name reach the function as strings. A string it returns is
+printed as it is, anything else as JSON, and nothing as nothing. When it raises
+an error the command prints it and exits with 1; `error("why", 0)` leaves out
+the file and line. What the function did, a monitor added or a window moved,
+has been applied when the command returns.
+
+The command asks the session in `WAYLAND_DISPLAY`, through the socket
+`solium-<WAYLAND_DISPLAY>.sock` in `XDG_RUNTIME_DIR`, which only you can open.
+Any program you run outside a sandbox can call these names, **at the lock
+screen as well**: do not give it one that should need your password. A program
+can use the socket itself: one line of JSON, `{"call":"focused","args":[]}` or
+`{"list":true}`, answered by one line, `{"ok":true,"value":...}` or
+`{"ok":false,"error":"why"}`.
+
+### The clipboard and drags in a scene
+
+A scene pastes what an application copied and the other way round, takes files
+and text dropped on a `DropArea`, and starts a drag of its own with
+`Solium.startDrag`; docs/shell-boundary.md, "Fingers, files and the
+clipboard", has the QML. The longest text an application's clipboard or drag
+may give a scene is a setting, in bytes (4 MiB); a longer one is not taken, and
+the log says so:
+
+```lua
+return { clipboard = { max_text = 65536 } }
+```
 
 ### Files, and settings that survive a restart
 
@@ -2209,6 +2774,41 @@ fullscreen windows:
 ```lua
 return { fullscreen = { covers = "none" } }
 ```
+
+Once it has stopped growing, a fullscreen window has the monitor to itself. No
+pane style, effect or opacity of a rule's is drawn on it, whatever
+`effects.rules` says, and nothing behind it is drawn, so its own buffer goes
+straight to the display. What is over it ends that for as long as it is there.
+A game that has asked to tear (most do with vsync off) is shown the moment each
+frame is finished, where the driver can. All of it can be turned off, for
+everything or for one application:
+
+```lua
+return {
+    fullscreen = {
+        scanout = true,   -- false draws it as any window, effects and all
+        tearing = true,   -- false waits for the refresh whatever it asked
+        rules = {
+            { content_type = "video", vrr = false },
+            { app_id = "steam_app_730", tearing = false },
+        },
+    },
+}
+```
+
+A rule names windows by `app_id` (a prefix may end in `*`), by `content_type`
+(`"game"`, `"video"`, `"photo"`, `"none"`) or by both; of two that say the same
+thing the later wins. `vrr` in a rule says whether a monitor whose `vrr` is
+`"fullscreen"` follows that application.
+
+To see whether it is working, run with `SOLIUM_PACING=1`: the `scanout` field of
+a `PACING` line has one word for each monitor the frame was for. `direct` is the
+window's own buffer and `torn` the same without waiting; `desktop` is a monitor
+no window owns; and anything else is what was in the way, `over:` and a name for
+something drawn over it, `pointer`, `parts` (a menu or a second surface),
+`see-through`, `format`, `hdr` (converted for a monitor in HDR), `refused` by the
+driver, `configured` by `scanout = false`, and `entering`, the one frame drawn as tearing starts or as variable
+refresh is switched.
 
 See **[shell-boundary.md](shell-boundary.md)** for why hosting is the design,
 and for both ways a shell attaches.
@@ -2372,10 +2972,110 @@ and goes there when its size in device pixels fits the plane, commonly 64 or
 128 pixels a side; there moving the mouse redraws nothing else. A larger one,
 such as this one at `size = 32` on a 2x monitor (104 pixels a side), is
 drawn with everything else where the plane is smaller.
-`Solium.region` and `Solium.material` are accepted, and materials are off
-until [#199](https://github.com/Lilium-Linux/solium/issues/199):
+`Solium.region` and `Solium.material` are accepted, and nothing is drawn
+behind the pointer: a material is a hosted scene's
+([shell-boundary.md](shell-boundary.md#materials)), and here
 `Solium.materialState` reads `"off"`
 (`qml::pointer::tests::a_region_and_a_material_are_accepted_and_materials_are_off`).
+
+### Your own drag
+
+What an application drags (a file, a tab, a piece of text) is drawn with the
+icon the application gives it, where the application puts it, exactly under the
+pointer or the finger, and is gone when it is let go. The `drag` table changes
+any of that:
+
+```lua
+return {
+    drag = {
+        anchor = "client",                       -- or "pointer", "centre", { x = 0.5, y = 1 }
+        scale = 1,
+        opacity = 0.96,
+        pick_up = { duration = 180, scale = 0.82, opacity = 0 },
+        follow = false,                          -- or { stiffness = 420, damping = 41 }
+        tilt = { turn = 22, lean = 5 },          -- a real turn in depth, from its speed
+        drop = { duration = 180, scale = 0.6 },
+        refused = { duration = 340, back = true },
+        scene = {
+            behind = "~/.config/solium/drag/Glow.qml",
+            front = "~/.config/solium/drag/Label.qml",
+            margin = 48,
+        },
+        size = { w = 72, h = 72 },               -- the box of a drag with no icon
+    },
+}
+```
+
+Every motion is off until it is written, `{}` is all of its defaults, and
+`config.lua` has each key beside its default. `opacity` in `pick_up`, `drop` and
+`refused` is where it comes from or goes to, and is 0 unless you say: one that
+ends at more than nothing is cut off there. A motion that is interrupted
+carries on from where it is, with its speed
+(`drag::motion::tests::a_drop_half_way_through_the_pick_up_carries_on_from_there`).
+With none of them, and no scene, the icon is at the hand to the pixel and asks
+for no frame of its own
+(`drag::motion::tests::with_nothing_configured_the_icon_is_exactly_at_the_hand`).
+An icon is first drawn once its application has put it in place, which it can
+only do after the drag has begun and takes a frame or so, or after `wait`
+milliseconds (50) if it says nothing
+(`state::tests::real_client::dnd::an_icon_is_first_drawn_where_its_client_puts_it`).
+An icon that animates is drawn as often as the monitor under it refreshes
+(`state::tests::real_client::dnd::a_drags_icon_is_told_to_draw_again`).
+
+**Scenes.** `behind`, `front` and `replace` are QML files, found as
+`cursor.scene` is; `replace` is drawn in the icon's place, and a name alone,
+`scene = "Halo"`, is `front`. Each is as big as the icon and `margin` more on
+every side. They read `Solium.drag`, which
+[shell-boundary.md](shell-boundary.md#what-a-drags-scene-is-given) lists, and
+lean, scale and fade with the icon as one picture. They are drawn for a drag
+that has no icon too, in the box `size` gives. An edit of one is drawn in the
+drag under way.
+
+**Effects.** A rule with `part = "drag"` fills a slot of it, and matches it by
+`state`, `action` and `mime`:
+
+```lua
+effects = {
+    rules = {
+        {
+            match = { state = "refuses" }, part = "drag", slot = "replace",
+            effect = { "ashes", amount = 0.9 }, source = "self", mask = "alpha",
+            fade = { duration = 160 },
+        },
+    },
+}
+```
+
+`state` is `carrying` (over nothing, or nothing that has answered), `accepts`,
+`refuses`, `dropping` or `returning`. An effect is drawn round the icon's box,
+so a drag with no icon and no `size` has nowhere for one. While the icon leans,
+a `behind` effect that reads the backdrop shows what is behind the icon's box
+as it would be flat.
+
+**From Lua.** `sol.drag_and_drop{ ... }` sets the same table, and
+`sol.on("drag_and_drop", ...)` hears a drag's life:
+
+```lua
+sol.on("drag_and_drop", function(event)
+    -- event.phase: "start", "over", "drop" or "cancel"
+    if event.phase == "drop" then
+        sol.log(event.action .. " of " .. table.concat(event.mime_types, ", "))
+    end
+end)
+```
+
+`event` also has `state`, `x`, `y`, `icon` (its size, or nothing), and `source`
+and `target`, the windows' ids. What is dragged is never in it, nor in
+`Solium.drag`: the compositor passes the data from one application to the other
+and does not read it
+(`state::tests::real_client::dnd::a_window_manager_hears_a_drags_life_and_never_its_data`).
+
+[`examples/drag`](../examples/drag) is all of it put together, with its two
+scenes and its shader. Nothing of a drag is drawn or told over the lock screen
+(`state::tests::real_client::dnd::a_drag_is_nowhere_at_the_lock`). A drag an
+X11 application begins is not one of these: it is XWayland's own, its icon is a
+window the application draws, and none of this is applied to it
+([gaps.md](gaps.md)).
 
 ### Your own colours
 
@@ -2768,9 +3468,80 @@ return {
 }
 ```
 
+An application may bring one of its windows forward only for something you
+pressed in it: a link clicked in a chat opens the browser with the keyboard,
+and a program that asks by itself is marked urgent and waits (#136).
+`focus.activation_timeout` is how long after the press it may still ask, in
+milliseconds: 10000, and `0` is never. Programs you launch, notifications you
+click and tray items are not applications asking by themselves, and still bring
+their windows forward with `0`. A window an application *opens* takes
+the keyboard as ever; a rule's `focus = false`, below, is for the one that
+should not.
+
 `lua/modes.lua` is what turns all of this into `sol.focus_mode`, on every mode
 change as well as at load, so a mode switch applies at once and a reload
 keeps whichever model the session was already in.
+
+### Window rules
+
+What an application's windows open as, in `user.lua` (#56):
+
+```lua
+return {
+    windows = {
+        rules = {
+            { match = { app_id = "org.telegram.desktop" }, workspace = 4 },
+            { match = { app_id = "org.pulseaudio.pavucontrol" }, float = true,
+              size = { w = 720, h = 0.5 }, position = { x = -24, y = 24 } },
+            { match = { title = "Picture-in-Picture" }, float = true, above = true, focus = false },
+            { match = { app_id = "steam*" }, client_size = false, frame = "force" },
+        },
+    },
+}
+```
+
+`match` names windows as an effect rule's does, by `app_id`, `title`,
+`monitor`, `style`, `focused`, `fullscreen`, `maximized`, `client_side` and
+`blur_region` (not `values`), and by `class`, `instance`, `x11_type`,
+`content_type`, `modal` and `accepts_input` as well; `"*"` is every window.
+`sol.windows()` says what each of yours is called.
+
+| key | what the window opens as |
+|---|---|
+| `workspace` | on that workspace; the view and the keyboard stay where you are |
+| `monitor` | on the monitor of that name, if it is there |
+| `float` | `true` over the layout, `false` in it, a dialog too |
+| `size` | `{ w, h }` with its frame, in pixels or up to 1 as a share of the work area (in floating, less the Atrium's strip), if it floats |
+| `position` | `"center"`, or `{ x, y }` in pixels from the work area's top-left, negative from its far side, if it floats |
+| `above` | kept above the others |
+| `focus` | `false`: without the keyboard, until you go to it, also when the window that had it closes. `true`: with it, and the view goes to its workspace |
+| `fullscreen`, `maximized` | that, or not that, whatever it asks itself |
+| `pane` | framed in that [style](#one-windows-own-frame), `"none"` for no frame |
+| `values` | its style's [parameters](#a-styles-parameters), a table; every matching rule's are merged |
+| `private` | `true`: in no thumbnail a scene shows, of it, its monitor or its workspace |
+| `morph` | the `Solium.morph.name` of an item of a scene, which it opens out of and goes back into ([above](#widget-window)) |
+| `frame` | `"prefer"`, `"force"` or `"allow"`, as in `frames` |
+| `client_size` | `false`: its own least and largest size are not believed |
+
+Every rule that matches counts, and the last to say a key wins. They are read
+once, as the window opens (a launched one, once its application has said its
+name); after that the window is yours to move. `pane` and `values` are asked
+again when the configuration is reloaded. `frame` and `client_size` are
+settled before there is a window to ask about, so they want a rule whose
+`match` is `app_id` alone. A key or a match that cannot be read is left out,
+and `solium --check` names it: `windows.rules[2].flaot`, did you mean
+`windows.rules[2].float`.
+
+How see-through a window is belongs to an effect rule, with the same `match`
+(`alpha` is the default configuration's, in its `effects/`):
+
+```lua
+{ match = { app_id = "kitty" }, part = "client", slot = "replace", effect = "alpha" }
+```
+
+All of it is `lua/rules.lua` and `lua/opening.lua`, over calls your own
+handlers have too: `sol.matcher`, `sol.focus_by_hand`, `sol.private`,
+`sol.keep_above`, `sol.place`. Something a rule cannot say is an `open` handler of yours.
 
 ### Your own mode
 
@@ -2778,9 +3549,10 @@ A mode is a Lua module that reacts to events — a window opening, closing or
 taking focus, a drag ending, the monitors changing, and the rest
 [modes.md lists](modes.md#what-a-mode-is-told) — and asks for placements.
 `tiling.lua` is Hyprland's dwindle and `scrolling.lua` is niri's model; each
-decides where windows go and when, and leaves the arithmetic of the tree and
-the strip to `crates/layout`. Copy either into your own directory and it takes
-over.
+decides where windows go and when, and leaves the tree and the strip to
+`layouts/dwindle.lua` and `layouts/scroller.lua`; the compositor solves the
+tree's tiles and moves its seams. Copy any of them
+into your own directory, `layouts/` included, and the copy takes over.
 
 **[modes.md](modes.md)** is the guide, with a whole working mode in forty lines
 and the two mistakes everyone makes first.
@@ -2861,7 +3633,7 @@ as it animates. The pane styles' README has the rest, under
 
 Solium ships a definitions file for
 [lua-language-server](https://luals.github.io/),
-[`lua/meta/sol.lua`](../crates/solium/lua/meta/sol.lua), which describes every
+[`lua/meta/sol.lua`](../crates/solium-lua/lua/meta/sol.lua), which describes every
 `sol.*` function with its arguments. Point the server at it and your editor
 completes `sol.` and checks what you pass. A `.luarc.json` in
 `~/.config/solium`, beside your `user.lua`:
@@ -2874,7 +3646,7 @@ completes `sol.` and checks what you pass. A `.luarc.json` in
 ```
 
 That is where a package puts Solium's Lua. `dev/install.sh` puts it in
-`~/.local/share/solium/lua`, and in a checkout it is `crates/solium/lua`; write
+`~/.local/share/solium/lua`, and in a checkout it is `crates/solium-lua/lua`; write
 the whole path either way. Naming the `lua` folder rather than `lua/meta`
 also lets the server follow `require("modes")` and the other shipped modules.
 The same file is the Lua API page of the documentation site.

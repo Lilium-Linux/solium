@@ -421,8 +421,12 @@ impl Solium {
             // `text_input::tests::a_field_whose_window_leaves_the_keyboard_on_nothing_is_gone`.
             let focused = keyboard.current_focus();
             self.remember_layer_focus(focused.as_ref());
-            self.text_input_focus(focused.as_ref());
-            self.settle_inhibitors(focused.as_ref());
+            // An input method and a window's own shortcuts are the first
+            // seat's.
+            if self.first_seat_acts() {
+                self.text_input_focus(focused.as_ref());
+                self.settle_inhibitors(focused.as_ref());
+            }
         }
         let client = surface.and_then(|surface| self.display_handle.get_client(surface.id()).ok());
         set_data_device_focus(&self.display_handle, &self.seat, client.clone());
@@ -477,6 +481,9 @@ impl Solium {
     /// matching serial and gives the keyboard to the menu's window. Once the
     /// keyboard grab is gone there is nothing left for it to match.
     pub(crate) fn release_grabs(&mut self) {
+        // The window manager's own drag, and what it bound and is held: the
+        // releases are the lock screen's.
+        crate::input::operation::let_go(self);
         self.layer_keyboard = None;
         // A hosted scene's grab goes first, as the menus do, and the presses
         // swallowed before the lock are forgotten: their releases are the
@@ -520,27 +527,37 @@ impl Solium {
         // still pressed.
         // `state::tests::real_client::lock_focus::the_lock_lets_go_of_a_hosted_scenes_press_and_its_hover`,
         // `qml::hosted::tests::a_press_let_go_of_unseen_is_cancelled_not_clicked`.
-        if let Some(held) = self.scene_press.take() {
-            let location = self
-                .seat
-                .get_pointer()
-                .map(|pointer| pointer.current_location())
-                .unwrap_or_default();
-            let let_go = crate::qml::hosted::ScenePointer {
-                buttons: 0,
-                ..crate::input::scene_event(self, crate::qml::hosted::PointerKind::Release(0))
-            };
-            if let Some(surface) = self.surfaces.get_mut(held.surface) {
-                surface.deliver(&held.output, held.area, location, let_go);
-            }
-            self.redraw = true;
-        }
+        self.let_go_of_scene_press();
         self.scene_hover_seen = None;
         if let Some((id, output)) = self.scene_hovered.take()
             && let Some(surface) = self.surfaces.get_mut(id)
         {
             surface.leave(&output);
         }
+    }
+
+    /// End the press a scene holds from outside: it is told the buttons went
+    /// up unseen.
+    pub(crate) fn let_go_of_scene_press(&mut self) {
+        let Some(held) = self.scene_press.take() else {
+            return;
+        };
+        let location = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        let let_go = crate::qml::hosted::ScenePointer {
+            buttons: 0,
+            ..crate::input::scene_event(self, crate::qml::hosted::PointerKind::Release(0))
+        };
+        let at = self
+            .on_scene(held.surface, &held.output, held.area, location)
+            .map_or(location, |on| on.at);
+        if let Some(surface) = self.surfaces.get_mut(held.surface) {
+            surface.deliver(&held.output, held.area, at, let_go);
+        }
+        self.redraw = true;
     }
 
     /// [`Self::release_grabs`] for one window: dismiss the menus `window` has

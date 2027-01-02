@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="river_layer_shell_v1">
+  <copyright>
+    The interface of river's river-layer-shell-v1 protocol,
+    © Isaac Freund, published under the MIT licence: its names, types,
+    versions and order, which a window manager written for river and
+    this compositor must agree on. River's own descriptions are not
+    here; what Solium does with each message is in
+    crates/solium/src/river/. See THIRD_PARTY.md.
+  </copyright>
+  <description summary="what bars and docks leave of an output"/>
+  <interface name="river_layer_shell_v1" version="1">
+    <enum name="error">
+      <entry name="object_already_created" value="0"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_output">
+      <arg name="id" type="new_id" interface="river_layer_shell_output_v1"/>
+      <arg name="output" type="object" interface="river_output_v1"/>
+    </request>
+    <request name="get_seat">
+      <arg name="id" type="new_id" interface="river_layer_shell_seat_v1"/>
+      <arg name="seat" type="object" interface="river_seat_v1"/>
+    </request>
+  </interface>
+  <interface name="river_layer_shell_output_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="non_exclusive_area">
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+    <request name="set_default"/>
+  </interface>
+  <interface name="river_layer_shell_seat_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="focus_exclusive"/>
+    <event name="focus_non_exclusive"/>
+    <event name="focus_none"/>
+  </interface>
+</protocol>

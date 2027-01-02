@@ -1,6 +1,6 @@
 -- The taskbar's half in Lua (~/.config/solium/shell/Shell.qml is the other):
 -- minimising into the taskbar, restoring, switching to a window on another
--- workspace, the battery reading, and the layout widget's click.
+-- workspace, and the layout widget's click.
 --
 -- Minimising is Solium's own (#30, the shipped minimize.lua): the layouts
 -- leave the window out, an application's own minimise button works, and the
@@ -140,28 +140,6 @@ function taskbar.raise_player(entry, identity, service)
     end
 end
 
-local function read(path)
-    local file = io.open(path, "r")
-    if not file then
-        return nil
-    end
-    local text = file:read("l")
-    file:close()
-    return text
-end
-
-function taskbar.battery()
-    for _, name in ipairs({ "BAT0", "BAT1", "BAT2" }) do
-        local base = "/sys/class/power_supply/" .. name .. "/"
-        local capacity = tonumber(read(base .. "capacity") or "")
-        if capacity then
-            require("bar").battery({ present = true, percent = capacity, status = read(base .. "status") or "" })
-            return
-        end
-    end
-    require("bar").battery({ present = false, percent = 0, status = "" })
-end
-
 sol.on("surface", function(_, action, data)
     data = type(data) == "table" and data or {}
     local id = tonumber(data.id)
@@ -183,8 +161,6 @@ sol.on("surface", function(_, action, data)
         if #keyboard.layouts > 1 then
             sol.keyboard({ active = keyboard.active % #keyboard.layouts + 1 })
         end
-    elseif action == "battery.poll" then
-        taskbar.battery()
     elseif action == "workspace.step" then
         local step = tonumber(data.by)
         if step then

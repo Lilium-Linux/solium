@@ -109,7 +109,7 @@ void main() { gl_FragColor = sol_effect(v_uv); }
 
 /// The warp's vertex shader, which its own program (`warp/gl.rs`) and a
 /// folder's frag compiled into the warp both link against, so the varying
-/// [`WARP_EPILOGUE`] reads is the one this writes.
+/// `WARP_EPILOGUE` reads is the one this writes.
 /// `tests::the_warp_vertex_shader_is_the_one_the_warp_compiles`.
 pub const WARP_VERTEX: &str = r"
 precision highp float;
@@ -121,12 +121,34 @@ attribute vec3 uvq;
 // fragment stage zeroes, which looks exactly like an attribute that was never
 // uploaded.
 varying highp vec3 v_uvq;
+// Where the vertex is in the frame's own pixels, for what is drawn beneath a
+// window through its effect: linear on the screen, as a backdrop is.
+varying highp vec2 v_screen;
+// What a scene in three dimensions gives each of its members (`SCENE_ATTRIBUTES`):
+// how deep the vertex is, which half of its pixels is drawn, and what its
+// back is painted with. Nothing gives them anywhere else, and an attribute
+// nothing gives is (0, 0, 0, 1), which is none of it.
+attribute float sol_near;
+attribute float sol_cut;
+attribute vec4 sol_behind;
+varying highp float v_cut;
+varying highp vec4 v_behind;
 void main() {
     vec3 clip = projection * vec3(position, 1.0);
-    gl_Position = vec4(clip.xy, 0.0, 1.0);
+    gl_Position = vec4(clip.xy, sol_near, 1.0);
+    v_screen = position;
     v_uvq = uvq;
+    v_cut = sol_cut;
+    v_behind = sol_behind;
 }
 ";
+
+/// Where a program drawn in a scene in three dimensions has the attributes
+/// the scene gives: the same in every one, so a scene sets them once whatever
+/// draws next. Every program made from [`WARP_VERTEX`] binds them before it
+/// is linked.
+pub const SCENE_ATTRIBUTES: [(u32, &std::ffi::CStr); 3] =
+    [(7, c"sol_near"), (6, c"sol_cut"), (5, c"sol_behind")];
 
 /// The warp's: the same divide its own fragment shader does
 /// (`warp/gl.rs`), so one `.frag` runs in either host.
@@ -134,8 +156,49 @@ void main() {
 const WARP_EPILOGUE: &str = "
 #line 0 2
 uniform float alpha;
+uniform sampler2D sol_beneath_sampler;
+uniform vec4 sol_beneath_map;
+uniform vec4 sol_beneath_rect;
+uniform vec4 sol_beneath_radii;
+uniform vec2 sol_beneath_size;
 varying highp vec3 v_uvq;
-void main() { gl_FragColor = sol_effect(v_uvq.xy / v_uvq.z) * alpha; }
+varying highp vec2 v_screen;
+varying highp float v_cut;
+varying highp vec4 v_behind;
+void main() {
+    vec2 uv = v_uvq.xy / v_uvq.z;
+    if (sol_beneath > 0.5) {
+        // The glass behind the window, where the effect leaves the window
+        // there: how much of an opaque picture it lets through here, less
+        // what it draws of its own over none.
+        sol_probe = vec4(1.0);
+        float kept = sol_effect(uv).a;
+        sol_probe = vec4(0.0);
+        kept = clamp(kept - sol_effect(uv).a, 0.0, 1.0);
+        vec2 px = uv * sol_beneath_size - sol_beneath_rect.xy;
+        float inside = clamp(0.5 - sol_sdf_rrect(px, sol_beneath_rect.zw, sol_beneath_radii), 0.0, 1.0);
+        gl_FragColor = texture2D(sol_beneath_sampler, v_screen * sol_beneath_map.xy + sol_beneath_map.zw) * (alpha * inside * kept);
+    } else {
+        gl_FragColor = sol_effect(uv) * alpha;
+        if (v_behind.a < 1.0) {
+            gl_FragColor.rgb = mix(v_behind.rgb * gl_FragColor.a, gl_FragColor.rgb, v_behind.a);
+        }
+    }
+    if (v_behind.a > 1.5 || (v_cut != 0.0 && (gl_FragColor.a >= 0.996) == (v_cut > 0.0))) {
+        discard;
+    }
+}
+";
+
+/// What the warp's reads come through: the picture, or while the glass
+/// beneath the window is drawn through the window's effect
+/// ([`WARP_EPILOGUE`]), one colour everywhere, which asks the effect how much
+/// of a window it leaves and not what it makes of one.
+/// `tests::what_is_beneath_a_window_goes_through_its_effect`.
+const WARP_READ: &str = "uniform float sol_beneath;
+highp vec4 sol_probe = vec4(0.0);
+vec4 sol_tex(vec2 uv) {
+    if (sol_beneath > 0.5) { return sol_probe; }
 ";
 
 const HEAD: &str = "#version 100
@@ -189,7 +252,7 @@ float sol_noise(vec2 p) {
 /// accepts besides the known texture names (`tests::lint_names_an_undeclared_param_at_its_line`
 /// reads `sol_tex` and `sol_effect` with no lint), and what a saved name may
 /// not be (`stage::tests::a_saved_name_is_a_new_glsl_name`).
-pub(crate) const VOCABULARY: [&str; 24] = [
+pub(crate) const VOCABULARY: [&str; 29] = [
     "effect",
     "tex",
     "tex_sampler",
@@ -214,13 +277,19 @@ pub(crate) const VOCABULARY: [&str; 24] = [
     "shape",
     "hash",
     "noise",
+    "grab",
+    "lag",
+    "axis",
+    "scale",
+    "phase",
 ];
 
 /// The prelude names a pass run once over a whole monitor cannot know,
 /// because they are a part's (its box, its shape, its own pixels, its
-/// transition): a step whose `.frag` reads one is never memoised (Ruling F30).
+/// transition), or move while nothing behind the part does (`sol_time`): a
+/// step whose `.frag` reads one is never memoised (Ruling F30).
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const PER_PART: [&str; 15] = [
+pub const PER_PART: [&str; 21] = [
     "sol_content",
     "sol_part",
     "sol_to_pane",
@@ -236,13 +305,19 @@ pub const PER_PART: [&str; 15] = [
     "sol_clamped",
     "sol_direction",
     "sol_seed",
+    "sol_grab",
+    "sol_lag",
+    "sol_axis",
+    "sol_scale",
+    "sol_phase",
+    "sol_time",
 ];
 
 /// The prelude names a pass over a whole monitor may read: in a memo
 /// `sol_size` and `uv` are the monitor's, not a part's padded box. Every
 /// prelude name is in exactly one of the two lists.
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const MONITOR_WIDE: [&str; 11] = [
+pub const MONITOR_WIDE: [&str; 10] = [
     "sol_effect",
     "sol_tex",
     "sol_tex_sampler",
@@ -250,7 +325,6 @@ pub const MONITOR_WIDE: [&str; 11] = [
     "sol_tex_clamp",
     "sol_texel",
     "sol_size",
-    "sol_time",
     "sol_sdf_rrect",
     "sol_hash",
     "sol_noise",
@@ -284,7 +358,7 @@ pub fn clamp_of(name: &str) -> String {
     format!("sol_{name}_clamp")
 }
 
-fn glsl_type(kind: ParamKind) -> &'static str {
+pub(crate) fn glsl_type(kind: ParamKind) -> &'static str {
     match kind {
         ParamKind::Float => "float",
         ParamKind::Int => "int",
@@ -296,11 +370,18 @@ fn glsl_type(kind: ParamKind) -> &'static str {
 /// `tests::a_name_missing_from_uses_reads_transparent_and_has_0`,
 /// `tests::the_prelude_sdf_keeps_the_interior_term_and_the_clamp`.
 pub fn prelude(signature: &Signature) -> String {
-    let mut text = String::from(HEAD);
+    let mut text = match signature.host {
+        Host::Pass => HEAD.to_owned(),
+        Host::Warp => HEAD.replacen("vec4 sol_tex(vec2 uv) {\n", WARP_READ, 1),
+    };
+    let probed = match signature.host {
+        Host::Pass => "",
+        Host::Warp => "if (sol_beneath > 0.5) { return sol_probe; } ",
+    };
     for name in &signature.known {
         if signature.uses.contains(name) {
             text.push_str(&format!(
-                "uniform sampler2D {sampler};\nuniform vec4 {boxed};\nuniform vec4 {clamped};\nvec4 sol_{name}(vec2 uv) {{ return texture2D({sampler}, clamp({boxed}.xy + uv * {boxed}.zw, {clamped}.xy, {clamped}.zw)); }}\n#define SOL_HAS_{name} 1\n",
+                "uniform sampler2D {sampler};\nuniform vec4 {boxed};\nuniform vec4 {clamped};\nvec4 sol_{name}(vec2 uv) {{ {probed}return texture2D({sampler}, clamp({boxed}.xy + uv * {boxed}.zw, {clamped}.xy, {clamped}.zw)); }}\n#define SOL_HAS_{name} 1\n",
                 sampler = sampler(name),
                 boxed = box_of(name),
                 clamped = clamp_of(name),
@@ -318,13 +399,19 @@ pub fn prelude(signature: &Signature) -> String {
     // pane coordinates is continuous across a pane and its popups. A pass's
     // `uv` is its own box, so there it is the whole square, a constant, and
     // one `.frag` compiles in either host.
+    // Where a moved window is held, in its unit square, and its lag in
+    // logical pixels, are the warp's too: a pass moves nothing.
     // `tests::the_warp_prelude_declares_the_part`.
     text.push_str(match signature.host {
-        Host::Warp => "uniform vec4 sol_part;\n",
-        Host::Pass => "const vec4 sol_part = vec4(0.0, 0.0, 1.0, 1.0);\n",
+        Host::Warp => {
+            "uniform vec4 sol_part;\nuniform vec2 sol_grab;\nuniform vec2 sol_lag;\nuniform int sol_axis;\nuniform float sol_scale;\n"
+        }
+        Host::Pass => {
+            "const vec4 sol_part = vec4(0.0, 0.0, 1.0, 1.0);\nconst vec2 sol_grab = vec2(0.5);\nconst vec2 sol_lag = vec2(0.0);\nconst int sol_axis = 0;\nconst float sol_scale = 1.0;\n"
+        }
     });
     text.push_str(
-        "vec2 sol_to_pane(vec2 uv) { return sol_part.xy + uv * (sol_part.zw - sol_part.xy); }\n",
+        "vec2 sol_to_pane(vec2 uv) { return sol_part.xy + uv * (sol_part.zw - sol_part.xy); }\nfloat sol_phase(vec2 uv) { return sol_axis == 0 ? 1.0 - uv.y : sol_axis == 1 ? uv.y : sol_axis == 2 ? uv.x : 1.0 - uv.x; }\n",
     );
     // Last, always: the user's file is line 1 of string 1 (Ruling 6).
     // `tests::the_users_file_is_its_own_source_string`.
@@ -357,7 +444,7 @@ pub struct Lint {
 /// A block comment leaves one space, as GLSL reads it, so the names either
 /// side of one stay two names.
 /// `tests::lint_skips_comments`, `tests::per_part_names_are_found_outside_comments`.
-fn uncommented(text: &str) -> String {
+pub(crate) fn uncommented(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -391,7 +478,7 @@ fn uncommented(text: &str) -> String {
 }
 
 /// Every identifier on a line.
-fn identifiers(line: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn identifiers(line: &str) -> impl Iterator<Item = &str> {
     line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|word| !word.is_empty())
 }
@@ -447,7 +534,10 @@ pub fn lint(signature: &Signature, user: &str) -> Vec<Lint> {
                     .unwrap_or(name);
                 let used = signature.uses.iter().any(|each| each == base);
                 if is_known(base) {
-                    if !used && word.starts_with("sol_") {
+                    // The picture from before a size change is the warp's to
+                    // read, and the pass such an effect also makes is not
+                    // drawn: nothing to list it in.
+                    if !used && base != "old" && word.starts_with("sol_") {
                         found.push(if base == name {
                             Lint {
                                 line: number,
@@ -801,6 +891,34 @@ mod tests {
             "{}",
             warp.epilogue
         );
+    }
+
+    /// **What is beneath a window goes through its effect** (#197): in the
+    /// warp every picture the frag reads can be one colour instead, and the
+    /// epilogue asks the frag of an opaque one and of none how much of the
+    /// window it leaves, and draws the backdrop by that. A pass has none of
+    /// it, and its prelude is what it was.
+    #[test]
+    fn what_is_beneath_a_window_goes_through_its_effect() {
+        let of = |host| {
+            assemble(
+                &Signature {
+                    host,
+                    ..signature(&["old"], &["old"])
+                },
+                "vec4 sol_effect(vec2 uv) { return mix(sol_tex(uv), sol_old(uv), 0.5); }\n",
+            )
+        };
+        let warp = of(Host::Warp);
+        assert_eq!(
+            warp.prelude.matches("{ return sol_probe; }").count(),
+            2,
+            "{}",
+            warp.prelude
+        );
+        assert!(warp.epilogue.contains("sol_probe = vec4(1.0);"));
+        let pass = of(Host::Pass);
+        assert!(!pass.prelude.contains("sol_probe") && !pass.epilogue.contains("sol_beneath"));
     }
 
     /// **The warp's prelude declares the part** of the pane's unit square

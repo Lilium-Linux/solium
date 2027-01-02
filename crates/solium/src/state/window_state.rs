@@ -21,6 +21,8 @@
 
 use super::*;
 
+use solium_wm_protocol::Request;
+
 /// Whether a window is fullscreen and maximised, as the compositor last set
 /// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub(crate) struct States {
 /// A window's [`States`], whichever kind it is: for an xdg toplevel the state
 /// its next configure carries, so nothing waits for the client, and for an X11
 /// window its `_NET_WM_STATE`. The one answer for everything that asks: the
-/// stacking over the bars, a rule's `fullscreen`, `sol.windows()`, the windows
+/// stacking over the bars, a rule's `fullscreen`, the `window` rows, the windows
 /// model, and the toggles themselves.
 pub(crate) fn states(window: &Window) -> States {
     if let Some(toplevel) = window.toplevel() {
@@ -160,7 +162,7 @@ fn answer_unchanged(window: &Window) {
 /// managed one is given a frame at its first frame (`show_if_new`, "a client
 /// that never negotiates still gets a frame"), so leaving fullscreen gives it
 /// one back.
-fn draws_its_own_frame(window: &Window) -> bool {
+pub(super) fn draws_its_own_frame(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_pending_state(|state| state.decoration_mode) == Some(Mode::ClientSide)
     })
@@ -183,7 +185,7 @@ pub(crate) enum MaximizeAnswer {
 /// layout's tile outranks it (`Pane::maximized_by_client`, #450).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asker {
-    /// The person at the machine: super+shift+m, `sol.toggle_maximize`, the
+    /// The person at the machine: super+shift+m, `toggle-maximize`, the
     /// frame's button or a double click on its titlebar. Lifts a window out
     /// of its tile (#150).
     User,
@@ -316,7 +318,7 @@ impl Solium {
         if let Some(pane) = self.panes.get_mut(id) {
             pane.set_slot(screen);
         }
-        self.map_stacked(window.clone(), screen.loc, true);
+        self.map_stacked(window.clone(), screen.loc, false);
         // And grown there on screen, with the motion the scripts answer
         // `fullscreen` with. Not for a second request from a window that is
         // fullscreen already: nothing has changed to tell.
@@ -411,7 +413,7 @@ impl Solium {
             if let Some(pane) = self.panes.get_mut(id) {
                 pane.set_slot(back);
             }
-            self.map_stacked(window.clone(), back.loc, true);
+            self.map_stacked(window.clone(), back.loc, false);
         }
         // Back in a tile, and the layout says where that is now, as
         // `toggle_maximize` asks it. Only then: a window going back to where
@@ -472,7 +474,7 @@ impl Solium {
         self.fullscreen(window, output);
     }
 
-    /// Fullscreen if it is not, and back if it is: `sol.toggle_fullscreen`,
+    /// Fullscreen if it is not, and back if it is: `toggle-fullscreen`,
     /// super+f, and a hosted scene's `windows.fullscreen`, made as the
     /// window's own client would ask.
     /// `a_script_toggles_fullscreen_and_maximised_as_the_client_would`.
@@ -481,6 +483,62 @@ impl Solium {
             self.unfullscreen(window);
         } else {
             self.fullscreen(window, None);
+        }
+    }
+
+    /// Fullscreen on the monitor of this name, or the one it is on, or out
+    /// of it, whichever it is now: what a window manager says, where
+    /// super+f turns it round.
+    /// `tests::real_client::follow::operation::fullscreen_is_said_and_not_turned_round`.
+    pub(crate) fn set_fullscreen(&mut self, window: &Window, on: bool, monitor: Option<&str>) {
+        if !on {
+            self.unfullscreen(window);
+            return;
+        }
+        let named = monitor.and_then(|name| {
+            self.space
+                .outputs()
+                .find(|output| output.name() == name)
+                .cloned()
+        });
+        if states(window).fullscreen {
+            let there = self
+                .real_geometry(window)
+                .and_then(|real| self.output_of(real));
+            if named.is_none() || named == there {
+                return;
+            }
+        }
+        self.fullscreen(window, named);
+    }
+
+    /// An application asking for its window to be fullscreen, on `output` if
+    /// it named one: the window manager's to do when it takes such requests,
+    /// and otherwise done.
+    pub(crate) fn client_fullscreen(&mut self, window: &Window, output: Option<Output>) {
+        let named = output.as_ref().map(Output::name);
+        if self.offer(window, Request::Fullscreen(named)) {
+            answer_unchanged(window);
+        } else {
+            self.fullscreen(window, output);
+        }
+    }
+
+    /// And to leave it.
+    pub(crate) fn client_unfullscreen(&mut self, window: &Window) {
+        if self.offer(window, Request::ExitFullscreen) {
+            answer_unchanged(window);
+        } else {
+            self.unfullscreen(window);
+        }
+    }
+
+    /// And to be minimized.
+    pub(crate) fn client_minimize(&mut self, window: &Window) {
+        if !self.offer(window, Request::Minimize)
+            && let Some(pane) = self.panes.id_of(window)
+        {
+            self.minimize(pane);
         }
     }
 
@@ -508,6 +566,15 @@ impl Solium {
             return;
         };
         let tiled = pane.placed().is_some() || pane.left_tile().is_some();
+        let asked = if wants {
+            Request::Maximize
+        } else {
+            Request::Unmaximize
+        };
+        if states(window).maximized != wants && self.offer(window, asked) {
+            answer_unchanged(window);
+            return;
+        }
         match answer_maximize(states(window), wants) {
             MaximizeAnswer::Toggle if wants && tiled => answer_unchanged(window),
             MaximizeAnswer::Toggle => self.maximize_toggled(window, Asker::Client),

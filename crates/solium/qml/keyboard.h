@@ -31,6 +31,12 @@ class SoliumKeyboardState : public QObject
     Q_PROPERTY(QStringList layouts READ layouts NOTIFY layoutsChanged)
     Q_PROPERTY(bool caps READ caps NOTIFY capsChanged)
     Q_PROPERTY(bool num READ num NOTIFY numChanged)
+    /* The modifiers held, as Qt's KeyboardModifiers (`Qt.AltModifier` and
+     * the rest), whatever holds the keyboard: a switcher opened by alt+tab
+     * reads Alt let go even before it took the keyboard. 0 while the session
+     * is locked.
+     * `models::keyboard::tests::the_keyboard_singleton_says_which_modifiers_are_held_and_none_while_locked`. */
+    Q_PROPERTY(int modifiers READ modifiers NOTIFY modifiersChanged)
     Q_PROPERTY(bool shortcutsInhibited READ shortcutsInhibited NOTIFY shortcutsChanged)
     Q_PROPERTY(qulonglong shortcutsOwner READ shortcutsOwner NOTIFY shortcutsChanged)
 public:
@@ -41,6 +47,7 @@ public:
     QStringList layouts() const { return m_layouts; }
     bool caps() const { return m_caps; }
     bool num() const { return m_num; }
+    int modifiers() const { return m_modifiers; }
     bool shortcutsInhibited() const { return m_shortcuts_inhibited; }
     qulonglong shortcutsOwner() const { return m_shortcuts_owner; }
 
@@ -55,6 +62,7 @@ signals:
     void layoutsChanged();
     void capsChanged();
     void numChanged();
+    void modifiersChanged();
     void shortcutsChanged();
     /* A real change: "layout", "caps" or "num". */
     void changed(const QString &what);
@@ -66,6 +74,7 @@ private:
     QStringList m_layouts;
     bool m_caps = false;
     bool m_num = false;
+    int m_modifiers = 0;
     bool m_shortcuts_inhibited = false;
     qulonglong m_shortcuts_owner = 0;
 };

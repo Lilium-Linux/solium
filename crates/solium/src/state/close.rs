@@ -4,6 +4,7 @@
 //! and the scripts' events for all of it.
 
 use super::*;
+use crate::pane::Reply;
 
 impl Solium {
     /// The panes stacked under this one this instant, bottom to top: what a
@@ -44,14 +45,15 @@ impl Solium {
         pane.placed().unwrap_or_else(|| self.pane_outer(pane))
     }
 
-    /// Ask a window to close, once it has finished leaving.
+    /// Ask a window to close, and start it leaving.
     ///
     /// A close is a request the client may refuse, so the compositor cannot
     /// simply animate the window away and drop it. What it can do is animate
-    /// first and ask afterwards: the window shrinks and fades while it is
-    /// still alive, and the request goes out when that lands. A client that
-    /// refuses is left with a window that is drawn away -- so the transform is
-    /// cleared in that case too, and the window comes back.
+    /// without waiting for the answer: the window shrinks and fades while it
+    /// is still alive. A Wayland client is asked as that starts (#231) and an
+    /// X11 one when it lands. A client that refuses is left with a window
+    /// that is drawn away -- so the transform is cleared in that case too,
+    /// and the window comes back.
     ///
     /// This covers closes the compositor asks for -- a frame button, a
     /// binding, a script. A client that exits on its own plays the same fade,
@@ -101,9 +103,47 @@ impl Solium {
         // with nothing to show for the first `GRACE` (`Pane::x11_refused_once`,
         // set by `settle_refused`'s own silent route and nowhere a dialog
         // answered). The first `super+q` is still only ever a request.
-        if pane.leaving() {
+        if pane.leaving() || pane.awaiting().is_some() {
             return;
         }
+        // **A Wayland application is asked first, and its window waits for
+        // the answer** (#231), for `config.close.patience`. One that goes
+        // fades from the frame it went on (`depart`), which for an
+        // application that simply closes is the next frame or two. One that
+        // draws its answer in the window -- a terminal asking "are you
+        // sure?" -- keeps the window exactly as it is
+        // (`note_redraw_after_close`). One that says nothing fades when the
+        // patience runs out (`settle_awaiting`), as every window did before.
+        // Fading first and asking afterwards showed the question in a window
+        // that had already gone.
+        //
+        // With no patience, and for an X11 window or one whose application
+        // never arrived, the fade starts now. So does a scene's own window:
+        // it has no application to refuse, and its way back into its item
+        // begins on the frame it is closed in.
+        if !self.close_patience.is_zero()
+            && pane.client().and_then(Window::toplevel).is_some()
+            && !self.windowed.holds(id)
+        {
+            let until = self.clock.now() + self.close_patience;
+            self.ask_wayland(id);
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.await_answer(until);
+            }
+            // `settle_awaiting` has a deadline to meet, and only a frame
+            // meets it.
+            self.redraw = true;
+            return;
+        }
+        self.begin_fade(id);
+    }
+
+    /// Start a window leaving: its fade, its place at the front, and the
+    /// layout told the close has begun. [`Self::close_pane`] decides when.
+    fn begin_fade(&mut self, id: crate::pane::PaneId) {
+        let Some(pane) = self.panes.get(id) else {
+            return;
+        };
         // No `let else`. `pane_outer` answers for every pane there is -- see
         // its own documentation -- and the bail that used to be here was dead
         // code that read as a real case: a window the compositor cannot
@@ -114,11 +154,38 @@ impl Solium {
         // drawn while it is closed, and the present that put it away is kept,
         // so a close it refuses leaves it put away where it was.
         // `tests::real_client::reflow_on_close::minimize::a_close_a_minimized_window_refuses_leaves_it_put_away`.
+        let mut took = None;
         if !pane.minimized() {
-            present::close(pane, outer, now);
+            took = self.close_with_effect(id, outer, now);
         }
         if let Some(pane) = self.panes.get_mut(id) {
-            pane.begin_closing(now + present::CLOSING);
+            // The application is asked as soon as it ever was, or sooner for
+            // a shorter effect: a longer one plays on over the window it is
+            // tearing down, and over its last picture once it has
+            // (`tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`).
+            // With no application yet there is nobody to ask, and that
+            // moment is when the window goes: as its effect ends
+            // (`tests::real_client::reflow_on_close::transitions::a_loading_window_closed_by_hand_plays_its_effect_out`).
+            let asks = match took {
+                None => present::CLOSING,
+                Some(took) if pane.client().is_none() => took,
+                Some(took) => took.min(present::CLOSING),
+            };
+            pane.begin_closing(now + asks);
+            pane.set_lands_at(took.map(|took| now + took));
+        }
+        // **And a Wayland client is asked no later than now** (#231): one
+        // `close_pane` did not wait for is asked as its fade starts rather
+        // than when it lands. A client that goes leaves on this fade
+        // (`depart`), and one that refuses by drawing is heard while its
+        // window is still on screen, so the fade turns round where it is
+        // (`settle_redrawn`) instead of landing first.
+        // `a_refusal_drawn_during_the_fade_turns_the_window_round_before_it_vanishes`.
+        // A scene's own window goes when the fade lands (`settle_closing`),
+        // so that one opened again meanwhile is the same window
+        // (`tests::real_client::reflow_on_close::flights::a_window_opened_again_as_it_closes_is_the_same_one`).
+        if !self.windowed.holds(id) {
+            self.ask_wayland(id);
         }
         // **In front for its fade** (#128's review, findings 2 and 6). The
         // layout is about to move a neighbour into this window's space, and the
@@ -143,7 +210,7 @@ impl Solium {
         //
         // Every route here arrives with the scripts back in their slot, which
         // is what `trigger_closing` needs to deliver this at all: the frame
-        // button is `frame_action` off a pointer press, and `sol.close` --
+        // button is `frame_action` off a pointer press, and `close` --
         // `super+q` included, which is a binding in `init.lua` -- is a
         // `Command::Close`, applied by `apply` after the dispatch that asked for
         // it has returned the scripts. See
@@ -151,7 +218,9 @@ impl Solium {
         self.trigger_closing(id);
     }
 
-    /// Send the close to every window whose leaving animation has landed.
+    /// Start the wait on every window whose leaving animation has landed,
+    /// and send the close to the ones not asked yet: an X11 window, and a
+    /// pane whose client arrived during its fade.
     ///
     /// Returns whether any window is still on its way out, so the backend
     /// keeps drawing until they are gone.
@@ -227,8 +296,11 @@ impl Solium {
             // an honest, slow close (`settle_refused`'s own note on `GRACE`)
             // without guessing -- the client had its whole `GRACE` and never
             // even started answering.
-            if let Some(toplevel) = window.toplevel() {
-                toplevel.send_close();
+            if window.toplevel().is_some() {
+                // Asked already, as its fade began: see `ask_wayland`. Only a
+                // pane that had no client then, and has one now, is asked
+                // here.
+                self.ask_wayland(id);
             } else if let Some(x11) = window.x11_surface() {
                 let refused_before = self.panes.get(id).is_some_and(Pane::x11_refused_once);
                 let pid = refused_before
@@ -263,7 +335,15 @@ impl Solium {
             // `mark_asked`, so the window is still `leaving` in the snapshot,
             // as it is until `close` or `refused`.
             // `with_reflow_on_close_when_landed_the_grid_waits_for_the_close_to_land`.
-            self.trigger_close_landed(id);
+            //
+            // An effect longer than the plain fade lands later, and is told
+            // then (`Self::settle_landed`).
+            if let Some(pane) = self.panes.get_mut(id)
+                && pane.lands_at().is_none_or(|at| now >= at)
+            {
+                pane.set_lands_at(None);
+                self.trigger_close_landed(id);
+            }
             // **And the keyboard leaves with the pixels.** After `mark_asked`,
             // not before: `stop_closing` above has already cleared the other
             // half of `Pane::leaving`, so until this line the pane would still
@@ -306,9 +386,9 @@ impl Solium {
 
     /// Bring back a window that was asked to close and did not.
     ///
-    /// The window is animated away before the request goes out, because
-    /// waiting for the client would mean nothing happening for as long as the
-    /// client took. When the client honours it, that is right. When it does
+    /// The window is animated away without waiting for its client's answer,
+    /// because waiting would mean nothing happening for as long as the client
+    /// took. When the client honours it, that is right. When it does
     /// not -- a terminal asking whether you meant it, an editor with unsaved
     /// work -- the window is left drawn away and invisible, still holding its
     /// place in the layout, until something unrelated happens to move it. From
@@ -430,6 +510,227 @@ impl Solium {
         self.panes.iter().any(|pane| pane.asked_at().is_some())
     }
 
+    /// Tell the scripts of every close whose effect has played out since its
+    /// application was asked: what `settle_closing` told of a plain one as it
+    /// asked. The window is held gone from here on, as it is there.
+    /// `tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`.
+    pub(crate) fn settle_landed(&mut self, now: std::time::Duration) {
+        let landed: Vec<crate::pane::PaneId> = self
+            .panes
+            .iter()
+            .filter(|pane| pane.asked_at().is_some())
+            .filter(|pane| pane.lands_at().is_some_and(|at| now >= at))
+            .map(Pane::id)
+            .collect();
+        for id in landed {
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.set_lands_at(None);
+            }
+            self.trigger_close_landed(id);
+        }
+    }
+
+    /// Send a Wayland client its close request, once per close, with a ping
+    /// behind it whose pong says the request has been read (#231). See
+    /// [`Reply`].
+    ///
+    /// Nothing for an X11 window, which `settle_closing` asks when the fade
+    /// has landed: the second request to one is a kill (#221), and that is
+    /// not decided while the first fade is still playing.
+    fn ask_wayland(&mut self, id: crate::pane::PaneId) {
+        let Some(pane) = self.panes.get(id) else {
+            return;
+        };
+        if pane.reply() != Reply::None {
+            return;
+        }
+        let Some(toplevel) = pane.client().and_then(Window::toplevel) else {
+            return;
+        };
+        toplevel.send_close();
+        let pinged = toplevel
+            .client()
+            .send_ping(smithay::utils::SERIAL_COUNTER.next_serial())
+            .is_ok();
+        if let Some(pane) = self.panes.get_mut(id) {
+            pane.heard(Reply::Sent { pinged });
+        }
+    }
+
+    /// A client has answered a ping: every close request sent to it before
+    /// that ping has been read (#231). See [`Reply`].
+    pub(crate) fn close_read(&mut self, client: &smithay::wayland::shell::xdg::ShellClient) {
+        let sent: Vec<(crate::pane::PaneId, bool)> = self
+            .panes
+            .iter()
+            .filter_map(|pane| match pane.reply() {
+                Reply::Sent { pinged } => Some((pane.id(), pinged)),
+                _ => None,
+            })
+            .collect();
+        for (id, pinged) in sent {
+            let Some(toplevel) = self
+                .panes
+                .get(id)
+                .and_then(Pane::client)
+                .and_then(Window::toplevel)
+                .filter(|toplevel| toplevel.client() == *client)
+            else {
+                continue;
+            };
+            let reply = if pinged {
+                Reply::Read
+            } else {
+                // The pong was for a ping sent before this pane's request.
+                // Its own goes out now that the client can take one.
+                Reply::Sent {
+                    pinged: toplevel
+                        .client()
+                        .send_ping(smithay::utils::SERIAL_COUNTER.next_serial())
+                        .is_ok(),
+                }
+            };
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.heard(reply);
+            }
+        }
+    }
+
+    /// Note a new buffer on the window of a client that has read a close
+    /// request and is still here: the first sign that it is not going to
+    /// close (#231). Called on every commit, ahead of the buffer being taken.
+    ///
+    /// Only the first such frame is noted. [`Self::settle_redrawn`] counts
+    /// from it, and a client drawing its prompt in several frames has still
+    /// said one thing.
+    pub(super) fn note_redraw_after_close(&mut self, surface: &WlSurface) {
+        let Some(id) = self
+            .panes
+            .iter()
+            .find(|pane| {
+                pane.reply() == Reply::Read
+                    && pane
+                        .client()
+                        .and_then(Window::toplevel)
+                        .is_some_and(|toplevel| toplevel.wl_surface() == surface)
+            })
+            .map(Pane::id)
+        else {
+            return;
+        };
+        let attached = with_states(surface, |states| {
+            matches!(
+                states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SurfaceAttributes>()
+                    .current()
+                    .buffer,
+                Some(smithay::wayland::compositor::BufferAssignment::NewBuffer(_))
+            )
+        });
+        if !attached {
+            return;
+        }
+        let now = self.clock.now();
+        let Some(pane) = self.panes.get_mut(id) else {
+            return;
+        };
+        if pane.awaiting().is_some() {
+            // Still waiting to fade: the application has answered in its own
+            // window, and the close is over with nothing having moved. No
+            // script is told, because nothing happened to tell of. If it
+            // goes after all, that is a window closing itself.
+            // `a_window_whose_application_asks_inside_it_is_never_faded`.
+            tracing::debug!(
+                pane = id.get(),
+                "a window answered a close by drawing; leaving it where it is"
+            );
+            pane.stop_awaiting();
+            pane.heard(Reply::None);
+            return;
+        }
+        pane.heard(Reply::Drew(now));
+        // `settle_redrawn` has a deadline to meet now, and only a frame
+        // meets it.
+        self.redraw = true;
+    }
+
+    /// Start the fade of every window whose application was asked to close
+    /// and has neither gone nor answered within `config.close.patience`
+    /// (#231). See [`Self::close_pane`].
+    ///
+    /// Returns whether any window is still waiting, so the frames keep
+    /// coming until its patience has run out.
+    pub(crate) fn settle_awaiting(&mut self, now: std::time::Duration) -> bool {
+        // A window whose client went while it waited is fading already, on
+        // `depart`'s fade, and is nobody's to start.
+        let waits = |pane: &Pane| !pane.gone() && !pane.ghost();
+        let due: Vec<crate::pane::PaneId> = self
+            .panes
+            .iter()
+            .filter(|pane| waits(pane) && pane.awaiting().is_some_and(|until| now >= until))
+            .map(Pane::id)
+            .collect();
+        for id in due {
+            if let Some(pane) = self.panes.get_mut(id) {
+                pane.stop_awaiting();
+            }
+            self.begin_fade(id);
+        }
+        self.panes
+            .iter()
+            .any(|pane| waits(pane) && pane.awaiting().is_some())
+    }
+
+    /// Bring back every window whose client read the close, drew a new frame
+    /// and is still here a moment later (#231).
+    ///
+    /// The evidence [`Self::settle_refused`]'s `GRACE` asks for, arriving
+    /// early: a terminal that asks "are you sure?" inside its own window has
+    /// its prompt on screen within a frame or two, and used to have it drawn
+    /// invisible for the rest of the second.
+    ///
+    /// Returns whether any such window is still being waited on, so the
+    /// frames keep coming until it is decided.
+    pub(crate) fn settle_redrawn(&mut self, now: std::time::Duration) -> bool {
+        /// How long a client that drew after reading the close has to go
+        /// after all, before its window is given back.
+        ///
+        /// **One more frame is not a refusal yet.** A player or a browser
+        /// reads the request and tears itself down over the next few frames,
+        /// drawing as it goes; given back at its first frame, its window
+        /// would fade in and vanish again. A client that is closing has gone
+        /// inside this, and one that is asking is still here after it, which
+        /// costs a refused window a tenth of a second where it used to cost
+        /// the whole of `GRACE`. A constant beside `GRACE` and `RETURN`, as
+        /// they are.
+        const HELD: std::time::Duration = std::time::Duration::from_millis(100);
+
+        let due: Vec<crate::pane::PaneId> = self
+            .panes
+            .iter()
+            .filter(|pane| {
+                // A client that went in the meantime answered the close after
+                // all, and its pane only lasts out the frame.
+                !pane.gone()
+                    && matches!(pane.reply(), Reply::Drew(at) if now.saturating_sub(at) >= HELD)
+            })
+            .map(Pane::id)
+            .collect();
+        for id in due {
+            tracing::debug!(
+                pane = id.get(),
+                "a window answered a close by drawing; bringing it back"
+            );
+            // Declined, it is retried on the next frame: the reply stays
+            // `Drew` until `give_back` takes.
+            self.give_back(id, now);
+        }
+        self.panes
+            .iter()
+            .any(|pane| !pane.gone() && matches!(pane.reply(), Reply::Drew(_)))
+    }
+
     /// Put a window that was asked to close back on screen, and stop waiting on
     /// it.
     ///
@@ -455,7 +756,7 @@ impl Solium {
     /// it.** On `settle_refused`'s path `asked_at` is left set, so the pane is
     /// still due next frame, `settle_refused` returns `true`, and the backend
     /// keeps drawing. On [`Self::refused_with_a_dialog`]'s path `asked_at` is
-    /// `None` — the request has not gone out yet — so that mechanism does not
+    /// `None` — the fade has not landed yet — so that mechanism does not
     /// reach it at all, and `Pane::answered` is what carries the retry:
     /// `settle_closing` finds the flag at the `CLOSING` deadline and calls this
     /// again instead of sending the request. Either way a busy slot costs a
@@ -491,7 +792,7 @@ impl Solium {
     /// time had passed since `now` for the fade to show. See [`super::workspaces::SETTLED`], and
     /// `a_refused_close_gives_the_keyboard_back_to_the_window_it_brings_back`,
     /// which pins the progress-zero case rather than hoping for it.
-    fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
+    pub(super) fn give_back(&mut self, id: crate::pane::PaneId, now: std::time::Duration) -> bool {
         /// How long the window takes to fade back in.
         const RETURN: std::time::Duration = std::time::Duration::from_millis(150);
         // **A let-go the close kept waiting is taken first, before the return
@@ -517,9 +818,22 @@ impl Solium {
         // would be a transform playing and so draw it, and the present that
         // put it away kept (#30). `close_pane` started no fade on it.
         // `tests::real_client::reflow_on_close::minimize::a_close_a_minimized_window_refuses_leaves_it_put_away`.
-        if !pane.minimized()
-            && !present::clear(pane, outer, now, RETURN, solium_animation::Curve::OutCubic)
-        {
+        //
+        // One that left through an effect comes back through it, from as far
+        // as it had got.
+        // `tests::real_client::reflow_on_close::transitions::a_refused_close_plays_its_effect_back`.
+        let (took, easing) =
+            present::way_back(pane, now).unwrap_or((RETURN, solium_animation::Curve::OutCubic));
+        // One on its way back into an item, or there, comes out again.
+        // `tests::real_client::reflow_on_close::flights::a_refused_close_brings_the_window_out_again`.
+        let flown = !pane.minimized() && self.fly_out(id, now);
+        if !flown {
+            self.leave_home(id);
+        }
+        let Some(pane) = self.panes.get(id) else {
+            return true;
+        };
+        if !flown && !pane.minimized() && !present::clear(pane, outer, now, took, easing) {
             if let (Some(owed), Some(pane)) = (owed, self.panes.get_mut(id)) {
                 pane.owe_let_go(owed);
             }
@@ -528,11 +842,15 @@ impl Solium {
         if let Some(pane) = self.panes.get_mut(id) {
             pane.forget_asked();
             pane.stop_closing();
+            pane.set_lands_at(None);
             // And the debt, with the timers it was standing in for. Nothing is
             // owed once the transform has been restored, and leaving it set
             // would have `settle_closing` retry a give-back that already
             // happened on the next close this pane is ever given.
             pane.settled_answer();
+            // And whatever the client said about the request: the next close
+            // is a new question.
+            pane.heard(Reply::None);
         }
         self.redraw = true;
         // **The layout hears the refusal here, which is once per refusal.**
@@ -707,7 +1025,7 @@ impl Solium {
         // **And the pane is marked gone, which is what keeps it leaving once
         // the timers are cleared** (#128's review, findings 5 and 7). Clearing
         // them alone made a window that no longer exists an ordinary window
-        // for the rest of the frame: listed in `sol.windows()` as not leaving,
+        // for the rest of the frame: listed in the `window` rows as not leaving,
         // placed by a stateless layout and drawn at full opacity by
         // `move_pane`, closed a second time by `close_pane`, and put back into a
         // tree by an `adopt`. `Pane::leaving` answers yes for a gone pane, and
@@ -851,7 +1169,12 @@ impl Solium {
         let since = fading.map_or(now, |due| due.saturating_sub(present::CLOSING));
         // **Nothing left to fade** once that close has landed: the window has
         // been held at opacity zero since, waiting for its client to answer.
-        let landed = pane.asked_at().is_some();
+        // A closing's effect longer than the plain fade is still playing when
+        // the client goes, and plays on over what it left.
+        // `tests::real_client::reflow_on_close::transitions::a_client_that_goes_mid_effect_leaves_on_that_effect`.
+        let asked = pane.asked_at().is_some();
+        let lands = pane.lands_at();
+        let landed = asked && lands.is_none_or(|at| now >= at);
         let keep = if !pane.managed() || landed {
             // A menu, a tooltip or a drag icon goes the way a Wayland popup
             // does, at once.
@@ -879,11 +1202,18 @@ impl Solium {
         } else {
             Vec::new()
         };
-        if keep.is_some()
-            && fading.is_none()
-            && let Some(pane) = self.panes.get(id)
-        {
-            present::close(pane, outer, now);
+        let mut until = lands.unwrap_or(since + crate::pane::LEAVING);
+        if keep.is_some() && fading.is_none() && !asked {
+            // What it was drawn from under whatever it was doing, a drag say,
+            // was captured with that effect's room round it and not its
+            // closing's: played on from, it would be drawn at another size.
+            // It is captured afresh, from what it left
+            // (`tests::real_client::reflow_on_close::transitions::a_client_that_goes_is_captured_again_unless_its_closing_was`).
+            crate::offscreen::release(self, id);
+            until = now
+                + self
+                    .close_with_effect(id, outer, now)
+                    .unwrap_or(crate::pane::LEAVING);
         }
         // Where the layout has every other window, so what it grows into this
         // one's space at `close` can be put under the fade. Only when there
@@ -949,6 +1279,7 @@ impl Solium {
         );
         pane.leave(Left {
             since,
+            until,
             outer,
             geometry,
             groups,

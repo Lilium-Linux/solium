@@ -1,6 +1,6 @@
 //! Where the monitors are, relative to each other.
 //!
-//! Every rect in the compositor — a pane's slot, a script's `sol.place`, the
+//! Every rect in the compositor — a pane's slot, a script's `place`, the
 //! pointer — lives in one **global logical space**. An output is a window onto
 //! a region of it, and that is the whole of what multi-monitor means here:
 //! there is no per-screen coordinate system to convert between, so a window
@@ -22,7 +22,7 @@
 //! ## The configuration
 //!
 //! ```lua
-//! sol.monitors({
+//! monitors({
 //!     { name = "DP-1", x = 0, y = 0 },
 //!     { name = "HDMI-A-1", x = 2560, y = 180 },
 //! })
@@ -36,7 +36,7 @@
 use smithay::{
     desktop::{Space, Window},
     output::Output,
-    utils::{Logical, Physical, Point, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Point, Size, Transform},
 };
 
 /// Which side of another monitor a screen sits on.
@@ -146,10 +146,10 @@ pub(crate) struct Placement {
     pub(crate) mode: Wanted,
     /// Whether to ask for variable refresh rate.
     ///
-    /// `None` leaves it alone, which on every driver means off. Worth being a
-    /// three-state rather than a bool so that a monitor mentioned for its
-    /// position does not silently have VRR turned off for it.
-    pub(crate) vrr: Option<bool>,
+    /// `None` leaves it alone, which on every driver means off, so a monitor
+    /// mentioned for its position does not silently have VRR turned off for
+    /// it. When it is on is `crate::vrr`'s.
+    pub(crate) vrr: Option<crate::vrr::Vrr>,
     /// Rotation and flipping. A monitor stood on its end is `"90"`.
     pub(crate) transform: Option<Transform>,
     /// Whether to drive it at all. A connected monitor that is switched off
@@ -160,6 +160,11 @@ pub(crate) struct Placement {
     pub(crate) primary: bool,
     /// How many device pixels to a logical one.
     pub(crate) scale: Scaling,
+    /// Whether there is no connector behind it: made because it is named here,
+    /// at the size its `mode` says (`virtual_monitors.rs`).
+    pub(crate) no_connector: bool,
+    /// HDR, its light, and bits a channel (`crate::hdr`).
+    pub(crate) colour: crate::hdr::Wanted,
 }
 
 /// Where the monitors went, and what could not be worked out.
@@ -174,8 +179,15 @@ pub(crate) struct Layout {
 }
 
 /// One monitor as it is to be lit: its name, whether it is on, its mode, its
-/// rotation and its variable refresh. See [`Arrangement::lit_as`].
-pub(crate) type Lit = (String, bool, Wanted, Option<Transform>, Option<bool>);
+/// rotation, its variable refresh and its colour. See [`Arrangement::lit_as`].
+pub(crate) type Lit = (
+    String,
+    bool,
+    Wanted,
+    Option<Transform>,
+    Option<crate::vrr::Vrr>,
+    crate::hdr::LitAs,
+);
 
 /// The arrangement a script asked for.
 ///
@@ -188,8 +200,8 @@ pub(crate) struct Arrangement {
 
 impl Arrangement {
     /// What each monitor this arrangement names is to be lit with -- whether
-    /// it is on, its mode, its rotation and its variable refresh -- by name,
-    /// in a form two arrangements can be compared on.
+    /// it is on, its mode, its rotation, its variable refresh and its colour
+    /// -- by name, in a form two arrangements can be compared on.
     ///
     /// The part of an arrangement that a screen already lit can only take by
     /// being lit again (#51): a backend asked to look again
@@ -201,6 +213,8 @@ impl Arrangement {
         let mut lit: Vec<_> = self
             .placements
             .iter()
+            // One with no connector is no backend's to light.
+            .filter(|place| !place.no_connector)
             .map(|place| {
                 (
                     place.name.clone(),
@@ -208,6 +222,7 @@ impl Arrangement {
                     place.mode,
                     place.transform,
                     place.vrr,
+                    place.colour.lit_as(),
                 )
             })
             .collect();
@@ -239,8 +254,29 @@ impl Arrangement {
     }
 
     /// Whether this connector was asked for variable refresh rate.
-    pub(crate) fn vrr(&self, name: &str) -> Option<bool> {
+    pub(crate) fn vrr(&self, name: &str) -> Option<crate::vrr::Vrr> {
         self.find(name)?.vrr
+    }
+
+    /// The monitors with no connector that are on: name, mode and rotation.
+    pub(crate) fn virtuals(&self) -> impl Iterator<Item = (&str, Wanted, Transform)> {
+        self.placements
+            .iter()
+            .filter(|place| place.no_connector && place.enabled)
+            .map(|place| {
+                (
+                    place.name.as_str(),
+                    place.mode,
+                    place.transform.unwrap_or(Transform::Normal),
+                )
+            })
+    }
+
+    /// HDR and bits a channel, as this connector was asked for them.
+    pub(crate) fn colour(&self, name: &str) -> crate::hdr::Wanted {
+        self.find(name)
+            .map(|placement| placement.colour)
+            .unwrap_or_default()
     }
 
     /// The transform this connector was asked for, if any.
@@ -394,6 +430,8 @@ impl Arrangement {
     pub(crate) fn unmatched(&self, monitors: &[(String, Size<i32, Logical>)]) -> Vec<&str> {
         self.placements
             .iter()
+            // One with no connector is not one a cable was expected on.
+            .filter(|placement| !placement.no_connector)
             .map(|placement| placement.name.as_str())
             .filter(|name| !monitors.iter().any(|(each, _)| each == name))
             .collect()
@@ -576,13 +614,11 @@ pub(crate) fn nearest(space: &Space<Window>, point: Point<f64, Logical>) -> Opti
         .map(|(output, _)| output)
 }
 
-/// The smallest rectangle covering every output.
-///
-/// What the pointer may be moved within. Not the same as any one output's
-/// rect, and not the same as the sum of their areas either: an L-shaped
-/// arrangement has a hole in it, which is why the pointer is clamped per
-/// output rather than to this. See `state::clamp_pointer`.
-pub(crate) fn union(space: &Space<Window>) -> Option<Rectangle<i32, Logical>> {
+/// The smallest rectangle covering every output, for the tests that place a
+/// pointer. A nested window's is `Solium::displays_region`, and the pointer is
+/// clamped per output and not to either.
+#[cfg(test)]
+pub(crate) fn union(space: &Space<Window>) -> Option<smithay::utils::Rectangle<i32, Logical>> {
     space
         .outputs()
         .filter_map(|output| space.output_geometry(output))
@@ -607,6 +643,8 @@ mod tests {
             enabled: true,
             primary: false,
             scale: Scaling::default(),
+            no_connector: false,
+            colour: crate::hdr::Wanted::default(),
         }
     }
 
@@ -634,9 +672,10 @@ mod tests {
             with(|place| {
                 place.at = Some((1920, 0).into());
                 place.scale = Scaling::Fixed(1.5);
+                place.colour.sdr_white = 300.0;
             })
             .lit_as(),
-            "a move and a scale"
+            "a move, a scale and another white"
         );
         for (what, change) in [
             (
@@ -650,7 +689,12 @@ mod tests {
                 }) as fn(&mut Placement),
             ),
             ("a rotation", |place| place.transform = Some(Transform::_90)),
-            ("vrr", |place| place.vrr = Some(true)),
+            ("vrr", |place| {
+                place.vrr = Some(crate::vrr::Vrr::new(crate::vrr::When::Always));
+            }),
+            ("hdr", |place| place.colour.hdr = true),
+            ("its peak", |place| place.colour.max_nits = Some(600.0)),
+            ("ten bits", |place| place.colour.bit_depth = 10),
             ("off", |place| place.enabled = false),
         ] {
             assert_ne!(base.lit_as(), with(change).lit_as(), "{what}");

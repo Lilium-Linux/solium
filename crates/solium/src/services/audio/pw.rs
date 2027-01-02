@@ -25,6 +25,8 @@ use pw::{
     types::ObjectType,
 };
 
+use crate::stillness::Ringing as _;
+
 use super::{
     model::{App, Command, Direction, Fact, Kind, Seen},
     volume::Target,
@@ -58,7 +60,7 @@ impl Thread {
                 if let Err(err) = run(&facts_out, commands_in) {
                     tracing::warn!(%err, "PipeWire: audio is not available");
                 }
-                let _ = facts_out.send(Fact::Down);
+                let _ = facts_out.send_and_ring(Fact::Down);
             });
         match spawned {
             Ok(_) => Some(Self { facts, commands }),
@@ -412,7 +414,7 @@ impl State {
         if let Some(seen) = self.seen(id)
             && !seen.channels.is_empty()
         {
-            let _ = self.facts.send(Fact::Seen(seen));
+            let _ = self.facts.send_and_ring(Fact::Seen(seen));
         }
     }
 
@@ -465,7 +467,7 @@ fn run(
                         *pending_sync.borrow_mut() = next;
                     }
                 } else if *rounds == 2 {
-                    let _ = facts.send(Fact::Ready);
+                    let _ = facts.send_and_ring(Fact::Ready);
                 }
             }
         })
@@ -520,7 +522,7 @@ fn run(
                 state.owners.forget(id);
                 state.clients.remove(&id);
                 if let Some(node) = state.nodes.remove(&id) {
-                    let _ = state.facts.send(Fact::Gone(node.node.name));
+                    let _ = state.facts.send_and_ring(Fact::Gone(node.node.name));
                 }
                 if state.devices.remove(&id).is_some() {
                     // Its nodes go with it, each told on its own.
@@ -811,7 +813,9 @@ fn bind_metadata(
                 };
                 if changed {
                     let (output, input) = borrowed.defaults.clone();
-                    let _ = borrowed.facts.send(Fact::Defaults { output, input });
+                    let _ = borrowed
+                        .facts
+                        .send_and_ring(Fact::Defaults { output, input });
                 }
                 0
             }

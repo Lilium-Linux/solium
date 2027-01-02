@@ -15,7 +15,7 @@ for current daily-use priorities.
 - Floating, dwindle tiling, scrolling and overview; workspaces and layouts per
   monitor, with animated presentation and XWayland support.
 - Reloadable Lua configuration, QML frames and hosted desktop scenes, plus
-  effect folders written in Lua and GLSL.
+  effect folders written in TOML and GLSL.
 - A default configuration that is a whole desktop: taskbar, floating
   titlebar with quick settings, snapping, a stage-manager strip, quick search,
   Alt+Tab cards and a 3D workspace stack. It is copied on install and can be changed.
@@ -30,11 +30,19 @@ for current daily-use priorities.
   touchscreen bound to its monitor by `input.touchscreen.output`.
 - A notification server, PipeWire audio with every application's stream
   matched to its window, media players over MPRIS and a tray, published to QML
-  scenes and Lua.
+  scenes and Lua; and the network, Bluetooth, batteries and power profiles,
+  brightness and the session's own actions (#167), tried against stand-ins of
+  their services and not yet on every machine's own.
+- A night light in the display's gamma table, Solium's own or a program's
+  over `wlr-gamma-control` (#69); nested there is none, and it has not been
+  measured on a display.
 - Protocols for shells that are their own programs: listing and managing
   windows, seeing and switching workspaces, arranging monitors, capturing one
   window for a screen share and blurring what is behind a surface (#50, #60,
   #51, #47, #78).
+- Virtual monitors, by configuration or from a script, for a stream or a
+  recording (#246), and `solium msg`, which calls what the configuration offers
+  from outside the session (#476).
 - Lua that reads, writes and watches files without blocking, keeps settings
   across restarts in `sol.store` (#473), reads a program's output back and
   sets timers (#472).

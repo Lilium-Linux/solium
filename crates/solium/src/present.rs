@@ -184,6 +184,35 @@ pub(crate) enum Anchor {
     /// because this type is inside a [`Frame`] and a `Frame` is `Copy`. That
     /// type's own documentation has the arithmetic.
     Surface(crate::scripted::SurfaceId),
+    /// The window itself, where it is drawn: a deform aimed at nothing, which
+    /// bends the window where it stands (`effects/curve`), and every
+    /// transition's (`effects.on`).
+    /// `state::tests::real_client::reflow_on_close::transitions::a_deform_with_no_to_is_aimed_at_the_window_itself`.
+    Own,
+}
+
+/// What plays a geometry: a window manager's `present`, or one of the
+/// transitions `effects.on` names. What each needs of the others -- whether
+/// its end is nothing on screen, whether it is played back when it is
+/// interrupted -- is asked of this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Plays {
+    #[default]
+    Present,
+    Open,
+    Close,
+    Resize,
+    Move,
+    /// Nothing plays: it stands bent (`crate::bend`).
+    Stand,
+}
+
+impl Plays {
+    /// Whether its far end, progress 1, is the window gone: an opening's
+    /// start and a closing's end.
+    pub(crate) const fn leaves(self) -> bool {
+        matches!(self, Self::Open | Self::Close)
+    }
 }
 
 /// A geometry effect on a pane's frame: which folder (by id: a reload that
@@ -207,7 +236,41 @@ pub(crate) struct Geometry {
     pub(crate) seed: f64,
     pub(crate) failed: crate::effect::settings::PresentFailed,
     pub(crate) on_reload: crate::effect::settings::PresentReload,
+    /// What plays it.
+    pub(crate) plays: Plays,
+    /// `sol_direction`: +1 arriving, -1 leaving, 0 a size change or a move.
+    pub(crate) direction: f64,
+    /// How far in front of the window the viewer is, logical pixels, for a
+    /// mesh with a depth (`effects.perspective`).
+    pub(crate) lens: f64,
+    /// The room its pixels draw in past the window, logical pixels a side:
+    /// captured with it, as its layers' bleed is.
+    pub(crate) bleed: f64,
+    /// `sol_grab` and `sol_lag`, a move's (`crate::transition::Sway`).
+    pub(crate) grab: (f64, f64),
+    pub(crate) lag: (f64, f64),
+    /// What the side of it turned from the viewer shows.
+    pub(crate) back: Back,
 }
+
+/// What the back of a mesh shows.
+/// `warp::tests::a_back_is_cut_out_coloured_or_left_as_it_is`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Back {
+    /// What is drawn on it, seen from behind.
+    #[default]
+    Mirrored,
+    /// Nothing, and it is not pressed.
+    Nothing,
+    /// A colour in its shape: red, green, blue and how much it covers.
+    Colour([f32; 4]),
+    /// Another effect's pixels (`crate::bend::Bending::back`).
+    Pixels,
+}
+
+/// The lens of a mesh with a depth when nothing says otherwise: a window a
+/// third of a large monitor wide seen from an arm's length.
+pub(crate) const LENS: f64 = 1400.0;
 
 impl Geometry {
     /// At rest when it has not started: progress 0 or below, which the
@@ -244,6 +307,7 @@ impl Geometry {
             progress: self.progress + (other.progress - self.progress) * t,
             params,
             pixels,
+            lens: lerp(self.lens, other.lens, t),
             ..other
         }
     }
@@ -260,6 +324,13 @@ impl Geometry {
             seed: 0.0,
             failed,
             on_reload: crate::effect::settings::PresentReload::Flat,
+            plays: Plays::Present,
+            direction: -1.0,
+            lens: LENS,
+            bleed: 0.0,
+            grab: (0.5, 0.5),
+            lag: (0.0, 0.0),
+            back: Back::Mirrored,
         }
     }
 }
@@ -356,11 +427,8 @@ pub(crate) struct Frame {
     /// the list comes out exactly as it went in. A script lifting one card of
     /// a stack does not have to restack the whole session to do it.
     ///
-    /// Draw order only. `rect` is still the truth for input, so a window
-    /// raised above its neighbour is still clicked where the layout put it —
-    /// see the spec's *Hit-testing does not move*. The alternative is
-    /// inverting a projective transform per pointer event and then explaining
-    /// to a script why the window it placed is not where clicks land.
+    /// The hit tests walk the same order (`Solium::panes_front_first`), so a
+    /// window raised above its neighbour is the one a press takes.
     pub(crate) z: f32,
     /// What `matrix` turns about, as a fraction of `rect`: `(0.5, 0.5)` is the
     /// centre, `(0.0, 0.0)` the top-left corner.
@@ -383,7 +451,7 @@ pub(crate) struct Frame {
     /// for a pane at rest is `Frame::real` of the old tile -- to `Frame::real`
     /// of the new one, so the rectangle in between is the window part of the
     /// way there, not the new tile drawn larger. Below 1.0 at the start of an
-    /// open, and whatever `sol.present` makes it for a thumbnail.
+    /// open, and whatever `present` makes it for a thumbnail.
     ///
     /// **From [`frame`] and not from `Frame::real`, since #128's review**, so a
     /// glide that begins part of the way through another animation begins at
@@ -416,6 +484,12 @@ pub(crate) struct Frame {
 const INVISIBLE: f32 = 1.0 / 255.0;
 
 impl Frame {
+    /// What its back shows, which only a mesh has.
+    pub(crate) fn back(&self) -> Back {
+        self.deform
+            .map_or(Back::Mirrored, |deform| deform.effect.back)
+    }
+
     /// The identity frame: drawn at real geometry, fully opaque.
     pub(crate) fn real(geometry: Rectangle<i32, Logical>) -> Self {
         Self {
@@ -467,8 +541,16 @@ impl Frame {
     /// On `opacity` alone, not `client_opacity` (#296): a pane whose client
     /// has faded out still draws its style's layers, and owns the pixels
     /// they are drawn on, as [`Self::covers`] asks.
+    ///
+    /// And nothing at the far end of an opening's or a closing's effect, which
+    /// is the window not there, whatever its frag would draw: a window held
+    /// there for its application's answer costs no capture and takes no click.
+    /// `tests::a_window_at_the_far_end_of_its_closing_shows_nothing`.
     pub(crate) fn shows(&self) -> bool {
         self.opacity > INVISIBLE
+            && !self.deform.is_some_and(|deform| {
+                deform.effect.plays.leaves() && deform.effect.progress >= 1.0 - 1e-6
+            })
     }
 
     /// The alpha the client's own pixels are drawn at on screen: the pane's
@@ -517,7 +599,7 @@ impl Frame {
     ///   and loses them at the instant it stops being — which is also the
     ///   instant the layout has moved somebody else into that space.
     /// * `leaving()` would fix the close path only. Opacity reaches zero by
-    ///   several other routes — a script's `sol.present`, a group's alpha, a
+    ///   several other routes — a script's `present`, a group's alpha, a
     ///   mode that fades a pane out — and every one of them had the same black
     ///   hole. One predicate closes all of them.
     ///
@@ -551,11 +633,6 @@ impl Frame {
 
     /// The same frame, drawn through `matrix` about its own centre.
     ///
-    #[expect(
-        dead_code,
-        reason = "scripts set a transform through sol.present; this is the \
-                  builder for whatever sets one in Rust"
-    )]
     pub(crate) fn with_matrix(mut self, matrix: Mat4) -> Self {
         self.matrix = matrix;
         self
@@ -719,7 +796,7 @@ impl Frame {
     }
 }
 
-/// One present's timing per property (#293), for `sol.present`'s `motion`:
+/// One present's timing per property (#293), for `present`'s `motion`:
 /// `x` and `y` move the drawn rect's centre, `size` its width and height,
 /// `opacity` its opacity, and `client_opacity` its client's inside it (#296).
 /// What none of them names moves on the present's own timing.
@@ -820,7 +897,7 @@ fn leaving_at(carried: f64, own: f64) -> f64 {
 }
 
 /// How many fields that measure a [`Carried`] thing has, at most.
-const RATE_FIELDS: usize = 8;
+const RATE_FIELDS: usize = 16;
 
 /// How fast each field that measures is changing, per second, in the order
 /// [`Carried::measures`] lists them.
@@ -858,6 +935,19 @@ impl Carried for Frame {
             f64::from(self.client_opacity),
             self.zoom.0,
             self.zoom.1,
+            // An opening's or a closing's progress, so a close that catches a
+            // window opening turns its effect round rather than stopping it
+            // dead (`tests::a_close_mid_open_plays_the_opening_back_at_its_speed`).
+            self.deform
+                .filter(|deform| deform.effect.plays.leaves())
+                .map_or(0.0, |deform| deform.effect.progress),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ]
     }
 
@@ -865,8 +955,29 @@ impl Carried for Frame {
         clippy::cast_possible_truncation,
         reason = "opacity is a small float either way"
     )]
-    fn with_measures(self, [x, y, w, h, opacity, client_opacity, zoom_x, zoom_y]: Rate) -> Self {
+    fn with_measures(
+        self,
+        [
+            x,
+            y,
+            w,
+            h,
+            opacity,
+            client_opacity,
+            zoom_x,
+            zoom_y,
+            progress,
+            ..,
+        ]: Rate,
+    ) -> Self {
+        let deform = self.deform.map(|mut deform| {
+            if deform.effect.plays.leaves() {
+                deform.effect.progress = progress.clamp(0.0, 1.0);
+            }
+            deform
+        });
         Self {
+            deform,
             rect: logical((x, y), (w, h)),
             opacity: opacity.clamp(0.0, 1.0) as f32,
             client_opacity: client_opacity.clamp(0.0, 1.0) as f32,
@@ -1293,6 +1404,90 @@ pub(crate) fn carry(pane: &Pane, by: Point<f64, Logical>) {
     });
 }
 
+/// A body takes a window (`crate::bodies`): its middle as it is drawn now and
+/// the speed of it, when it is on a glide that lets go on arrival. The glide
+/// ends here; what it still had to grow or shrink it does about its middle.
+///
+/// `None` for one that is nowhere but where it lives, and for one coming in,
+/// going out or presented somewhere, which goes on with that.
+/// `tests::a_body_takes_a_gliding_window_over_at_its_speed`.
+pub(crate) fn taken_over(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    now: Duration,
+) -> Option<((f64, f64), (f64, f64))> {
+    if !gliding(pane, now) {
+        return None;
+    }
+    with_slot(pane, |slot| {
+        let transform = (*slot)?;
+        let drawn = transform.frame_at(now);
+        let rate = transform.velocity(now).unwrap_or_default();
+        let (w, h) = (drawn.rect.size.w, drawn.rect.size.h);
+        let middle = (drawn.rect.loc.x + w / 2.0, drawn.rect.loc.y + h / 2.0);
+        let speed = (rate[0] + rate[2] / 2.0, rate[1] + rate[3] / 2.0);
+        let size = real.size.to_f64();
+        *slot = ((w - size.w).abs() > 0.5 || (h - size.h).abs() > 0.5).then(|| {
+            // About the middle of where it lives, which the body moves from
+            // the next pass on and this goes with ([`carry`]).
+            let about = real.to_f64();
+            let start = Frame {
+                rect: logical(
+                    (
+                        about.loc.x + (size.w - w) / 2.0,
+                        about.loc.y + (size.h - h) / 2.0,
+                    ),
+                    (w, h),
+                ),
+                ..drawn
+            };
+            Transform::new(
+                start,
+                Frame::real(real),
+                now,
+                transform.animation.remaining(now),
+                transform.animation.curve(),
+                true,
+            )
+        });
+        Some((middle, speed))
+    })
+    .flatten()
+}
+
+/// A body lets a window go (`crate::bodies`): a glide from where it is drawn,
+/// `by` off where it lives, back there, at the speed it had. What places it
+/// next takes the glide over as it does any other. One that is coming in,
+/// going out or presented somewhere goes on with that.
+pub(crate) fn handed(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    by: (f64, f64),
+    (dx, dy): (f64, f64),
+    motion: solium_animation::AnimationSpec,
+    now: Duration,
+) {
+    with_slot(pane, |slot| {
+        if slot.is_some() {
+            return;
+        }
+        let mut velocity = [0.0; RATE_FIELDS];
+        velocity[0] = dx;
+        velocity[1] = dy;
+        *slot = Some(
+            Transform::new(
+                Frame::real(real).shifted(by.0, by.1),
+                Frame::real(real),
+                now,
+                motion.duration,
+                motion.easing,
+                true,
+            )
+            .carrying(Some(velocity)),
+        );
+    });
+}
+
 /// The frame to draw this window in. Real geometry when nothing is animating.
 pub(crate) fn frame(pane: &Pane, real: Rectangle<i32, Logical>, now: Duration) -> Frame {
     with_slot(pane, |slot| {
@@ -1393,7 +1588,17 @@ pub(crate) fn presented(pane: &Pane) -> bool {
 /// (`state::tests::real_client::a_reload_that_leaves_a_presents_folder_unchanged_keeps_it`)
 /// and what a pinned version is held for
 /// (`state::tests::real_client::a_pinned_version_is_let_go_when_its_present_lands`).
+///
+/// A size change under way and a lag not settled are geometries of it too,
+/// though not its transform's.
 pub(crate) fn geometries(pane: &Pane, now: Duration) -> Vec<Geometry> {
+    let mut drawn = of_transform(pane, now);
+    drawn.extend(pane.swap().and_then(|swap| swap.geometry(now)));
+    drawn.extend(pane.sway().and_then(|sway| sway.geometry((1.0, 1.0))));
+    drawn
+}
+
+fn of_transform(pane: &Pane, now: Duration) -> Vec<Geometry> {
     with_slot(pane, |slot| {
         slot.map(|transform| {
             let start = (!transform.finished(now))
@@ -1408,6 +1613,36 @@ pub(crate) fn geometries(pane: &Pane, now: Duration) -> Vec<Geometry> {
     })
     .flatten()
     .unwrap_or_default()
+}
+
+/// Whether a pane is going out through a closing's effect, or coming in
+/// through an opening's: its frames are drawn through a warp to the end.
+/// `state::tests::real_client::reflow_on_close::transitions::a_client_that_goes_mid_effect_leaves_on_that_effect`.
+pub(crate) fn through_effect(pane: &Pane) -> bool {
+    with_slot(pane, |slot| {
+        slot.is_some_and(|transform| {
+            [transform.from.deform, transform.to.deform]
+                .into_iter()
+                .flatten()
+                .any(|deform| deform.effect.plays.leaves())
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// The most room the effects a pane's transform draws it through draw in
+/// past it, logical pixels.
+/// `render::tests::an_effects_bleed_is_room_on_every_side`.
+pub(crate) fn bleed(pane: &Pane) -> f64 {
+    with_slot(pane, |slot| {
+        slot.map_or(0.0, |transform| {
+            [transform.from.deform, transform.to.deform]
+                .into_iter()
+                .flatten()
+                .fold(0.0, |most: f64, deform| most.max(deform.effect.bleed))
+        })
+    })
+    .unwrap_or(0.0)
 }
 
 /// Whether a transform on this pane is still under way: what keeps a
@@ -1433,7 +1668,6 @@ pub(crate) fn target_of(pane: &Pane) -> Option<Frame> {
 /// is drawn as a plain element, which is what lets a fullscreen game or video
 /// be scanned out directly once its change has landed.
 /// `a_window_glides_into_fullscreen_and_out_again`.
-#[cfg(test)]
 pub(crate) fn transformed(pane: &Pane) -> bool {
     with_slot(pane, |slot| slot.is_some()).unwrap_or(true)
 }
@@ -1448,7 +1682,7 @@ pub(crate) fn mark_shown(pane: &Pane) -> bool {
 }
 
 /// Whether [`mark_shown`] has claimed that moment for this pane: whether its
-/// client has been shown at all. What `sol.windows()` calls `shown`; see
+/// client has been shown at all. What the `window` rows call `shown`; see
 /// `WindowInfo::shown`.
 pub(crate) fn was_shown(pane: &Pane) -> bool {
     pane.drawn().shown.get()
@@ -1530,6 +1764,174 @@ pub(crate) fn close(pane: &Pane, real: Rectangle<i32, Logical>, now: Duration) {
     });
 }
 
+/// How long an opening's or a closing's effect takes from where it is, at
+/// `duration` for the whole of it: as much of it as is left to play, and no
+/// less than a quarter, so one turned round near its end is not a jump.
+fn left_of(duration: Duration, progress: f64) -> Duration {
+    duration.mul_f64((1.0 - progress).clamp(0.25, 1.0))
+}
+
+/// Animate a window out through an effect: `through` from nothing of it to
+/// all of it, where the window is drawn, its opacity its own. Held at the end,
+/// as [`close`]'s is, where [`Frame::shows`] says nothing is drawn.
+///
+/// A window whose opening's effect is still playing plays *that* back to its
+/// start instead, at the speed it had: two effects do not meet half way.
+/// Answers how long it plays from now, or `None` when a present of the window
+/// manager's has hold of the window's shape, and the plain fade is played.
+/// `tests::a_close_mid_open_plays_the_opening_back_at_its_speed`.
+pub(crate) fn close_through(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    now: Duration,
+    through: Deform,
+    (duration, easing): (Duration, Curve),
+) -> Option<Duration> {
+    let from = frame(pane, real, now);
+    let under_way = from.deform.filter(|deform| !deform.effect.is_at_rest());
+    let (mut target, begun) = match under_way {
+        None => (through, 0.0),
+        Some(deform) if deform.effect.plays.leaves() => (deform, deform.effect.progress),
+        Some(_) => return None,
+    };
+    target.effect.progress = 1.0;
+    let took = left_of(duration, begun);
+    with_slot(pane, |slot| {
+        let velocity = slot.and_then(|transform| transform.velocity(now));
+        let to = Frame {
+            deform: Some(target),
+            ..from
+        };
+        *slot = Some(Transform::new(from, to, now, took, easing, false).carrying(velocity));
+    });
+    Some(took)
+}
+
+/// Bring a window in through an effect: `through` from all of it to none,
+/// over the rectangle it lives in, from the first frame. Takes the place of
+/// whatever the open's listeners presented, which is the plain opening
+/// `effects.on.open` stands in for.
+/// `state::tests::real_client::reflow_on_close::transitions::an_opening_plays_from_all_of_its_effect_to_none`.
+pub(crate) fn open_through(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    now: Duration,
+    mut through: Deform,
+    (duration, easing): (Duration, Curve),
+) {
+    through.effect.progress = 1.0;
+    let start = Frame {
+        deform: Some(through),
+        ..Frame::real(real)
+    };
+    from(pane, real, start, now, duration, easing, None);
+}
+
+/// How a window leaving through an effect comes back through it: in the
+/// time it took to get as far as it is, or `None` for the plain fade's own.
+/// `state::tests::real_client::reflow_on_close::transitions::a_refused_close_plays_its_effect_back`.
+pub(crate) fn way_back(pane: &Pane, now: Duration) -> Option<(Duration, Curve)> {
+    with_slot(pane, |slot| {
+        let transform = (*slot)?;
+        let gone = transform
+            .frame_at(now)
+            .deform
+            .filter(|deform| deform.effect.plays.leaves())?
+            .effect
+            .progress;
+        Some((
+            left_of(transform.animation.duration(), 1.0 - gone),
+            transform.animation.curve(),
+        ))
+    })
+    .flatten()
+}
+
+/// Whether a pane is on a glide that lets go on arrival, a layout's or a
+/// maximise's, and not coming in or going out.
+/// `state::tests::real_client::reflow_on_close::transitions::a_gliding_window_sways_only_when_asked_to`.
+pub(crate) fn gliding(pane: &Pane, now: Duration) -> bool {
+    with_slot(pane, |slot| {
+        slot.is_some_and(|transform| {
+            transform.release
+                && !transform.finished(now)
+                && transform.from.deform.is_none()
+                && transform.from.opacity >= 1.0
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Aim the glide a pane's opening's effect is playing under at `real`,
+/// keeping the effect where it is: what a later `present_from` of the plain
+/// opening, a layout putting the window where it goes, comes to while one
+/// plays. Whether one was.
+/// `state::tests::real_client::reflow_on_close::transitions::a_layout_opening_a_window_elsewhere_keeps_its_effect`.
+pub(crate) fn opening_elsewhere(pane: &Pane, real: Rectangle<i32, Logical>, now: Duration) -> bool {
+    with_slot(pane, |slot| {
+        let Some(transform) = slot.as_mut().filter(|transform| {
+            transform.release
+                && !transform.finished(now)
+                && transform
+                    .from
+                    .deform
+                    .is_some_and(|deform| deform.effect.plays == Plays::Open)
+        }) else {
+            return false;
+        };
+        let rest = Frame::real(real);
+        transform.from = Frame {
+            deform: transform.from.deform,
+            ..rest
+        };
+        transform.to = rest;
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Give up an opening's or a closing's effect that turned out not to run,
+/// part of the way through it: the plain fade takes over from where it is.
+/// Whether the pane is leaving is the caller's to say, as `leaving`; answers
+/// how long the fade lasts from now, or `None` when no such effect plays.
+/// `tests::an_effect_given_up_part_way_goes_on_as_the_plain_fade`.
+pub(crate) fn give_up(
+    pane: &Pane,
+    real: Rectangle<i32, Logical>,
+    now: Duration,
+    leaving: bool,
+) -> Option<Duration> {
+    with_slot(pane, |slot| {
+        let transform = (*slot)?;
+        let drawn = transform.frame_at(now);
+        let progress = drawn
+            .deform
+            .filter(|deform| deform.effect.plays.leaves())?
+            .effect
+            .progress
+            .clamp(0.0, 1.0);
+        // As far gone as the effect was: what of the window it would show.
+        #[expect(clippy::cast_possible_truncation, reason = "an opacity")]
+        let here = Frame {
+            deform: None,
+            opacity: drawn.opacity * (1.0 - progress) as f32,
+            ..drawn
+        };
+        let (to, held, left) = if leaving {
+            (
+                here.scaled(0.86).with_opacity(0.0),
+                true,
+                CLOSING.mul_f64(1.0 - progress),
+            )
+        } else {
+            (Frame::real(real), false, CLOSING.mul_f64(progress))
+        };
+        *slot = Some(Transform::new(here, to, now, left, Curve::InOutQuad, !held));
+        Some(left)
+    })
+    .flatten()
+}
+
 /// Map a point in drawn space into a window's own coordinates.
 ///
 /// The inverse of the transform, and the reason hit-testing keeps working in a
@@ -1559,6 +1961,110 @@ pub(crate) fn to_window_space(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pane at rest in its own rectangle.
+    fn standing() -> (Pane, Rectangle<i32, Logical>) {
+        let real = Rectangle::new((100, 100).into(), (400, 300).into());
+        let pane = Pane::loading(
+            "kitty",
+            None,
+            real,
+            std::path::PathBuf::new(),
+            None,
+            Duration::ZERO,
+        );
+        (pane, real)
+    }
+
+    /// A deform a transition plays, `progress` of the way.
+    fn playing_through(plays: Plays, progress: f64) -> Deform {
+        Deform {
+            effect: Geometry {
+                plays,
+                progress,
+                ..Geometry::for_test(crate::effect::settings::PresentFailed::Flat)
+            },
+            anchor: Anchor::Own,
+        }
+    }
+
+    /// **A window at the far end of its closing's effect shows nothing**, and
+    /// so takes no click and costs no capture, where a present's genie held
+    /// in its target does; a step before it, it shows.
+    #[test]
+    fn a_window_at_the_far_end_of_its_closing_shows_nothing() {
+        let real = Rectangle::new((0, 0).into(), (400, 300).into());
+        let drawn = |plays, progress| Frame {
+            deform: Some(playing_through(plays, progress)),
+            ..Frame::real(real)
+        };
+        assert!(drawn(Plays::Close, 0.99).shows());
+        assert!(!drawn(Plays::Close, 1.0).shows());
+        assert!(!drawn(Plays::Close, 1.0).covers((200.0, 150.0).into()));
+        assert!(!drawn(Plays::Open, 1.0).shows());
+        assert!(drawn(Plays::Present, 1.0).shows());
+    }
+
+    /// **A close that catches a window opening plays the opening back, at the
+    /// speed it had**: the opening's effect and not the closing's, from where
+    /// it was, still opening for an instant before it turns.
+    #[test]
+    fn a_close_mid_open_plays_the_opening_back_at_its_speed() {
+        let (pane, real) = standing();
+        let ms = Duration::from_millis;
+        open_through(
+            &pane,
+            real,
+            ms(0),
+            playing_through(Plays::Open, 1.0),
+            (ms(400), Curve::Linear),
+        );
+        let progress = |at| {
+            frame(&pane, real, at)
+                .deform
+                .map_or(0.0, |deform| deform.effect.progress)
+        };
+        let caught = progress(ms(200));
+        assert!((caught - 0.5).abs() < 1e-6, "{caught}");
+        let took = close_through(
+            &pane,
+            real,
+            ms(200),
+            playing_through(Plays::Close, 0.0),
+            (ms(400), Curve::InOutQuad),
+        );
+        assert_eq!(took, Some(ms(200)), "half of it is left");
+        let drawn = frame(&pane, real, ms(200)).deform.expect("a deform");
+        assert_eq!(drawn.effect.plays, Plays::Open, "the one that was playing");
+        assert!((drawn.effect.progress - caught).abs() < 1e-6, "no jump");
+        assert!(
+            progress(ms(204)) < caught,
+            "it turns, and does not stop dead"
+        );
+        assert!(!frame(&pane, real, ms(900)).shows(), "and lands gone");
+    }
+
+    /// **An effect given up part of the way goes on as the plain fade**, as
+    /// far gone as the effect had got, and lands where the fade does.
+    #[test]
+    fn an_effect_given_up_part_way_goes_on_as_the_plain_fade() {
+        let (pane, real) = standing();
+        let ms = Duration::from_millis;
+        assert_eq!(give_up(&pane, real, ms(0), true), None, "nothing plays");
+        close_through(
+            &pane,
+            real,
+            ms(0),
+            playing_through(Plays::Close, 0.0),
+            (ms(400), Curve::Linear),
+        );
+        let left = give_up(&pane, real, ms(100), true).expect("given up");
+        assert_eq!(left, CLOSING.mul_f64(0.75));
+        let now = frame(&pane, real, ms(100));
+        assert!(now.deform.is_none());
+        assert!((now.opacity - 0.75).abs() < 1e-3, "{}", now.opacity);
+        assert!(!frame(&pane, real, ms(100) + left).shows());
+    }
 
     /// **A clock at a quarter moves a quarter as far, and does not jump**
     /// (#501): setting a rate leaves `now` where it was, and from then on a
@@ -2498,5 +3004,61 @@ mod tests {
         );
         assert!(!settle(&pane, real, Duration::from_millis(300)), "done");
         assert_eq!(at(300), icon);
+    }
+
+    /// A body takes a window gliding to a smaller tile: from the middle it is
+    /// drawn at and the speed of that, its size going on to what it was.
+    #[test]
+    fn a_body_takes_a_gliding_window_over_at_its_speed() {
+        let (from_rect, real) = (rect(0, 0, 400, 300), rect(1000, 0, 200, 300));
+        let pane = crate::pane::Pane::loading(
+            "kitty",
+            None,
+            real,
+            std::path::PathBuf::new(),
+            None,
+            Duration::ZERO,
+        );
+        let ms = Duration::from_millis;
+        from(
+            &pane,
+            real,
+            Frame::real(from_rect),
+            ms(0),
+            ms(200),
+            Curve::Linear,
+            None,
+        );
+        let before = frame(&pane, real, ms(100));
+        let ((x, _), (speed, _)) = taken_over(&pane, real, ms(100)).expect("it glides");
+        assert!((x - (before.rect.loc.x + before.rect.size.w / 2.0)).abs() < 1e-6);
+        assert!(
+            (speed - 4500.0).abs() < 1.0,
+            "the middle's own speed: {speed}"
+        );
+        let after = frame(&pane, real, ms(100));
+        assert!(
+            (after.rect.size.w - before.rect.size.w).abs() < 1e-6,
+            "no pop"
+        );
+        assert!((after.rect.loc.x + after.rect.size.w / 2.0 - 1100.0).abs() < 1e-6);
+        let _ = settle(&pane, real, ms(200));
+        assert!(taken_over(&pane, real, ms(300)).is_none(), "at rest");
+        // And given back with a speed it goes on with.
+        handed(
+            &pane,
+            real,
+            (0.25, 0.0),
+            (600.0, 0.0),
+            solium_animation::AnimationSpec {
+                duration: ms(200),
+                easing: Curve::InOutCubic,
+            },
+            ms(300),
+        );
+        let at = |now| frame(&pane, real, now).rect.loc.x;
+        assert!((at(ms(300)) - 1000.25).abs() < 1e-6);
+        assert!(at(ms(310)) > 1005.0, "{}", at(ms(310)));
+        assert!((at(ms(500)) - 1000.0).abs() < 1e-6, "and back");
     }
 }

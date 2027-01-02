@@ -133,7 +133,7 @@ impl Solium {
     /// [`Self::carried_by_a_selection`] asks the same selections where they
     /// are *headed*, `Groups::bound_for_window`, with the same monitor; see it
     /// for why that is not this asked late.
-    pub(super) fn carried_at(
+    pub(crate) fn carried_at(
         &self,
         pane: &Pane,
         real: Rectangle<i32, Logical>,
@@ -163,15 +163,11 @@ impl Solium {
             .flatten()
     }
 
-    /// Where one monitor's instance of a scripted surface is actually drawn.
-    ///
-    /// The surface half of [`Self::drawn_at`], and deliberately a rectangle
-    /// rather than a `Frame`: a selection reaches a surface as a displacement
-    /// and an opacity, and no further. A matrix or a deformation on a group
-    /// reaches its *panes* — bending a surface means capturing it into a texture
-    /// first, and a scripted surface is a memory buffer on the software path,
-    /// where there is no texture to bend. That is `offscreen::pane_job` for
-    /// surfaces, which is a change of its own and not a line of this one.
+    /// Where one monitor's instance of a scripted surface is drawn, as a
+    /// rectangle: its area moved by its selections. A selection that bends
+    /// it, with a matrix or a pose, has it drawn through a capture instead,
+    /// as a window is ([`Self::surface_bends`], `render::Gpu::warps`), and
+    /// this rectangle is only where it would be at rest.
     pub(crate) fn carried(
         &self,
         id: crate::scripted::SurfaceId,
@@ -200,6 +196,64 @@ impl Solium {
         moved
     }
 
+    /// Whether a selection bends one monitor's instance of a scripted
+    /// surface, with a matrix or a pose in three dimensions, so it is drawn
+    /// through a capture wherever that puts it and not at its rectangle.
+    pub(crate) fn surface_bends(&self, id: crate::scripted::SurfaceId, output: &Output) -> bool {
+        !self.groups.is_empty()
+            && self
+                .groups
+                .on_surface(id, &output.name(), self.clock.now())
+                .bends()
+    }
+
+    /// Where a point on the screen is on a scripted surface's instance that
+    /// is drawn at `area` ([`Self::carried`]): itself, and for one a selection
+    /// poses in three dimensions, or tilts, the point of it drawn there, and
+    /// how near the viewer. `None` where the ray goes by it and where it is
+    /// not drawn, as from behind. Every pointer event a scene is given is put
+    /// through this, so its items are pressed where they are seen.
+    /// `tests::real_client::reflow_on_close::scene3d::a_posed_scene_is_pressed_where_it_is_seen`.
+    pub(crate) fn on_scene(
+        &self,
+        id: crate::scripted::SurfaceId,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+        location: Point<f64, Logical>,
+    ) -> Option<crate::ray::Touch> {
+        let flat = crate::ray::Touch {
+            at: location,
+            near: 0.0,
+        };
+        // Standing bent, its mesh has its pose in it.
+        // `tests::real_client::reflow_on_close::bends::a_panel_that_stands_bent_is_pressed_where_it_is_seen`.
+        if !self.parts.is_empty()
+            && let Some(part) = self
+                .parts
+                .get(&crate::bend::Key::Surface(id, output.name()))
+            && let Some(bent) = part.bent.as_ref()
+        {
+            return bent.touch(location);
+        }
+        if self.groups.is_empty() {
+            return Some(flat);
+        }
+        let shift = self.groups.on_surface(id, &output.name(), self.clock.now());
+        if !shift.bends() {
+            return Some(flat);
+        }
+        // Posed from where it lives: `area` has the selection's offset in it.
+        let (dx, dy) = shift.offset();
+        let frame = shift.apply(Frame::real(area).shifted(-dx, -dy));
+        if !frame.shows() {
+            return None;
+        }
+        match crate::ray::Plane::of(&frame) {
+            Some(plane) => plane.touched(location),
+            None => Some(flat),
+        }
+    }
+
     /// How much of a scripted surface a selection is showing.
     pub(crate) fn carried_alpha(&self, id: crate::scripted::SurfaceId, output: &Output) -> f32 {
         if self.groups.is_empty() {
@@ -215,7 +269,7 @@ impl Solium {
     /// Far enough ahead that every transform running now has landed. One
     /// function, so the two focus readers cannot drift apart on it again: see
     /// [`SETTLED`] for the rule and the tests that pin it.
-    pub(super) fn settling(&self) -> Duration {
+    pub(crate) fn settling(&self) -> Duration {
         self.clock.now().saturating_add(SETTLED)
     }
 
@@ -274,21 +328,31 @@ impl Solium {
     /// output bound yet must not decide that every window is unreachable — the
     /// caller would then refuse to focus anything at all. "Not known to be off
     /// stage" is the honest reading and the safe one.
-    pub(super) fn on_stage(
+    ///
+    /// **An item of a scene that is the window is on the stage for it**
+    /// ([`Self::stood_in_for`]): a launched window comes out of its icon, and
+    /// has the keyboard as any other that opens does.
+    /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_may_have_the_keyboard`.
+    pub(crate) fn on_stage(
         &self,
         pane: &Pane,
         screens: &[Rectangle<i32, Logical>],
         landed: Duration,
     ) -> bool {
         let slot = self.pane_outer(pane);
-        staged(slot, self.drawn_at(pane, slot, landed), screens)
+        let drawn = if self.stood_in_for(pane.id()) && !pane.minimized() {
+            Frame::real(slot)
+        } else {
+            self.drawn_at(pane, slot, landed)
+        };
+        staged(slot, drawn, screens)
     }
 
     /// Whether the selections this pane is in are putting its desk away: on a
     /// workspace other than the one its monitor is showing.
     ///
     /// **Asked of the selections directly**, because that is what a hidden
-    /// workspace is. `workspaces.lua` parks a desk with `sol.present_group`
+    /// workspace is. `workspaces.lua` parks a desk with `present-group`
     /// and clears the shift of the desk in view, so the compositor -- which
     /// knows no workspaces -- can still tell a window on a desk nobody is
     /// looking at from one on the desk in front of them, wherever either one's
@@ -370,6 +434,19 @@ impl Solium {
     /// ([`Self::topmost_above`], `panes_front_first`), which is what makes the
     /// window drawn over the bars the one that is clicked there.
     pub(crate) fn lifted_on(&self, screen: Rectangle<i32, Logical>) -> Option<crate::pane::PaneId> {
+        self.fullscreen_front(screen, self.fullscreen_covers)
+    }
+
+    /// The front pane of the workspace the monitor at `screen` shows, when it
+    /// is fullscreen and `covers` something: [`Self::lifted_on`], which asks
+    /// with what the configuration says, and `Solium::owner_on`, which asks
+    /// whatever it says, since bars over a fullscreen window do not stop it
+    /// being the one the monitor is showing.
+    pub(crate) fn fullscreen_front(
+        &self,
+        screen: Rectangle<i32, Logical>,
+        covers: crate::stack::Covers,
+    ) -> Option<crate::pane::PaneId> {
         let now = self.clock.now();
         crate::stack::lifted(
             self.panes.iter().rev().map(|pane| {
@@ -383,7 +460,7 @@ impl Solium {
                 };
                 (pane.id(), candidate)
             }),
-            self.fullscreen_covers,
+            covers,
         )
     }
 

@@ -122,7 +122,9 @@ use smithay::{
         utils::{Buffer, CommitCounter, RendererSurfaceStateUserData, SurfaceView},
     },
     desktop::Window,
-    reexports::wayland_server::{Resource as _, backend::ObjectId},
+    reexports::wayland_server::{
+        Resource as _, backend::ObjectId, protocol::wl_surface::WlSurface,
+    },
     utils::{Buffer as BufferCoords, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         compositor::{TraversalAction, with_surface_tree_downward},
@@ -244,10 +246,29 @@ impl Picture {
         #[cfg(test)]
         TAKEN.with(|taken| taken.set(taken.get() + 1));
         let geometry = window.geometry();
+        match window.wl_surface() {
+            Some(root) => Self::of_surface(&root, geometry, textures),
+            None => Self {
+                surfaces: Vec::new(),
+                committed: geometry.size,
+                inset: geometry.loc,
+            },
+        }
+    }
+
+    /// The picture of `root` and every surface under it, a tree that is no
+    /// window's: `geometry` is the part of it that is the thing itself, as a
+    /// window's own geometry is. What a drag's icon leaves as it is let go
+    /// (`crate::drag`).
+    pub(crate) fn of_surface(
+        root: &WlSurface,
+        geometry: Rectangle<i32, Logical>,
+        textures: Option<&Textures>,
+    ) -> Self {
         let mut surfaces = Vec::new();
-        if let Some(root) = window.wl_surface() {
+        {
             with_surface_tree_downward(
-                &root,
+                root,
                 Point::<i32, Logical>::default(),
                 |_, states, at| {
                     let view = states
@@ -292,7 +313,7 @@ impl Picture {
                     surfaces.push(Kept {
                         id: Id::new(),
                         surface: surface.id(),
-                        root: *surface == *root,
+                        root: surface == root,
                         offset: *at + view.offset,
                         view,
                         scale: data.buffer_scale(),
@@ -406,6 +427,7 @@ impl Picture {
                 transform: kept.transform,
                 size: kept.size,
                 pixels,
+                cut: None,
             })
         })
     }
@@ -464,9 +486,22 @@ pub(crate) struct Surface {
     transform: Transform,
     size: Size<i32, Logical>,
     pixels: Drawn,
+    /// The client's corners it is cut at, when it is drawn so. Boxed: most
+    /// are not.
+    cut: Option<Box<(crate::clip::Clip, crate::pass::ClipPrograms)>>,
 }
 
 impl Surface {
+    /// The same, cut at the corners its client had while it lived.
+    pub(crate) fn cut_to(
+        mut self,
+        clip: crate::clip::Clip,
+        programs: crate::pass::ClipPrograms,
+    ) -> Self {
+        self.cut = Some(Box::new((clip, programs)));
+        self
+    }
+
     /// Whether this stands in for a surface that left no pixels. Under test,
     /// where it is the one kind of element a picture can be seen to draw.
     #[cfg(test)]
@@ -528,6 +563,27 @@ impl RenderElement<GlesRenderer> for Surface {
         // Through the `Frame` trait, which is what smithay's own surface
         // element draws with; `GlesFrame` has inherent methods of the same
         // names that take a shader program as well.
+        if let Some((clip, programs)) = self.cut.as_deref() {
+            let solid = |frame: &mut GlesFrame<'_, '_>, colour| {
+                crate::clip::draw_solid(frame, programs, clip, dst, damage, colour, self.alpha)
+                    .unwrap_or_else(|| Frame::draw_solid(frame, dst, damage, colour * self.alpha))
+            };
+            return match &self.pixels {
+                Drawn::Texture(texture) => crate::clip::draw_texture(
+                    frame,
+                    texture,
+                    src,
+                    dst,
+                    damage,
+                    self.transform,
+                    self.alpha,
+                    clip,
+                    programs,
+                ),
+                Drawn::Colour(colour) => solid(frame, *colour),
+                Drawn::Fill => solid(frame, fill()),
+            };
+        }
         match &self.pixels {
             Drawn::Texture(texture) => Frame::render_texture_from_to(
                 frame,

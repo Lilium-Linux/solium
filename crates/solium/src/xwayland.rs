@@ -336,7 +336,7 @@ fn asks_maximized(window: &X11Surface) -> Option<&AtomicBool> {
 }
 
 /// `config.x11.hidden`, handed over by the shipped `init.lua`'s
-/// `sol.x11(config.x11)`: the `WM_CLASS` names [`asks_not_to_be_shown`] hides
+/// The `x11` section: the `WM_CLASS` names [`asks_not_to_be_shown`] hides
 /// outright, the same way a menu or a `Dialog` is handled generically.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settings {
@@ -359,7 +359,7 @@ impl Default for Settings {
 }
 
 /// Whether `hidden` names this window by its `WM_CLASS`: not tiled, not
-/// decorated, and left out of `sol.windows()` — hidden from the bar and the
+/// decorated, and left out of the `window` rows — hidden from the bar and the
 /// window list, the same treatment `places_itself` already gives a menu or a
 /// tooltip, for a different reason.
 ///
@@ -428,7 +428,7 @@ pub(crate) fn is_hidden(
 }
 
 /// The name a script is given for an X11 window's `_NET_WM_WINDOW_TYPE`, for
-/// `sol.windows()`'s `x11_type` — the raw material a window rule (#56) needs
+/// the `window` rows' `x11_type` — the raw material a window rule (#56) needs
 /// to act on a case this file's own policy does not cover, such as a `Dialog`
 /// or a `Utility` palette a layout wants to treat differently.
 ///
@@ -715,11 +715,11 @@ impl XwmHandler for Solium {
             // `CreateNotify` -- as good a spot as any for a window nothing
             // will ever tile, and the one `configure_notify` already follows
             // for an unmanaged pane if the client moves itself later.
-            self.space.map_element(element.clone(), asked_for, true);
+            self.space.map_element(element.clone(), asked_for, false);
             self.take_unmanaged_pane(element);
             return;
         }
-        self.map_stacked(element.clone(), (0, 0), true);
+        self.map_stacked(element.clone(), (0, 0), false);
         self.take_pane(element.clone());
         // Fullscreen from the start, before anything has placed or framed it,
         // so the game is never told a tile's size on its way to the monitor.
@@ -809,6 +809,19 @@ impl XwmHandler for Solium {
     /// wrong place and nothing in the log at all.
     fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
         self.refresh_inhibitors();
+        // An X11 window's title and its class are properties too: told as
+        // an xdg window's are, to a window manager that listens.
+        if matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+            let element = self
+                .space
+                .elements()
+                .find(|element| element.x11_surface() == Some(&window))
+                .cloned();
+            if let Some(element) = element {
+                self.tell_renamed(&element);
+            }
+            return;
+        }
         // A third, since #115: `WM_NORMAL_HINTS` is where an X11 client says
         // how small and how large it can be, and it says so with a property
         // rather than a commit. Told to the layouts as an xdg client's commit
@@ -879,7 +892,7 @@ impl XwmHandler for Solium {
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
         let location = window.geometry().loc;
         let element = Window::new_x11_window(window);
-        self.space.map_element(element.clone(), location, true);
+        self.space.map_element(element.clone(), location, false);
         // A pane even for these -- they are on screen and under the pointer,
         // and every path that asks what is on screen asks for panes -- but an
         // *unmanaged* one. "Never laid out" was the intent and not the
@@ -1013,7 +1026,7 @@ impl XwmHandler for Solium {
     fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
 
     /// An X11 client iconifying itself (`WM_CHANGE_STATE` to iconic), and
-    /// asking to be shown again: done as `sol.minimize` and `sol.unminimize`
+    /// asking to be shown again: done as `minimize` and `unminimize`
     /// do it (#30). The window is told through `_NET_WM_STATE_HIDDEN`
     /// (`state::minimize`'s `tell_minimized`), and never unmapped. No test
     /// can make an X11 window -- an `X11Surface` needs a live Xwayland, as
@@ -1021,8 +1034,8 @@ impl XwmHandler for Solium {
     /// the xdg request it mirrors is
     /// `state::tests::real_client::reflow_on_close::minimize::a_client_asking_to_be_minimized_is_minimized`.
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
-        if let Some(pane) = self.x11_pane(&window) {
-            self.minimize(pane);
+        if let Some(window) = self.x11_window(&window) {
+            self.client_minimize(&window);
         }
     }
 
@@ -1041,13 +1054,13 @@ impl XwmHandler for Solium {
     /// reading it and nested with `x11-probe`.
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(window) = self.x11_window(&window) {
-            self.fullscreen(&window, None);
+            self.client_fullscreen(&window, None);
         }
     }
 
     fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(window) = self.x11_window(&window) {
-            self.unfullscreen(&window);
+            self.client_unfullscreen(&window);
         }
     }
 

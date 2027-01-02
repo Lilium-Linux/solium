@@ -17,7 +17,7 @@
 //! ordinary as one whose content is a client, which is what makes the loading
 //! window an ordinary window rather than a special one. An application that
 //! dies leaves `Content::Leaving`, which fades out what it last showed; and
-//! what the compositor draws for its own reasons is `sol.surface`
+//! what the compositor draws for its own reasons is `surface`
 //! (`scripted.rs`), which is not a pane at all.
 //!
 //! `Space` has not gone away and is not going to. It stays underneath as the
@@ -185,7 +185,11 @@ pub(crate) enum Remains {
 #[derive(Debug)]
 pub(crate) struct Left {
     /// When its fade began. See [`LEAVING`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests measure it"))]
     pub(crate) since: Duration,
+    /// When it is over: [`LEAVING`] after it began, or when its closing's
+    /// effect has played out (`effects.on.close`).
+    pub(crate) until: Duration,
     /// Its outer rectangle, frame included: what its transform is expressed
     /// against, as `Solium::pane_outer` answered while there was a client.
     pub(crate) outer: Rectangle<i32, Logical>,
@@ -198,7 +202,7 @@ pub(crate) struct Left {
     ///
     /// **The names and not the members**, because a group's members are a
     /// script's to declare, and `workspaces.lua` rebuilds a desk's membership
-    /// from `sol.windows()` -- which this pane is no longer in -- so asking the
+    /// from the `window` rows -- which this pane is no longer in -- so asking the
     /// groups which ones hold it would lose the desk's shift on the next
     /// `layout` event. `a_window_that_left_keeps_the_shift_its_desk_had` pins
     /// the rebuild and `a_window_that_left_moves_with_its_desk` the desk moving
@@ -291,12 +295,56 @@ pub(crate) enum Frame {
     Styled(Box<crate::decoration::Decoration>),
 }
 
+/// [`Pane::frames_mut`]'s answer.
+pub(crate) struct Frames<'a> {
+    pub(crate) decoration: &'a mut crate::decoration::Decoration,
+    /// The frame of the style before, while it gives way to this one.
+    pub(crate) leaving: Option<(
+        &'a mut crate::decoration::Decoration,
+        &'a crate::handover::Handover,
+    )>,
+    pub(crate) values: &'a crate::decoration::Values,
+}
+
 /// The two tiles a pane can hold -- the one it is in and the one it left for a
 /// maximise -- as [`Pane::take_let_go`] takes them out together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tiles {
     placed: Option<Rectangle<i32, Logical>>,
     left_tile: Option<Rectangle<i32, Logical>>,
+}
+
+/// What a Wayland client has said about a close request, without a word of
+/// protocol for it (#231).
+///
+/// `xdg_toplevel.close` has no answer. A client that will not close says so
+/// by drawing: a terminal asks "are you sure?" inside the window it was asked
+/// to close. A frame alone proves nothing, though, since one may have been on
+/// its way before the request arrived. So a ping follows the request down the
+/// same connection. Events are read in order, and the pong therefore says the
+/// request has been read; a new buffer after it was drawn by a client that
+/// knew it had been asked to go.
+///
+/// What the answer does depends on when it comes. While the window is still
+/// waiting to fade (`Pane::awaiting`), a frame drawn after the pong ends the
+/// close with nothing having moved. Once the fade has started, it brings the
+/// window back (`Solium::settle_redrawn`).
+///
+/// Only a Wayland toplevel's pane leaves [`Reply::None`]. X11 has no ping
+/// here, and keeps `Solium::settle_refused`'s deadline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// No close request is out.
+    #[default]
+    None,
+    /// The request is out and has not been read. `pinged` is false when the
+    /// client already had a ping pending, sent before this request, whose
+    /// pong says nothing about it: the next pong sends this pane's own.
+    Sent { pinged: bool },
+    /// The client has read the request.
+    Read,
+    /// And has drawn a new frame since, at this instant, without closing.
+    Drew(Duration),
 }
 
 /// A window, as the compositor thinks of one.
@@ -334,7 +382,7 @@ pub(crate) struct Pane {
     /// maximised, fullscreen or floating window down to the tile it used to
     /// have. So it is cleared on every way out of a tile — a maximise and a
     /// fullscreen (which keep it in [`Self::left_tile`] for the way back), a
-    /// `sol.place` with `tile = false`, and `sol.unplace`, which is what
+    /// `place` with `tile = false`, and `unplace`, which is what
     /// `modes.use` sends for every window when the layout changes.
     /// `a_maximised_window_is_not_held_in_its_old_tile`,
     /// `a_fullscreen_window_is_not_held_in_its_old_tile` and
@@ -358,12 +406,12 @@ pub(crate) struct Pane {
     /// both ways.
     ///
     /// **And while a window is leaving, a let-go waits for it.** A
-    /// `sol.unplace`, or a `sol.place` with `tile = false`, that arrives during
+    /// `unplace`, or a `place` with `tile = false`, that arrives during
     /// the close -- `modes.use` sends the first for every window, so a mode
     /// switch inside the fade is one -- leaves this set and is owed instead,
     /// in [`Self::let_go`], until the window comes back. See [`Self::untile`].
     ///
-    /// **Usually from the rectangle a layout handed `sol.place`, but not
+    /// **Usually from the rectangle a layout handed `place`, but not
     /// always**: `Solium::rescue_offscreen` reaches `move_pane` too, with a
     /// rectangle it worked out itself to drag a window back onto a screen that
     /// went away. So the invariant is the narrower one — no client ever writes
@@ -471,18 +519,29 @@ pub(crate) struct Pane {
     /// and one that is not is kept for ever.
     frame: Frame,
     /// What the configuration handed this window's frame alone, as its
-    /// layers' `windowValues`: `sol.frame(id, { ... })` (#417). Kept across a
+    /// layers' `windowValues`: `frame-values(id, { ... })` (#417). Kept across a
     /// change of style, and gone with the window.
     frame_values: crate::decoration::Values,
     /// The frame this pane had in the style before this one, kept so a switch
     /// back is a swap rather than a build (#226). Only `Decorations` writes
     /// it, and it leaves with the pane as `frame` does.
     spare: Option<Box<crate::decoration::Decoration>>,
-    /// When this pane's close request goes out, once it has finished leaving.
+    /// The installed application launched into it ([`Self::launched_as`]).
+    launched_as: Option<String>,
+    /// The style this window's frame is in whatever every other window's is:
+    /// `window-decoration(id, name)` (#234). `None` follows the rest. Kept
+    /// through a fullscreen, which has no frame, and a reload.
+    own_style: Option<String>,
+    /// The frame giving way to another style's, while it does (#234): the two
+    /// are `frame` and `spare`. See [`crate::handover`].
+    handover: Option<crate::handover::Handover>,
+    /// When this pane's leaving animation lands, and the wait for its client
+    /// starts.
     ///
     /// A *deadline*, not a start: `Solium::close_pane` animates the window
-    /// away first and asks the client afterwards, and this is the moment
-    /// "afterwards" arrives. `None` for a window nobody has asked to close.
+    /// away, and this is the moment that has played. An X11 client is asked
+    /// to close then; a Wayland one was asked as the fade began (#231).
+    /// `None` for a window nobody has asked to close.
     ///
     /// A field for the reason `frame` is one — `Solium::closing` was a
     /// `HashMap<PaneId, Duration>` beside the panes, and an entry whose pane
@@ -514,6 +573,14 @@ pub(crate) struct Pane {
     /// deadline in it: the retry is "every frame until the slot is free", which
     /// is what a busy slot costs everywhere else.
     answered: bool,
+    /// What this pane's client has said about the close it was sent. See
+    /// [`Reply`].
+    reply: Reply,
+    /// Until when this pane's client has to answer a close before the window
+    /// fades anyway: `Solium::close_pane` asks first and waits this long
+    /// (`config.close.patience`, #231). The window is an ordinary one
+    /// meanwhile, not [`Self::leaving`]. `None` when no answer is awaited.
+    awaiting: Option<Duration>,
     /// Whether scripts have been told this window has gone.
     ///
     /// Set by `Solium::trigger_close`, and never cleared: nothing brings a
@@ -576,12 +643,25 @@ pub(crate) struct Pane {
     /// pane is not captured on
     /// (`keyed::tests::a_pane_that_stops_warping_gives_the_texture_back`).
     captures: crate::keyed::Captures,
-    /// The grids a `sol.present` geometry last drew this pane through, by
+    /// The grids a `present` geometry last drew this pane through, by
     /// key, built once a pass in `render::prepare` and kept while nothing
     /// they depend on moves, and the version a present pinned. Left with the
     /// pane, as its captures are.
     /// `effect::geometry::tests::a_mesh_is_not_rebuilt_when_neither_progress_nor_an_anchor_changed`.
     meshes: crate::effect::geometry::Meshes,
+    /// When a closing's effect has played out, while it is another time than
+    /// the plain fade's: the application is asked as soon as it ever was, and
+    /// its window goes on leaving until then
+    /// (`state::tests::real_client::reflow_on_close::transitions::a_close_plays_its_effect_and_asks_when_the_plain_one_would`).
+    lands_at: Option<Duration>,
+    /// The lag of this window being moved, and the picture of it from before
+    /// its size changed, while `effects.on` plays one.
+    sway: Option<Box<crate::transition::Sway>>,
+    /// What it stands bent through (`effects.bend`), if it does.
+    bending: Option<Box<crate::bend::Bending>>,
+    /// What it is captured and its application asked at (`effects.detail`).
+    detail: Option<crate::state::Detail>,
+    swap: Option<Box<crate::transition::Swap>>,
     /// The size limits of this pane's client that the layouts were last told
     /// about (#115). Not what the snapshot reads -- that asks the client, so it
     /// is never behind -- but what `Solium::notice_limits` compares with, so
@@ -597,15 +677,18 @@ pub(crate) struct Pane {
     /// only by `Solium::minimize` and `Solium::unminimize`. See
     /// `WindowInfo::minimized`.
     minimized: bool,
+    /// Whether its scene is the window itself, and its client only what the
+    /// seat and the layouts know it by (`crate::window_scene`).
+    hosts: bool,
     /// Whether a configuration shows this minimized window anyway, where its
     /// present puts it: an overview's thumbnail, a recents card
-    /// (`sol.show_minimized`). Only read while the window is minimized, and
+    /// (`show-minimized`). Only read while the window is minimized, and
     /// cleared when it is shown again. It still takes no pointer or touch.
     shown_minimized: bool,
     /// Whether this window is kept above every window that is not (#424):
-    /// `sol.keep_above`. The window's own state and not the configuration's,
+    /// `keep-above`. The window's own state and not the configuration's,
     /// so a reload keeps it, and it goes with the pane when the window
-    /// closes. Read by `Solium::stack_kept_above`. See `WindowInfo::above`.
+    /// closes. Read by `Solium::stack_in_order`. See `WindowInfo::above`.
     above: bool,
     /// A window shrinking back out of fullscreen or maximised, until its
     /// shrink lands. `None` for every other pane, and cleared once it has
@@ -639,6 +722,36 @@ pub(crate) struct Pane {
     /// picture's own edge over, the default: `crate::edge::pieces`, at most
     /// `crate::edge::PIECES`. Read by `crate::edge::elements`.
     edges: [smithay::backend::renderer::element::Id; crate::edge::PIECES],
+    /// The plain border the window manager drew round this window: `border`.
+    border: Border,
+}
+
+/// A plain border round a window, outside its rectangle: a band of one
+/// colour on each side, `render::border_elements`.
+#[derive(Debug)]
+pub(crate) struct Border {
+    /// How wide each side is, in logical pixels.
+    pub(crate) widths: crate::decoration::Insets,
+    /// Multiplied by its alpha, as it is drawn.
+    pub(crate) colour: [f32; 4],
+    /// The damage tracker's identities for the bands: above, below, and the
+    /// two sides.
+    pub(crate) ids: [smithay::backend::renderer::element::Id; 4],
+    /// Moved on with the border: the tracker compares where a band is and
+    /// how opaque, and not its colour.
+    /// `render::tests::fitting::a_new_colour_of_a_border_is_damage`.
+    pub(crate) commit: smithay::backend::renderer::utils::CommitCounter,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self {
+            widths: crate::decoration::Insets::NONE,
+            colour: [0.0; 4],
+            ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            commit: smithay::backend::renderer::utils::CommitCounter::default(),
+        }
+    }
 }
 
 /// A window going back from fullscreen or maximised, for as long as it is
@@ -687,9 +800,14 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            launched_as: None,
+            own_style: None,
+            handover: None,
             closing_at: None,
             asked_at: None,
             answered: false,
+            reply: Reply::None,
+            awaiting: None,
             gone: false,
             opened: now,
             adopted: false,
@@ -698,15 +816,22 @@ impl Pane {
             stands_for: None,
             captures: crate::keyed::Captures::default(),
             meshes: crate::effect::geometry::Meshes::default(),
+            lands_at: None,
+            sway: None,
+            bending: None,
+            detail: None,
+            swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
+            hosts: false,
             shown_minimized: false,
             above: false,
             shrinking: None,
             x11_refused_once: false,
             background: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             edges: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            border: Border::default(),
         }
     }
 
@@ -730,9 +855,14 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            launched_as: None,
+            own_style: None,
+            handover: None,
             closing_at: None,
             asked_at: None,
             answered: false,
+            reply: Reply::None,
+            awaiting: None,
             gone: false,
             opened: now,
             adopted: false,
@@ -741,16 +871,49 @@ impl Pane {
             stands_for: None,
             captures: crate::keyed::Captures::default(),
             meshes: crate::effect::geometry::Meshes::default(),
+            lands_at: None,
+            sway: None,
+            bending: None,
+            detail: None,
+            swap: None,
             limits: crate::state::Limits::default(),
             cramped: false,
             minimized: false,
+            hosts: false,
             shown_minimized: false,
             above: false,
             shrinking: None,
             x11_refused_once: false,
             background: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             edges: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
+            border: Border::default(),
         }
+    }
+
+    /// Draw this border from now on: whether that is another than it had.
+    pub(crate) fn set_border(
+        &mut self,
+        widths: crate::decoration::Insets,
+        colour: [f32; 4],
+    ) -> bool {
+        if self.border.widths == widths && self.border.colour == colour {
+            return false;
+        }
+        self.border.widths = widths;
+        self.border.colour = colour;
+        self.border.commit.increment();
+        true
+    }
+
+    /// The border as it is drawn now: none with no width, seen through
+    /// entirely, or round a fullscreen window, which has nothing round it.
+    pub(crate) fn shown_border(&self) -> Option<&Border> {
+        let shown = self.border.widths != crate::decoration::Insets::NONE
+            && self.border.colour[3] > 0.0
+            && !self
+                .client()
+                .is_some_and(|window| crate::state::window_states(window).fullscreen);
+        shown.then_some(&self.border)
     }
 
     /// The client size limits the layouts were last told about. See the
@@ -1070,19 +1233,49 @@ impl Pane {
         }
     }
 
-    /// The decoration to draw, with what the configuration handed it alone
-    /// (`frame_values`), at once: the frame is told the one as it draws the
-    /// other.
-    pub(crate) fn decoration_with_values_mut(
-        &mut self,
-    ) -> Option<(
-        &mut crate::decoration::Decoration,
-        &crate::decoration::Values,
-    )> {
-        match &mut self.frame {
-            Frame::Styled(decoration) => Some((decoration.as_mut(), &self.frame_values)),
-            Frame::Pending | Frame::None => None,
-        }
+    /// Whether no layout holds it: in no tile, nor out of one for a while, as
+    /// a maximised or fullscreen window is that keeps the tile it left.
+    pub(crate) const fn floating(&self) -> bool {
+        self.placed().is_none() && self.left_tile().is_none()
+    }
+
+    /// The style this window has of its own, if any. See the field.
+    pub(crate) fn own_style(&self) -> Option<&str> {
+        self.own_style.as_deref()
+    }
+
+    /// Give this window a style of its own, or none. Written by
+    /// `Decorations` alone, which builds the frame it asks for.
+    pub(crate) fn set_own_style(&mut self, style: Option<String>) {
+        self.own_style = style;
+    }
+
+    /// The frame giving way to another style's, if it is. See the field.
+    pub(crate) const fn handover(&self) -> Option<&crate::handover::Handover> {
+        self.handover.as_ref()
+    }
+
+    /// The same, to turn it round.
+    pub(crate) const fn handover_mut(&mut self) -> Option<&mut crate::handover::Handover> {
+        self.handover.as_mut()
+    }
+
+    /// Begin one frame giving way to another, or end it.
+    pub(crate) fn set_handover(&mut self, handover: Option<crate::handover::Handover>) {
+        self.handover = handover;
+    }
+
+    /// What draws this pane's frame: the decoration, the one it is taking
+    /// over from with how far that has got, and the window's own values.
+    pub(crate) fn frames_mut(&mut self) -> Option<Frames<'_>> {
+        let Frame::Styled(decoration) = &mut self.frame else {
+            return None;
+        };
+        Some(Frames {
+            decoration: decoration.as_mut(),
+            leaving: self.spare.as_deref_mut().zip(self.handover.as_ref()),
+            values: &self.frame_values,
+        })
     }
 
     /// The pooled targets this pane's captures are drawn into. See the field
@@ -1095,6 +1288,12 @@ impl Pane {
         &mut self.captures
     }
 
+    /// The same, to read: the picture from before a size change, or the last
+    /// one of a window whose client has gone.
+    pub(crate) const fn captures(&self) -> &crate::keyed::Captures {
+        &self.captures
+    }
+
     /// This pane's grids, and the version a present pinned. See the field.
     pub(crate) fn meshes(&self) -> &crate::effect::geometry::Meshes {
         &self.meshes
@@ -1105,7 +1304,114 @@ impl Pane {
         &mut self.meshes
     }
 
-    /// What the configuration handed this window with `sol.frame`, as a
+    /// Whether it takes no press, hover or key though it may still be drawn:
+    /// its client has gone, or has been asked to close and the keyboard has
+    /// moved on, and a closing's effect is still playing over whatever has
+    /// its place. With no effect an asked window is held at no opacity, which
+    /// takes no press either.
+    /// `state::tests::real_client::reflow_on_close::transitions::a_closing_effect_plays_on_in_front_and_takes_no_press`.
+    pub(crate) fn out_of_reach(&self) -> bool {
+        self.ghost() || self.asked_at().is_some()
+    }
+
+    /// When its closing's effect has played out. See the field.
+    pub(crate) const fn lands_at(&self) -> Option<Duration> {
+        self.lands_at
+    }
+
+    /// See the field.
+    pub(crate) const fn set_lands_at(&mut self, at: Option<Duration>) {
+        self.lands_at = at;
+    }
+
+    /// Its leaving is over at `at` at the latest, not when its effect would
+    /// have been: what a closing's effect that failed comes to.
+    pub(crate) fn land_by(&mut self, at: Duration) {
+        self.lands_at = self.lands_at.map(|lands| lands.min(at));
+        self.closing_at = self.closing_at.map(|due| due.min(at));
+        if let Content::Leaving(left) = &mut self.content {
+            left.until = left.until.min(at);
+        }
+    }
+
+    /// The lag of this window being moved, while it has one.
+    pub(crate) const fn detail(&self) -> Option<crate::state::Detail> {
+        self.detail
+    }
+
+    pub(crate) const fn set_detail(&mut self, detail: Option<crate::state::Detail>) {
+        self.detail = detail;
+    }
+
+    pub(crate) fn bending(&self) -> Option<&crate::bend::Bending> {
+        self.bending.as_deref()
+    }
+
+    pub(crate) fn bending_mut(&mut self) -> Option<&mut crate::bend::Bending> {
+        self.bending.as_deref_mut()
+    }
+
+    pub(crate) fn set_bending(&mut self, bending: Option<crate::bend::Bending>) {
+        self.bending = bending.map(Box::new);
+    }
+
+    pub(crate) fn sway(&self) -> Option<&crate::transition::Sway> {
+        self.sway.as_deref()
+    }
+
+    pub(crate) fn sway_mut(&mut self) -> Option<&mut crate::transition::Sway> {
+        self.sway.as_deref_mut()
+    }
+
+    pub(crate) fn set_sway(&mut self, sway: Option<crate::transition::Sway>) {
+        self.sway = sway.map(Box::new);
+    }
+
+    /// Its size change being crossfaded, while one is.
+    pub(crate) fn swap(&self) -> Option<&crate::transition::Swap> {
+        self.swap.as_deref()
+    }
+
+    pub(crate) fn swap_mut(&mut self) -> Option<&mut crate::transition::Swap> {
+        self.swap.as_deref_mut()
+    }
+
+    pub(crate) fn set_swap(&mut self, swap: Option<crate::transition::Swap>) {
+        self.swap = swap.map(Box::new);
+    }
+
+    /// The room the effect it is drawn through draws in past it, if any.
+    /// One answer for as long as it plays, so its capture keeps its size.
+    pub(crate) fn effect_bleed(&self) -> f64 {
+        crate::present::bleed(self)
+            .max(self.swap().map_or(0.0, crate::transition::Swap::bleed))
+            .max(self.sway().map_or(0.0, crate::transition::Sway::bleed))
+            .max(self.bending().map_or(0.0, crate::bend::Bending::bleed))
+    }
+
+    /// A window that leaves is played its closing alone.
+    pub(crate) fn let_go_of_transitions(&mut self) {
+        self.sway = None;
+        self.swap = None;
+    }
+
+    /// The effect this window is drawn through that is not its transform's: a
+    /// size change's before a move's, one at a time. `size` is the one it is
+    /// drawn at. `state::tests::real_client::reflow_on_close::transitions::a_size_change_is_drawn_before_a_lag`.
+    pub(crate) fn transition(
+        &self,
+        size: (f64, f64),
+        now: Duration,
+    ) -> Option<crate::present::Geometry> {
+        // What stands bent stays so whatever else would play on it: one
+        // effect is drawn at a time, and it does not come flat for a moment.
+        self.bending()
+            .and_then(crate::bend::Bending::geometry)
+            .or_else(|| self.swap().and_then(|swap| swap.geometry(now)))
+            .or_else(|| self.sway().and_then(|sway| sway.geometry(size)))
+    }
+
+    /// What the configuration handed this window with `frame-values`, as a
     /// rule's `values` match reads it (#454).
     pub(crate) const fn frame_values(&self) -> &crate::decoration::Values {
         &self.frame_values
@@ -1113,7 +1419,7 @@ impl Pane {
 
     /// What the configuration handed this window's frame, to merge into or
     /// clear. See the field; it is read with the frame it is drawn by,
-    /// [`Self::decoration_with_values_mut`].
+    /// [`Self::frames_mut`].
     pub(crate) const fn frame_values_mut(&mut self) -> &mut crate::decoration::Values {
         &mut self.frame_values
     }
@@ -1150,12 +1456,12 @@ impl Pane {
         std::mem::replace(&mut self.frame, frame)
     }
 
-    /// When this pane's close request goes out. See the field.
+    /// When this pane's leaving animation lands. See the field.
     pub(crate) const fn closing_at(&self) -> Option<Duration> {
         self.closing_at
     }
 
-    /// This pane is on its way out; `due` is when to tell its client so.
+    /// This pane is on its way out; `due` is when its fade has played.
     pub(crate) const fn begin_closing(&mut self, due: Duration) {
         self.closing_at = Some(due);
     }
@@ -1209,6 +1515,32 @@ impl Pane {
     /// The give-back took. Nothing is owed.
     pub(crate) const fn settled_answer(&mut self) {
         self.answered = false;
+    }
+
+    /// What the client has said about the close it was sent. See [`Reply`].
+    pub(crate) const fn reply(&self) -> Reply {
+        self.reply
+    }
+
+    /// The client has said this much about the close, or the close is over
+    /// and there is nothing left to hear ([`Reply::None`]).
+    pub(crate) const fn heard(&mut self, reply: Reply) {
+        self.reply = reply;
+    }
+
+    /// Until when this pane's client has to answer a close. See the field.
+    pub(crate) const fn awaiting(&self) -> Option<Duration> {
+        self.awaiting
+    }
+
+    /// The client has been asked to close and has until `until` to answer.
+    pub(crate) const fn await_answer(&mut self, until: Duration) {
+        self.awaiting = Some(until);
+    }
+
+    /// The answer is in, or the wait is over.
+    pub(crate) const fn stop_awaiting(&mut self) {
+        self.awaiting = None;
     }
 
     /// Whether scripts have been told this window has gone. See the field.
@@ -1308,6 +1640,24 @@ impl Pane {
     /// asks each of them.
     pub(crate) const fn ghost(&self) -> bool {
         matches!(self.content, Content::Leaving(_))
+    }
+
+    /// Be `scene` from now on, whatever its client draws: a window of ours.
+    /// `state::tests::real_client::reflow_on_close::window_scenes::a_scene_is_a_window`.
+    pub(crate) fn host(&mut self, scene: Option<Box<crate::surface::ShellSurface>>) {
+        self.hosts = true;
+        if let Content::Client {
+            scene: held, faded, ..
+        } = &mut self.content
+        {
+            *held = scene;
+            *faded = None;
+        }
+    }
+
+    /// Whether its scene is the window itself.
+    pub(crate) const fn hosts(&self) -> bool {
+        self.hosts
     }
 
     /// Take the scene that is standing on screen for this pane, if one is.
@@ -1545,13 +1895,14 @@ impl Pane {
     ///
     /// Two states wait. A loading pane waits for its application, and gives up
     /// after `patience`. A pane whose client has gone waits for its fade, and
-    /// is done [`LEAVING`] after that fade began, whatever `patience` is -- it
+    /// is done at [`Left::until`], [`LEAVING`] after that fade began but for an
+    /// effect's own length, whatever `patience` is -- it
     /// is measured by the close it is playing, not by how long an application
     /// may take to arrive. A pane with a client is the client's problem.
     pub(crate) fn expired(&self, now: Duration, patience: Duration) -> bool {
         match &self.content {
             Content::Loading { since, .. } => now.saturating_sub(*since) >= patience,
-            Content::Leaving(left) => now.saturating_sub(left.since) >= LEAVING,
+            Content::Leaving(left) => now >= left.until,
             Content::Client { .. } => false,
         }
     }
@@ -1576,6 +1927,17 @@ impl Pane {
     /// How long this pane has been waiting for its application.
     pub(crate) fn waited(&self, now: Duration) -> Duration {
         now.saturating_sub(self.opened)
+    }
+
+    /// The installed application it was launched as, by its entry's id: known
+    /// from the launch on, where a client says what it is only as it maps.
+    pub(crate) fn launched_as(&self) -> Option<&str> {
+        self.launched_as.as_deref()
+    }
+
+    /// Say which installed application was launched into it.
+    pub(crate) fn set_launched_as(&mut self, entry: Option<String>) {
+        self.launched_as = entry;
     }
 
     /// What to call it, before a client has an opinion.
@@ -1607,6 +1969,9 @@ pub(crate) struct Panes {
     /// report. A change that happened before it started is invisible to that
     /// comparison, and a frame whose pane went that way would be kept forever.
     changed: bool,
+    /// The scenes of the windows of ours that have gone, until
+    /// [`Self::take_scenes`]: one that is kept opens again.
+    scenes: Vec<(PaneId, Box<crate::surface::ShellSurface>)>,
 }
 
 impl Panes {
@@ -1669,11 +2034,35 @@ impl Panes {
 
     /// Forget a pane. Everything keyed by it goes at the next `sync`.
     pub(crate) fn remove(&mut self, id: PaneId) -> bool {
-        let before = self.panes.len();
-        self.panes.retain(|pane| pane.id != id);
-        let removed = before != self.panes.len();
-        self.changed |= removed;
-        removed
+        let Some(at) = self.panes.iter().position(|pane| pane.id == id) else {
+            return false;
+        };
+        let pane = self.panes.remove(at);
+        self.retire(pane);
+        self.changed = true;
+        true
+    }
+
+    /// Let a pane go, and hold on to its scene if it was one.
+    fn retire(&mut self, pane: Pane) {
+        if !pane.hosts {
+            return;
+        }
+        let id = pane.id;
+        let scene = match pane.content {
+            Content::Client { scene, .. } => scene,
+            Content::Leaving(left) => match left.remains {
+                Remains::Scene(scene) => Some(scene),
+                Remains::Picture(_) | Remains::Lost => None,
+            },
+            _ => None,
+        };
+        self.scenes.extend(scene.map(|scene| (id, scene)));
+    }
+
+    /// The scenes of the windows of ours that have gone since this was asked.
+    pub(crate) fn take_scenes(&mut self) -> Vec<(PaneId, Box<crate::surface::ShellSurface>)> {
+        std::mem::take(&mut self.scenes)
     }
 
     /// Say the window list changed, for a change `sync` cannot see by itself.
@@ -1778,11 +2167,11 @@ impl Panes {
         // it would take an X11 window whose Xwayland went away without an
         // unmap. `syncing_retires_a_pane_that_has_finished_leaving` pins the
         // ghost half.
-        for pane in held
-            .into_iter()
-            .flatten()
-            .filter(|pane| pane.client().is_none() && !pane.faded_out(now))
-        {
+        for pane in held.into_iter().flatten() {
+            if pane.client().is_some() || pane.faded_out(now) {
+                self.retire(pane);
+                continue;
+            }
             let Some(left) = pane.left() else {
                 ordered.push(pane);
                 continue;
@@ -1886,6 +2275,7 @@ mod tests {
     fn left(since: Duration) -> Left {
         Left {
             since,
+            until: since + LEAVING,
             outer: slot(),
             geometry: slot(),
             groups: Vec::new(),

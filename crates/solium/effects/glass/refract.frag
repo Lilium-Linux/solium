@@ -39,6 +39,17 @@ vec4 sol_effect(vec2 uv) {
     float w = min(p_bezel, half_thick);
     float b = min(p_bend, half_thick);
     float x = max(-d, 0.0);
+    float glint_band = p_glint_band > 0.0 ? p_glint_band : w;
+    float shade_band = p_shade_band > 0.0 ? p_shade_band : w;
+
+    // The flat middle, which is nearly all of a window: nothing bends and no
+    // light falls there, so it is the frost and the veil and no more. The
+    // same numbers the rim gives at its inner edge, for a third of its reads.
+    if (x >= max(max(w, 1.5), max(glint_band, shade_band))) {
+        vec3 middle = mix(seen(p, p_haze), p_tint.rgb, p_tint.a) * p_brightness;
+        middle += (sol_hash(floor(p)) - 0.5) * p_grain;
+        return vec4(clamp(middle, 0.0, 1.0), 1.0);
+    }
     float f = rim(clamp(x / w, 0.0, 1.0));
 
     // The outward normal of a companion outline whose corners are at least w
@@ -53,10 +64,11 @@ vec4 sol_effect(vec2 uv) {
     vec2 centre = 0.5 * size;
     vec2 lens = (p - centre) * (p_zoom * f) + n * (b * f);   // how far in this pixel reads
     float haze = mix(p_haze, p_rim_haze, f);   // the frost: rim_haze at the very edge, haze from the bezel inward
-    vec3 c;
-    c.r = seen(p - lens, haze).r;
-    c.g = seen(p - lens * (1.0 - p_dispersion), haze).g;
-    c.b = seen(p - lens * (1.0 - 2.0 * p_dispersion), haze).b;
+    vec3 c = seen(p - lens, haze);
+    if (p_dispersion > 0.0) {
+        c.g = seen(p - lens * (1.0 - p_dispersion), haze).g;
+        c.b = seen(p - lens * (1.0 - 2.0 * p_dispersion), haze).b;
+    }
 
     // The light: a thin highlight along the edges facing it, a fainter one
     // along the far edges with a soft shade under it, and if asked a fine
@@ -66,8 +78,8 @@ vec4 sol_effect(vec2 uv) {
     float facing = dot(n, light);
     float lit = max(facing, 0.0);
     float away = max(-facing, 0.0);
-    float glint = 1.0 - smoothstep(0.0, p_glint_band > 0.0 ? p_glint_band : w, x);
-    float shaded = 1.0 - smoothstep(0.0, p_shade_band > 0.0 ? p_shade_band : w, x);
+    float glint = 1.0 - smoothstep(0.0, glint_band, x);
+    float shaded = 1.0 - smoothstep(0.0, shade_band, x);
     float line = 1.0 - smoothstep(0.0, 1.5, x);
     c = mix(c, p_tint.rgb, p_tint.a);
     c *= 1.0 - p_shade * away * shaded;

@@ -1,6 +1,6 @@
 //! Focus-scoped shortcut requests from Wayland and XWayland clients.
 //!
-//! Policy is configured by `sol.input`. Both protocols share eligibility,
+//! Policy is configured by `input`. Both protocols share eligibility,
 //! reclaim and published ownership. XWayland's request is deliberately not a
 //! Smithay keyboard grab: it may take shortcuts while focused, but cannot pin
 //! focus over a user action, a hosted scene or the lock. The protocol permits
@@ -139,6 +139,10 @@ impl Solium {
     /// Also runs outside focus callbacks, for policy, fullscreen, identity
     /// and resource lifetime changes. Never call this inside the seat filter.
     pub(crate) fn refresh_inhibitors(&mut self) {
+        // They are the first seat's keyboard's.
+        if !self.first_seat_acts() {
+            return;
+        }
         if self.inhibitors.held.is_empty()
             && self.inhibitors.xwayland.is_empty()
             && self.inhibitors.owner.is_none()

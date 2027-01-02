@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use smithay::{
     backend::{
+        allocator::gbm::GbmDevice,
         renderer::{
             Renderer as _,
             damage::OutputDamageTracker,
@@ -74,6 +75,7 @@ pub(crate) fn run() -> Result<()> {
     let display_handle = display.handle();
 
     let mut state = Solium::new(display_handle.clone());
+    state.compose.read();
     // Slowed for a capture, before anything has started to move (#501).
     let rate = dev::clock_rate();
     if rate != 1.0 {
@@ -91,12 +93,14 @@ pub(crate) fn run() -> Result<()> {
         .context("binding a wayland socket")?;
     let socket_name = source.socket_name().to_string_lossy().into_owned();
     state.socket_name = socket_name.clone();
+    crate::wm::link::set_wayland_socket(std::ffi::OsStr::new(&socket_name));
 
     // X11 clients, if XWayland is installed. Started before the socket source
     // so that a client launched from a script's startup has a display to find.
     let loop_handle = event_loop.handle();
     state.explicit_sync.sender = Some(crate::explicit_sync::install(&loop_handle, |state| state)?);
     let x11_coming = crate::xwayland::start(&loop_handle, &display_handle);
+    crate::calls::listen(&loop_handle, &mut state, |state| state);
 
     event_loop
         .handle()
@@ -334,14 +338,16 @@ pub(crate) fn run() -> Result<()> {
             let node = node
                 .node_with_type(smithay::backend::drm::NodeType::Render)
                 .context("the EGL device has no render node")??;
-            DmabufFeedbackBuilder::new(node.dev_id(), formats)
+            let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats)
                 .build()
-                .context("building nested DMA-BUF feedback")
+                .context("building nested DMA-BUF feedback")?;
+            Ok((feedback, node.dev_id()))
         })();
         match feedback {
-            Ok(feedback) => {
+            Ok((feedback, node)) => {
                 // Recording and portal clients need the actual allocation
                 // device, not a version-3 format list with no device feedback.
+                state.capture_gpu = crate::capture_target::Offered::by(backend.renderer(), node);
                 state.dmabuf_global = Some(
                     state
                         .dmabuf_state
@@ -359,24 +365,7 @@ pub(crate) fn run() -> Result<()> {
     }
 
     if state.dmabuf_global.is_some() {
-        let device = (|| -> anyhow::Result<_> {
-            let device = smithay::backend::egl::EGLDevice::device_for_display(
-                backend.renderer().egl_context().display(),
-            )?;
-            let node = device
-                .try_get_render_node()?
-                .ok_or_else(|| anyhow::anyhow!("renderer has no DRM render node"))?;
-            let path = node
-                .dev_path()
-                .ok_or_else(|| anyhow::anyhow!("render node has no device path"))?;
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)?;
-            Ok(smithay::backend::drm::DrmDeviceFd::new(
-                smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file)),
-            ))
-        })();
+        let device = render_node_fd(&mut backend);
         match device {
             Ok(device) => state.explicit_sync.enable(&display_handle, device, true),
             Err(err) => tracing::info!(?err, "nested explicit sync unavailable"),
@@ -458,22 +447,32 @@ pub(crate) fn run() -> Result<()> {
         .map(|(output, _)| output.clone())
         .ok_or_else(|| anyhow::anyhow!("no outputs: SOLIUM_OUTPUTS must be at least 1"))?;
 
-    // Scripts are loaded before the first frame so a mode can be triggered
-    // immediately. A broken config leaves the compositor usable and unbound
-    // rather than refusing to start.
-    let config = Scripts::config_path();
-    let scripts = match Scripts::load(&config) {
-        Ok(scripts) => Some(scripts),
-        Err(err) => {
-            tracing::error!(?err, config = %config.display(), "no scripts loaded");
-            None
-        }
-    };
+    // The window manager is started before the first frame so a mode can be
+    // triggered immediately. One that will not start is replaced by the
+    // shipped configuration rather than refusing to start
+    // (`Solium::first_scripts`).
+    let scripts = state.first_scripts(crate::wm::Which::Chosen);
     // Here, with the configuration read and nothing drawn yet: every scene is
     // built after this, and one built undecided would start Qt on software.
     // See `qml::renderer::an_undecided_process_is_software`.
     let qml = scripts.as_ref().map(Scripts::qml).unwrap_or_default();
-    crate::qml::renderer::decide(crate::qml::renderer::Entry::Nested, &qml);
+    let renderer = crate::qml::renderer::decide(crate::qml::renderer::Entry::Nested, &qml);
+    // Asked for, the GPU path renders scenes into buffers from the host's
+    // render node, the one the window is drawn with: what lets a scene in Qt
+    // Quick 3D, which the software path cannot draw, be seen nested. Before
+    // any scene is built, since one built without an allocator refuses for
+    // the rest of its life (`tty.rs` says the same).
+    if renderer == crate::qml::renderer::Renderer::Gpu {
+        match render_node_fd(&mut backend)
+            .and_then(|fd| GbmDevice::new(fd).context("creating the GBM device"))
+        {
+            Ok(gbm) => crate::qml::set_allocator(gbm),
+            Err(err) => tracing::warn!(
+                ?err,
+                "no render node for QML scenes on the GPU nested: none will draw"
+            ),
+        }
+    }
     // How a GPU scene's buffer is sized, before any scene is built:
     // `qml.buffers` (`qml::buffers`), read here as the renderer is.
     crate::qml::buffers::configure(qml.buffers.unwrap_or_default());
@@ -498,6 +497,7 @@ pub(crate) fn run() -> Result<()> {
         dev::logind_bus(),
         crate::logind::Settings::default(),
     );
+    state.wm_watch = Some(crate::wm::Watch::new(event_loop.handle(), |state| state));
     state.start_scripts(scripts);
     // After the scripts, so that `idle.dbus_inhibit = false` owns nothing even
     // for a moment (`idle_dbus_inhibit_false_owns_nothing`), and by the
@@ -522,6 +522,14 @@ pub(crate) fn run() -> Result<()> {
         .services
         .media
         .permit(crate::session::Place::Nested, dev::session_bus());
+    // And the machine's own services (#167): none of them, unless
+    // `SOLIUM_SYSTEM_BUS` names a bus.
+    state.services.system.permit(
+        crate::session::Place::Nested,
+        dev::system_bus(),
+        dev::backlight(),
+        dev::iio(),
+    );
 
     // The screens exist and the scripts have loaded: whichever came second,
     // this is the first moment a script can be told where the monitors are.
@@ -645,7 +653,8 @@ pub(crate) fn run() -> Result<()> {
                 // within the *window*, and the window is every monitor at
                 // once. Measuring against `outputs[0]` would squeeze the whole
                 // window into the left-hand screen.
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 crate::input::handle(&mut state, region, event);
             }
@@ -657,6 +666,8 @@ pub(crate) fn run() -> Result<()> {
                 // switch.
                 if !focused {
                     state.held_binding = None;
+                    crate::input::operation::let_go(&mut state);
+                    state.buttons_down.clear();
                 }
             }
             _ => {}
@@ -701,10 +712,15 @@ pub(crate) fn run() -> Result<()> {
         screens.clear();
         screens.extend(
             state
-                .space
-                .outputs()
+                .displays()
                 .filter_map(|output| state.space.output_geometry(output)),
         );
+
+        // A nested monitor is here whatever the arrangement turns off, so one
+        // with no connector that it left out can go at once.
+        if std::mem::take(&mut state.rescan_outputs) {
+            state.displays_rescanned();
+        }
 
         // Read once for the whole iteration, so everything animating in this
         // frame agrees about when "now" is.
@@ -731,9 +747,7 @@ pub(crate) fn run() -> Result<()> {
                     };
                     tracing::info!(monitor = output.name(), "monitor gone");
                     dark.retain(|each| each != &output);
-                    state.display_handle.remove_global::<Solium>(global);
-                    crate::layer::close_all(&output);
-                    state.space.unmap_output(&output);
+                    state.monitor_gone(&output, global);
                 }
                 while outputs.len() < wanted {
                     let index = outputs.len();
@@ -770,7 +784,8 @@ pub(crate) fn run() -> Result<()> {
 
         while touches.last().is_some_and(|sample| now >= sample.at) {
             if let Some(sample) = touches.pop() {
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 let time = u64::try_from(sample.at.as_micros()).unwrap_or(u64::MAX);
                 match sample.phase {
@@ -789,7 +804,8 @@ pub(crate) fn run() -> Result<()> {
         while drags.last().is_some_and(|drag| now >= drag.at) {
             if let Some(drag) = drags.pop() {
                 tracing::info!(?drag, "scripted drag");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 if drag.over.is_zero() {
                     synth::drag_holding(&mut state, region, &drag, 12);
@@ -801,20 +817,23 @@ pub(crate) fn run() -> Result<()> {
         while moves.last().is_some_and(|step| now >= step.at) {
             if let Some(step) = moves.pop() {
                 tracing::info!(?step, "scripted pointer move");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 journeys.push(synth::Journey::begin(&mut state, region, now, &step, false));
             }
         }
         if !journeys.is_empty() {
-            let region = crate::monitor::union(&state.space)
+            let region = state
+                .displays_region()
                 .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
             journeys.retain(|journey| !journey.step(&mut state, region, now));
         }
         while keys.last().is_some_and(|(at, _)| now >= *at) {
             if let Some((at, combo)) = keys.pop() {
                 tracing::info!(combo, "scripted key");
-                let region = crate::monitor::union(&state.space)
+                let region = state
+                    .displays_region()
                     .unwrap_or_else(|| Rectangle::from_size(size.to_logical(1)));
                 let time = u64::try_from(at.as_millis()).unwrap_or(u64::MAX);
                 synth::key(&mut state, region, &combo, time);
@@ -883,12 +902,19 @@ pub(crate) fn run() -> Result<()> {
         // `settle_resize`.
         // And a move drag's last motion, told once (#452). Before the
         // resize, so a window a listener restores is placed in this frame.
-        crate::input::grab::settle_drags(&mut state, false);
+        crate::input::operation::end_of_pass(&mut state);
+        // What this pass told the window manager without waiting (its
+        // fingers, its drags), sent, and answered in time for the frame:
+        // `wm::before_frame`.
+        crate::wm::before_frame(&mut state, true);
         state.settle_resize();
         // What the focused text field said since the last pass, told to the
         // configuration once, so a pill it moves to the caret is in this
         // frame: `text_input::tests::text_input_is_told_when_the_caret_moves_once_a_pass`.
         state.settle_text_input();
+        // The clipboard and the drags scenes and applications share.
+        crate::exchange::settle(&mut state, &loop_handle);
+        crate::window_scene::settle(&mut state, &loop_handle, |state| state);
         // **Out to the clients now, not after the frame.** A drag's new size was
         // decided just above and sat in the clients' buffers until the frame was
         // drawn, so every configure carried a pointer position that much older
@@ -920,7 +946,15 @@ pub(crate) fn run() -> Result<()> {
         let wanted = (state.redraw || state.animating || changing) && !resting;
         // Cleared before drawing, not after: a client that commits while we are
         // rendering has damaged the *next* frame, not this one.
-        state.redraw = false;
+        state.take_redraw();
+        // And every commit applied by now is in the frame it draws (#76):
+        // `fifo::latch`. One window shows every monitor.
+        if wanted {
+            let at = crate::pacing::monotonic_now();
+            for output in state.displays() {
+                crate::fifo::latch(output, at);
+            }
+        }
 
         // `SOLIUM_PACING`, and only over the part of the loop that draws. An
         // iteration that decided not to draw is not a frame that was slow --
@@ -960,11 +994,7 @@ pub(crate) fn run() -> Result<()> {
             crate::pacing::idle();
             crate::pacing::Frame::off()
         };
-        if let Some(output) = state
-            .space
-            .outputs()
-            .min_by_key(|output| frame_interval(output))
-        {
+        if let Some(output) = state.displays().min_by_key(|output| frame_interval(output)) {
             pace.deadline(frame_interval(output), || output.name());
         }
 
@@ -976,8 +1006,7 @@ pub(crate) fn run() -> Result<()> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default();
             let lit: Vec<Output> = state
-                .space
-                .outputs()
+                .displays()
                 .filter(|each| !state.power.is_off(each))
                 .cloned()
                 .collect();
@@ -997,12 +1026,15 @@ pub(crate) fn run() -> Result<()> {
         } else {
             Vec::new()
         };
+        // Those with no display have passes of their own, below.
+        let displays: Vec<Output> = state.displays().cloned().collect();
         let prepared = if wanted && pictures {
-            render::prepare(
-                &mut state,
-                backend.renderer(),
-                crate::drawing::Drawing::every(),
-            )
+            let drawing = if state.virtual_monitors.is_empty() {
+                crate::drawing::Drawing::every()
+            } else {
+                crate::drawing::Drawing::only(displays.iter().map(Output::name).collect())
+            };
+            render::prepare(&mut state, backend.renderer(), drawing)
         } else {
             render::Prepared::default()
         };
@@ -1012,7 +1044,9 @@ pub(crate) fn run() -> Result<()> {
         // that underneath a bound output redirects the whole frame into it.
         {
             let _prep = crate::pacing::span(crate::pacing::Phase::Prep);
-            crate::screencopy::settle(&mut state, backend.renderer(), &prepared);
+            crate::screencopy::settle(&mut state, backend.renderer(), &prepared, |output| {
+                displays.contains(output)
+            });
         }
 
         // The lock this frame is built under, and the monitors drawn into it:
@@ -1229,8 +1263,7 @@ pub(crate) fn run() -> Result<()> {
         // wait for an answer that never comes.
         if rendered
             && let Some(mut feedback) = state
-                .space
-                .outputs()
+                .displays()
                 .next()
                 .cloned()
                 .map(|output| state.presentation_feedback(&output))
@@ -1336,12 +1369,26 @@ pub(crate) fn run() -> Result<()> {
         // layer or lock surface is told only by its own monitor's refresh
         // (`a_layer_surface_is_not_told_to_draw_by_a_monitor_it_is_not_on`),
         // so with `SOLIUM_OUTPUTS=2` a bar on the second would never be told.
-        for lit in state
-            .space
-            .outputs()
+        let lit: Vec<_> = state
+            .displays()
             .filter(|each| !state.power.is_off(each))
-        {
+            .cloned()
+            .collect();
+        for lit in &lit {
             state.send_frames_on(lit, wall, frame_interval(lit));
+        }
+        // To a window manager that asked for the frames, once in each refresh
+        // of the host's however many of ours that is.
+        if wanted && !state.frame_clocks.idle() {
+            let lit: Vec<_> = state
+                .displays()
+                .filter(|each| !state.power.is_off(each))
+                .cloned()
+                .collect();
+            for output in lit {
+                let interval = frame_interval(&output);
+                state.frame_passed(&output, interval);
+            }
         }
         state.send_dark_frames(wall);
 
@@ -1368,6 +1415,12 @@ pub(crate) fn run() -> Result<()> {
             window_started = now;
         }
 
+        // The monitors with no connector that are due a pass. It leaves the
+        // window's surface uncurrent, so the window's next frame is drawn in
+        // full: a cost only this backend has.
+        let _ = crate::virtual_monitors::pass(&mut state, backend.renderer(), false);
+        state.follow_moving_effects();
+
         state.space.refresh();
         // A window that appeared or went away is a different screen, whatever
         // route it took there. Smithay drops a dead client's element during
@@ -1386,13 +1439,19 @@ pub(crate) fn run() -> Result<()> {
         crate::logind::settle(&mut state);
         // What the services' threads heard, and their timers: `services`.
         crate::services::settle(&mut state);
-        // What `sol.run{}`'s children said, and the timers due, on the
+        // What `run{}`'s children said, and the timers due, on the
         // same once-a-loop check (#472): `runs.rs`, `timers.rs`.
         crate::runs::settle(&mut state);
         crate::timers::settle(&mut state);
+        // And the commits held by fifo and commit timing that no refresh
+        // reached (#76): `fifo.rs`.
+        crate::fifo::settle(&mut state);
         // What its reads, writes and watches came to, and its stores saved
         // when they changed (#473): `files.rs`.
         crate::files::settle(&mut state);
+        // What the window manager answered after the compositor stopped
+        // waiting for it, and one that has stopped, started again: `wm`.
+        crate::wm::settle(&mut state);
         // The native lock's password check: the one place its yes unlocks.
         crate::lock_auth::settle(&mut state);
         // And the end of its exit, at `lock.exit_ms` whatever the scene does.
@@ -1405,6 +1464,8 @@ pub(crate) fn run() -> Result<()> {
         // And a held binding that asked to repeat, on the same check (#224).
         // `input::tests::held`.
         state.repeat_binding(now);
+        // And what every other person's hands are in the middle of.
+        state.settle_other_seats(now);
         if let Err(err) = state.display_handle.flush_clients() {
             tracing::warn!(?err, "flushing clients failed");
         }
@@ -1420,6 +1481,9 @@ pub(crate) fn run() -> Result<()> {
         } else {
             Duration::from_millis(16)
         };
+        // Or until a monitor with no connector is due its next pass.
+        let owed = state.virtual_wait(false);
+        let timeout = owed.map_or(timeout, |owed| timeout.min(owed));
         // Whether the next frame will advance QML's clock, asked with this one
         // done. `qml::wake::tests::a_frame_is_coming_only_if_a_monitor_will_draw_it`.
         let next: Vec<Step> = screens
@@ -1431,10 +1495,9 @@ pub(crate) fn run() -> Result<()> {
             || next
                 .iter()
                 .any(|step| matches!(step, Step::Blank | Step::Wake));
-        qt.arm(crate::qml::wake::frame_coming(
-            wanted,
-            next.into_iter().map(Some),
-        ));
+        qt.arm(
+            owed.is_some() || crate::qml::wake::frame_coming(wanted, next.into_iter().map(Some)),
+        );
         if event_loop.dispatch(Some(timeout), &mut state).is_err() {
             break;
         }
@@ -1479,4 +1542,28 @@ fn frame_interval(output: &smithay::output::Output) -> std::time::Duration {
     std::time::Duration::from_nanos(
         1_000_000_000_000_u64 / u64::try_from(refresh).unwrap_or(60_000),
     )
+}
+
+/// The render node the nested window is drawn with, opened: what clients'
+/// dmabufs are synced against, and what QML scenes on the GPU path render
+/// into buffers from.
+fn render_node_fd(
+    backend: &mut smithay::backend::winit::WinitGraphicsBackend<GlesRenderer>,
+) -> Result<smithay::backend::drm::DrmDeviceFd> {
+    let device = smithay::backend::egl::EGLDevice::device_for_display(
+        backend.renderer().egl_context().display(),
+    )?;
+    let node = device
+        .try_get_render_node()?
+        .ok_or_else(|| anyhow::anyhow!("renderer has no DRM render node"))?;
+    let path = node
+        .dev_path()
+        .ok_or_else(|| anyhow::anyhow!("render node has no device path"))?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    Ok(smithay::backend::drm::DrmDeviceFd::new(
+        smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file)),
+    ))
 }
