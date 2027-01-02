@@ -204,12 +204,16 @@ impl Solium {
         self.read_regions();
     }
 
-    /// Whether what an item pictures is a window that is there no more.
+    /// Whether what an item pictures is a window that is there no more, or is
+    /// only the remains of one, leaving.
     /// `tests::real_client::thumbnails::an_item_hears_that_its_window_has_closed`.
     pub(crate) fn closed(&self, region: &crate::qml::region::Region) -> bool {
         matches!(
             region.picture,
-            Some(Subject::Window(window)) if self.panes.by_script_id(window).is_none()
+            Some(Subject::Window(window)) if self
+                .panes
+                .by_script_id(window)
+                .is_none_or(|pane| pane.ghost() || pane.client().is_some_and(|client| !client.alive()))
         )
     }
 
@@ -229,11 +233,16 @@ impl Solium {
             for (_, held) in self.regions.all() {
                 if let Some(Subject::Window(id)) = held.region.picture
                     && held.region.instead
-                    && held.pictured.is_some()
                     && if held.region.texture {
-                        self.lent.has(&Subject::Window(id))
+                        // And what is left of one that has closed is the
+                        // scene's to finish with, so nothing of it leaves here.
+                        if held.pictured.is_some() {
+                            self.lent.has(&Subject::Window(id))
+                        } else {
+                            held.region.lent && self.closed(&held.region)
+                        }
                     } else {
-                        held.region.opacity > 0.0
+                        held.pictured.is_some() && held.region.opacity > 0.0
                     }
                     && !instead.contains(&id)
                 {

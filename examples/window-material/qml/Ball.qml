@@ -26,7 +26,7 @@ Item {
         if (ball === 0 && wanted === 0)
             held = turn = tilt = 0;
     }
-    Behavior on ball { SpringAnimation { spring: 2.4; damping: 0.5; epsilon: 0.0004 } }
+    Behavior on ball { SpringAnimation { spring: 4; damping: 0.55; epsilon: 0.0006 } }
 
     // The window. It is not seen itself: the sheet below is made of it. The
     // real one is gone from the desktop in the frame the sheet has its picture,
@@ -91,7 +91,7 @@ Item {
                     return all;
                 }
                 positions: each((u, v) => Qt.vector3d(u - 0.5, 0.5 - v, 0))
-                uv0s: each((u, v) => Qt.vector2d(u, 1 - v))
+                uv0s: each((u, v) => Qt.vector2d(u, v))
                 indexes: {
                     const all = [], row = across + 1;
                     for (let j = 0; j < down; ++j)
@@ -110,6 +110,7 @@ Item {
                 }
                 shadingMode: CustomMaterial.Unshaded
                 cullMode: Material.NoCulling
+                depthDrawMode: Material.AlwaysDepthDraw
                 sourceBlend: CustomMaterial.One
                 destinationBlend: CustomMaterial.OneMinusSrcAlpha
                 vertexShader: "ball.vert"

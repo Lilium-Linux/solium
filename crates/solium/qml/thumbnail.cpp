@@ -5,13 +5,14 @@
 #include "region.h"
 #include "rounded.h"
 
+#include <QtCore/QPointer>
+#include <QtCore/QRunnable>
 #include <QtGui/QOpenGLContext>
 #include <QtGui/QOpenGLFunctions>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtQml/qqml.h>
 #include <QtQuick/QQuickWindow>
-#include <QtCore/QRunnable>
 #include <QtQuick/QSGImageNode>
 #include <QtQuick/QSGRenderNode>
 #include <QtQuick/QSGRendererInterface>
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -135,9 +137,16 @@ SoliumAttached *attached(QObject *item)
 class SoliumLentProvider : public QSGTextureProvider
 {
 public:
-    ~SoliumLentProvider() override
+    ~SoliumLentProvider() override { clear(); }
+
+    /* Let go of what it holds. */
+    void clear()
     {
-        for (const Held &each : std::as_const(m_held)) {
+        const QList<Held> held = std::exchange(m_held, {});
+        if (!held.isEmpty()) {
+            emit textureChanged();
+        }
+        for (const Held &each : held) {
             release(each);
         }
     }
@@ -287,15 +296,20 @@ private:
 
 namespace {
 
-/* Lets go of it where the scene graph is at hand. */
+/* Empties it where the scene graph is at hand. */
 class LetGo : public QRunnable
 {
 public:
     explicit LetGo(SoliumLentProvider *provider) : m_provider(provider) {}
-    void run() override { delete m_provider; }
+    void run() override
+    {
+        if (m_provider != nullptr) {
+            m_provider->clear();
+        }
+    }
 
 private:
-    SoliumLentProvider *m_provider;
+    QPointer<SoliumLentProvider> m_provider;
 };
 
 } // namespace
@@ -303,7 +317,7 @@ private:
 SoliumThumbnail::~SoliumThumbnail()
 {
     m_ready = m_closed = false;
-    drop();
+    releaseResources();
 }
 
 /* Without a picture: what was lent and not read is closed, and what was read
@@ -329,15 +343,16 @@ void SoliumThumbnail::drop()
     }
     if (QQuickWindow *window = QQuickItem::window()) {
         window->scheduleRenderJob(new LetGo(m_provider), QQuickWindow::BeforeSynchronizingStage);
-    } else {
-        m_provider->deleteLater();
     }
-    m_provider = nullptr;
 }
 
+/* The provider itself is the window's from then on, empty: Qt Quick 3D's
+ * `Texture` keeps its address and asks it in every frame, for as long as
+ * nothing makes that texture look for its item again. */
 void SoliumThumbnail::releaseResources()
 {
     drop();
+    m_provider = nullptr;
 }
 
 void SoliumThumbnail::setTexture(bool texture)
@@ -395,6 +410,7 @@ SoliumLentProvider *SoliumThumbnail::provider() const
 {
     if (m_provider == nullptr) {
         m_provider = new SoliumLentProvider;
+        m_provider->setParent(QQuickItem::window());
     }
     /* The one place it is read, whoever asks first in this frame. */
     m_provider->take(QQuickItem::window(), const_cast<SoliumThumbnail *>(this)->m_lent);

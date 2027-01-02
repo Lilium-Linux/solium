@@ -130,7 +130,7 @@ private:
     bool m_ready = false;
     bool m_closed = false;
     /* What was lent and has not been read yet, and the scene graph's own of
-     * it, made when it is first drawn. */
+     * it, made when it is first drawn and the window's. */
     SoliumLent m_lent{0, -1, 0, 0, 0, 0, 0, -1};
     mutable class SoliumLentProvider *m_provider = nullptr;
     SoliumLentProvider *provider() const;

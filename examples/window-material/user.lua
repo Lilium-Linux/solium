@@ -18,8 +18,10 @@ end)
 return {
     bindings = {
         ["super+o"] = function()
-            local window = sol.focused()
-            take(out == 0 and window and window.id or 0)
+            if out ~= 0 then return take(0) end
+            for _, window in ipairs(sol.windows()) do
+                if window.focused then return take(window.id) end
+            end
         end,
     },
 }

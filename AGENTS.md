@@ -40,6 +40,7 @@ file is out of date.
 | `examples/bad-apple/` | A window manager in C# on that package, which plays a film by moving and resizing real terminals. Built with `dotnet`, not by the gate |
 | `examples/space/` | A window manager in C# on that package with three desktops in three dimensions (a cube of desks, a carousel, a furnished room in Qt Quick 3D walked through with the windows on its walls), all groups posed by the compositor. Built with `dotnet`, not by the gate |
 | `examples/weight/` | A window manager in C# on that package whose windows are bodies the compositor moves (thrown, leaning, falling, tidied onto a grid), and `falls.py`, one that speaks the protocol with no package at all. Built with `dotnet`, not by the gate |
+| `examples/window-material/` | A window as a texture of a scene: rolled up into a ball by a mesh and two shaders, in the hand, and back |
 | `crates/x11-probe/` | An X11 client that asks the window manager for fullscreen and maximised, from outside |
 | `dev/` | Setup, the gate, the build image, and the nested and TTY harnesses |
 | `docs/` | The documentation site |
