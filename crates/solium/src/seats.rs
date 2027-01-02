@@ -349,6 +349,8 @@ impl Solium {
             return;
         }
         self.seats.first_for_programs = asked.programs;
+        // An input method is a program typing for the first seat.
+        self.input_methods.offered.set(asked.programs);
         self.seats
             .offered
             .set(asked.programs || asked.others.iter().any(|seat| seat.programs));

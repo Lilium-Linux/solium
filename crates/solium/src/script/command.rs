@@ -328,6 +328,8 @@ pub(crate) enum Command {
         id: u64,
         name: Option<String>,
     },
+    /// `type-text`: see `state::press`.
+    TypeText(String),
     /// How a window comes out of an item of a scene and goes back into it:
     /// `config.morph`.
     Morph(crate::flight::Settings),

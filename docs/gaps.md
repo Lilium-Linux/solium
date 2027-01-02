@@ -14,7 +14,7 @@ for daily-use priorities. [Status](status.md) describes what is implemented;
 
 | Limitation | Impact | Tracking |
 |---|---|---|
-| Input methods | `text-input-v3` supplies focus and caret information, but there is no input-method integration for IMEs or an on-screen keyboard. | [#26](https://github.com/Lilium-Linux/solium/issues/26), [#55](https://github.com/Lilium-Linux/solium/issues/55) |
+| Input methods | `input-method-v2` and `virtual-keyboard` serve IMEs and on-screen keyboards, off until `seats = { programs = true }`; no particular one has been tried against them, and no keyboard is shipped. | [#26](https://github.com/Lilium-Linux/solium/issues/26) |
 | Gestures | Client pinch/swipe protocols and configurable compositor gestures remain incomplete. | [#70](https://github.com/Lilium-Linux/solium/issues/70), [#252](https://github.com/Lilium-Linux/solium/issues/252), [#7](https://github.com/Lilium-Linux/solium/issues/7) |
 | Tablet tools | No tablet-v2 support for pen pressure and stylus tools. | [#62](https://github.com/Lilium-Linux/solium/issues/62) |
 

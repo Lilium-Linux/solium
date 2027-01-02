@@ -88,6 +88,9 @@ enum Action {
     /// scene that shows the field.
     /// `tests::a_network_password_is_typed_past_the_scene`.
     Typed(crate::lock_auth::Edit),
+    /// A key for the input method holding the keyboard.
+    /// `crate::input_method::tests::a_grab_takes_the_keys_and_what_it_hands_back_reaches_the_field_once`.
+    Method,
 }
 
 /// Route one backend event to the seat.
@@ -337,6 +340,12 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
                 // at the lock screen until the next one was pressed. A release
                 // whose press no one was given stays with the mode that took
                 // it. Sealed, nothing goes anywhere, whoever had the press.
+                // Its press went to the input method, so this does too,
+                // while there is still a grab to hear it; with none it goes
+                // on, for an application that was handed the press back.
+                if state.method_released(code) && state.method_grabs() {
+                    return FilterResult::Intercept(Some(Action::Method));
+                }
                 let forwarded = state.keys_forwarded.remove(&code.raw());
                 return if sealed || (state.script_grab && !forwarded) {
                     FilterResult::Intercept(None)
@@ -345,7 +354,13 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
                 };
             }
 
-            let result = press(state, modifiers, handle, locked, sealed);
+            let mut result = press(state, modifiers, handle, locked, sealed);
+            // What would go to an application goes to the input method that
+            // holds the keyboard: every binding and every scene had it first.
+            if matches!(result, FilterResult::Forward) && state.method_takes_keys() {
+                state.method_pressed(code);
+                result = FilterResult::Intercept(Some(Action::Method));
+            }
             match result {
                 FilterResult::Forward => {
                     state.keys_forwarded.insert(code.raw());
@@ -362,9 +377,13 @@ pub(crate) fn key(state: &mut Solium, code: Keycode, key_state: KeyState, time: 
     // A key a window was given is its leave to bring one forward (#136). One
     // that was a binding's is not: whatever it does to the keyboard says
     // where the user went.
-    if bound.is_none() {
+    if matches!(bound, None | Some(Some(Action::Method))) {
         state.note_hand(keyboard.current_focus().as_ref(), serial, pressed);
     }
+    if matches!(bound, Some(Some(Action::Method))) {
+        state.send_method_key(code, key_state, serial, time);
+    }
+    state.tell_grab_modifiers();
 
     // A layout or a lock the key changed is told before any binding runs:
     // `keyboard_change::tests::a_layout_switch_and_a_caps_toggle_by_key_are_told_once_each_with_russian_active`.
@@ -1402,6 +1421,7 @@ pub(crate) fn follow_pointer(state: &mut Solium, location: Point<f64, Logical>, 
         || state.hosted_keyboard.is_some()
         || state.decorations.holding.is_some()
         || state.pointed_above(location)
+        || state.over_input_popup(location)
     {
         return;
     }
@@ -1663,6 +1683,13 @@ fn pointer_button<B: InputBackend>(state: &mut Solium, event: impl PointerButton
     // `state::tests::real_client::reflow_on_close::hosted::a_button_qt_has_no_name_for_during_a_scenes_press_is_not_the_compositors`,
     // `state::tests::real_client::reflow_on_close::hosted::a_grab_started_during_a_scenes_press_leaves_it_the_wheel_and_the_release`.
     if scene.is_none() && state.scene_press.is_some() {
+        forward_button(state, &pointer, &forward);
+        return;
+    }
+
+    // A press on an input method's popup is the input method's: no focus
+    // moves for it and no chrome under it takes it.
+    if !pointer.is_grabbed() && state.over_input_popup(location) {
         forward_button(state, &pointer, &forward);
         return;
     }

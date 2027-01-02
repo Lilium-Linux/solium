@@ -7958,8 +7958,29 @@ pub(crate) fn stacked_elements(
             // coordinates, so these are the one thing on this list that
             // must *not* be shifted.
             let origin = geometry.loc.to_physical_precise_round(scale);
-            let layer_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                surface.render_elements(renderer, origin, Scale::from(scale), 1.0);
+            let mut layer_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = Vec::new();
+            // An input method's popup at a field of this surface, over it.
+            for (popup, at) in crate::input_method::drawn_popups(surface.wl_surface())
+                .into_iter()
+                .filter(|(popup, _)| state.input_methods.popups().any(|each| each == popup))
+            {
+                layer_elements.extend(render_elements_from_surface_tree(
+                    renderer,
+                    &popup,
+                    origin + at.to_physical_precise_round(scale),
+                    Scale::from(scale),
+                    1.0,
+                    Kind::Unspecified,
+                ));
+            }
+            layer_elements.extend(
+                surface.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    origin,
+                    Scale::from(scale),
+                    1.0,
+                ),
+            );
             elements.extend(layer_elements.into_iter().map(|element| {
                 Element::Window(RescaleRenderElement::from_element(
                     element,
@@ -10793,11 +10814,11 @@ where
     else {
         return (elements, None);
     };
-    for (popup, offset) in PopupManager::popups_for_surface(&surface) {
-        let at = origin + (offset - popup.geometry().loc).to_physical_precise_round(scale);
+    for (popup, offset) in crate::input_method::drawn_popups(&surface) {
+        let at = origin + offset.to_physical_precise_round(scale);
         elements.extend(render_elements_from_surface_tree(
             renderer,
-            popup.wl_surface(),
+            &popup,
             at,
             scale,
             alpha,
@@ -10815,13 +10836,9 @@ where
 /// `state::tests::a_popup_past_the_window_is_captured_whole`.
 pub(crate) fn popups_covered(window: &Window) -> Option<Rectangle<i32, Logical>> {
     let surface = window.toplevel()?.wl_surface().clone();
-    PopupManager::popups_for_surface(&surface)
-        .map(|(popup, offset)| {
-            smithay::desktop::utils::bbox_from_surface_tree(
-                popup.wl_surface(),
-                offset - popup.geometry().loc,
-            )
-        })
+    crate::input_method::drawn_popups(&surface)
+        .into_iter()
+        .map(|(popup, offset)| smithay::desktop::utils::bbox_from_surface_tree(&popup, offset))
         .reduce(|held, rect| held.merge(rect))
 }
 

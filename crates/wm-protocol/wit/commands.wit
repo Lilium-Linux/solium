@@ -1252,5 +1252,10 @@ interface commands {
         /// of that name on its monitor as one body, and goes back into it as
         /// it closes or is minimized. Forgotten with the window.
         window-morph(window-morph),
+        /// Type text into the focused text field, through `text-input-v3`;
+        /// with no such field, as in an X11 window, press the keys that type
+        /// each character in the live keymap, and say in the log what none
+        /// types. Nothing behind the lock.
+        type-text(string),
     }
 }

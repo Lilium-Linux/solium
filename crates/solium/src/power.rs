@@ -445,6 +445,10 @@ impl Solium {
         for layer in layer_map_for_output(output).layers() {
             each(Paced::Layer(layer));
         }
+        // An input method's popup, which is no window's to tell.
+        for surface in self.input_methods.popups_on(&output.name()) {
+            each(Paced::Cursor(surface));
+        }
         if let Some(surface) = self.lock.as_ref().and_then(|lock| lock.surface_for(output)) {
             each(Paced::Lock(surface.wl_surface()));
         }

@@ -580,7 +580,7 @@ impl Solium {
         // near where a window's edge used to be started a resize grab on a
         // locked screen, and the window was still that size when the session
         // unlocked. There is one guard now because there is one hit test.
-        if self.lock.is_some() {
+        if self.lock.is_some() || self.over_input_popup(location) {
             return None;
         }
         let now = self.clock.now();
@@ -1197,7 +1197,17 @@ impl Solium {
         } else {
             kind
         };
-        match window.surface_under(in_buffer, kind) {
+        // An input method's popup is over the window's own surfaces, and is
+        // asked as they are: `drawn_popups`.
+        // `input_method::tests::the_popup_is_at_the_caret_and_takes_the_pointer`.
+        let geometry = window.geometry().loc;
+        let typing = window
+            .toplevel()
+            .filter(|_| kind.contains(WindowSurfaceType::POPUP))
+            .and_then(|toplevel| {
+                crate::input_method::popup_under(toplevel.wl_surface(), in_buffer, geometry)
+            });
+        match typing.or_else(|| window.surface_under(in_buffer, kind)) {
             Some((surface, surface_offset)) => {
                 let in_surface = in_buffer - surface_offset.to_f64();
                 PaneSurface::Surface(surface, pointer - in_surface)

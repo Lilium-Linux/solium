@@ -287,6 +287,11 @@ end)
 -- does, and otherwise nothing left over from the last field. Its caret moved,
 -- or its window framed or bare: whatever is on show follows it.
 sol.on("text_input", function(_, why)
+    -- A field gone leaves the pill as it is: the keyboard moving to another
+    -- window is `focus`'s to hide it for.
+    if why == "gone" then
+        return
+    end
     if why ~= "field" then
         indicator.follow()
         return

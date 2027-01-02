@@ -275,6 +275,10 @@ fn target(state: &mut Solium, location: Point<f64, Logical>) -> TouchTarget {
     if state.script_grab {
         return TouchTarget::Script;
     }
+    // An input method's popup is its own, as a client's surface is.
+    if state.over_input_popup(location) {
+        return TouchTarget::Client;
+    }
     // A client's layer above the windows occludes their frames too.
     if !state.client_above(location)
         && let Some(under) = state.chrome_under(location)

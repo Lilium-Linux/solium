@@ -1088,6 +1088,7 @@ impl Solium {
                 Command::WindowMorph { id, name } => self.name_flight(id, name),
                 Command::Morph(settings) => self.flights.settings = settings,
                 Command::Seats(asked) => self.declare_seats(asked),
+                Command::TypeText(text) => self.type_text(&text),
                 Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
                 Command::ClosePatience(patience) => self.close_patience = patience,
                 Command::PaneValues(fields) => {

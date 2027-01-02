@@ -84,6 +84,8 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
             let table = lua.create_table()?;
             table.set("window", field.window)?;
             table.set("framed", field.framed)?;
+            table.set("purpose", field.purpose.as_str())?;
+            table.set("hints", field.hints.clone())?;
             if let Some(caret) = &field.caret {
                 table.set("x", caret.x)?;
                 table.set("y", caret.y)?;
@@ -203,6 +205,18 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
                 pending.push(solium_wm_protocol::Command::Press(
                     solium_wm_protocol::PressOn { id, press, cause },
                 ));
+            })
+        })?,
+    )?;
+
+    // Text into the focused text field, or the keys that type it where there
+    // is none. Carried out by the compositor, which refuses it behind the
+    // lock: `input_method::tests::sol_type_types_into_the_focused_field`.
+    sol.set(
+        "type",
+        lua.create_function(|lua, text: String| {
+            with_pending(lua, |pending| {
+                pending.push(solium_wm_protocol::Command::TypeText(text));
             })
         })?,
     )?;

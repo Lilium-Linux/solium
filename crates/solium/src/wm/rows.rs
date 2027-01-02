@@ -96,6 +96,8 @@ pub(crate) fn text_field(field: &crate::text_input::Field) -> wire::TextField {
             h: caret.size.h,
         }),
         framed: field.framed,
+        purpose: field.content.purpose_name().to_owned(),
+        hints: field.content.hint_names().map(str::to_owned).collect(),
     }
 }
 

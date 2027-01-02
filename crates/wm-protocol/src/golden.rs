@@ -354,6 +354,8 @@ fn a_batch_is_written_as_protoc_writes_it() {
                 window: 1,
                 caret: Some(rect(1.0, 1.0, 1.0, 10.0)),
                 framed: true,
+                purpose: String::new(),
+                hints: Vec::new(),
             })),
             Change::Locked(false),
             Change::Service(ServiceView {
