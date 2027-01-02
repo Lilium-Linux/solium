@@ -61,6 +61,7 @@ struct Raw {
     height: f64,
     corners: [f64; 8],
     radii: [f64; 4],
+    smoothing: f64,
     opacity: f64,
     own_opacity: f64,
     clip: [f64; 4],
@@ -84,6 +85,7 @@ impl Raw {
         height: 0.0,
         corners: [0.0; 8],
         radii: [0.0; 4],
+        smoothing: 0.0,
         opacity: 0.0,
         own_opacity: 0.0,
         clip: [0.0; 4],
@@ -160,6 +162,8 @@ pub(crate) struct Region {
     pub(crate) corners: [Point<f64, Logical>; 4],
     /// Its corner radii, in its own pixels.
     pub(crate) radii: Corners,
+    /// `Solium.smoothing`, 0 to 1: how far its corners ease into its sides.
+    pub(crate) smoothing: f64,
     /// Its opacity, its ancestors' included: 0 while it is not visible.
     pub(crate) opacity: f64,
     /// Its own, its ancestors' left out.
@@ -269,6 +273,7 @@ impl From<&Raw> for Region {
                 bottom_left,
                 bottom_right,
             },
+            smoothing: raw.smoothing,
             opacity: raw.opacity,
             own_opacity: raw.own_opacity,
             clip: (raw.clipped != 0)
@@ -616,6 +621,41 @@ mod tests {
         });
     }
 
+    /// **An item's smoothing is its region's**, held to 0..1, none for one
+    /// that is not a number, and a change of it alone is read again though
+    /// the scene draws nothing new.
+    #[test]
+    fn an_items_smoothing_is_its_regions() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-smoothing",
+                r#"property real at: 0
+                Item { width: 50; height: 50; Solium.region: "a"; Solium.radius: 8; Solium.smoothing: parent.at }
+                Item { width: 50; height: 50; Solium.region: "b"; Solium.smoothing: 2.5 }
+                Item { width: 50; height: 50; Solium.region: "c"; Solium.smoothing: -1 }
+                Item { width: 50; height: 50; Solium.region: "d"; Solium.smoothing: 0 / 0 }
+                Item { width: 50; height: 50; Solium.region: "e" }"#,
+            );
+            let smoothing = |read: &[super::Region]| -> Vec<f64> {
+                read.iter().map(|each| each.smoothing).collect()
+            };
+            let first = scene.read_regions().expect("new");
+            let _ = scene.render();
+            let _ = scene.render();
+            let still = scene.read_regions();
+            scene.set_json("at", &crate::json::Json::Number(0.5));
+            let moved = scene.read_regions();
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!(smoothing(&first), [0.0, 1.0, 0.0, 0.0, 0.0]);
+            drop(still);
+            assert_eq!(
+                moved.as_deref().map(smoothing),
+                Some(vec![0.5, 1.0, 0.0, 0.0, 0.0])
+            );
+        });
+    }
+
     /// **A material that says the same is no change**: a binding that gives
     /// an object makes a new one each time it runs; one whose number moved
     /// is, though the scene draws nothing new for it.
@@ -875,6 +915,46 @@ mod tests {
                 "{half:?}"
             );
             assert_eq!(after, red);
+        });
+    }
+
+    /// **A thumbnail's hole follows its `Solium.smoothing`**, and is cut anew
+    /// when that alone changes: just past a corner's arc, on its top row, an
+    /// arc takes out what is under it whole and an eased corner only part.
+    #[test]
+    fn a_thumbnails_hole_follows_its_smoothing() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-smoothed-hole",
+                r##"
+                property real eased: 0
+                Rectangle { anchors.fill: parent; color: "#ff0000"
+                    Thumbnail { window: 12; radius: 48; width: 300; height: 120
+                        Solium.smoothing: eased } }"##,
+            );
+            // How much red is left at a pixel.
+            let red = |scene: &mut crate::qml::Scene, x: usize| {
+                let drawn = scene.render().expect("renders");
+                drawn.pixels[4 * x + 2]
+            };
+            let read = scene.read_regions().expect("new");
+            scene.set_region_shown(
+                read[0].id,
+                super::Shown::At(smithay::utils::Rectangle::new(
+                    (0, 0).into(),
+                    (300, 120).into(),
+                )),
+            );
+            crate::qml::tick(now() + std::time::Duration::from_millis(16));
+            let (arc, far) = (red(&mut scene, 48), red(&mut scene, 150));
+            scene.set_json("eased", &crate::json::Json::Number(1.0));
+            crate::qml::tick(now() + std::time::Duration::from_millis(32));
+            let (eased, middle) = (red(&mut scene, 48), red(&mut scene, 150));
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!((far, middle), (0, 0), "the straight side is cut whole");
+            assert!(arc < 32, "{arc}");
+            assert!(eased > 64, "{eased}");
         });
     }
 }

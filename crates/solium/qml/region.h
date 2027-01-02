@@ -54,6 +54,8 @@ struct SoliumQmlRegion
     /* Its corner radii in its own pixels: top-left, top-right, bottom-right,
      * bottom-left. */
     double radii[4];
+    /* Its `Solium.smoothing`, 0 to 1. */
+    double smoothing;
     /* Its opacity, its ancestors' included; 0 while it is not visible. */
     double opacity;
     /* Its own, its ancestors' left out. */
@@ -119,6 +121,8 @@ void solium_regions_shown(SoliumHosting *hosting, unsigned int id, int shown, co
 /* An item's corners: its `Solium.radius`, or its own `radius`. Top-left
  * first and clockwise. */
 void solium_region_radii(QQuickItem *item, double out[4]);
+/* How far they ease into its sides: its `Solium.smoothing`. */
+double solium_region_smoothing(QQuickItem *item);
 
 /* Read one region, whoever asks: where `item` is drawn in its scene. */
 void solium_region_place(QQuickItem *item, SoliumQmlRegion *out);

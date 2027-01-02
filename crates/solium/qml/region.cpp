@@ -280,6 +280,24 @@ void SoliumAttached::setRadius(const QVariant &radius)
     emit radiusChanged();
 }
 
+void SoliumAttached::setSmoothing(qreal smoothing)
+{
+    /* Said once an item: a spring that drives it may pass an end every frame.
+     * One that is not a number is none. */
+    const qreal held = std::isnan(smoothing) ? 0.0 : std::clamp(smoothing, 0.0, 1.0);
+    if (held != smoothing && !m_said_smoothing) {
+        m_said_smoothing = true;
+        qWarning("Solium.smoothing is a number from 0 to 1; %g is taken as %g", double(smoothing),
+                 double(held));
+    }
+    if (held == m_smoothing) {
+        return;
+    }
+    m_smoothing = held;
+    registerRegion();
+    emit smoothingChanged();
+}
+
 void SoliumAttached::setPicture(const QByteArray &picture)
 {
     if (picture != m_picture) {
@@ -307,6 +325,13 @@ void radii_of(const SoliumAttached *attached, const QQuickItem *item, double out
 }
 
 } // namespace
+
+double solium_region_smoothing(QQuickItem *item)
+{
+    const auto *attached = qobject_cast<const SoliumAttached *>(
+        qmlAttachedPropertiesObject<SoliumAttachedType>(item, false));
+    return attached == nullptr ? 0.0 : attached->smoothing();
+}
 
 void solium_region_radii(QQuickItem *item, double out[4])
 {
@@ -402,6 +427,7 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                                             &region.picture_part[2], &region.picture_part[3]);
             }
             radii_of(each, item, region.radii);
+            region.smoothing = each->smoothing();
             solium_morph_region(item, &region, region.radii);
         }
         ++count;

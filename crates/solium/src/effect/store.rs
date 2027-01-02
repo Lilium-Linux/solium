@@ -39,6 +39,9 @@ pub(crate) struct SlotState {
     /// The padded box's size the chain last ran at; `None` until it has run.
     /// `tests::a_self_chain_runs_once_until_its_part_commits`.
     size: Option<(u32, u32)>,
+    /// The part's `Solium.smoothing` the chain last ran at, by its bits: a
+    /// change of it alone runs the chain again, for its `sol_shape`.
+    pub(crate) smoothing: u32,
     /// The pass this slot was last wanted in.
     pub(crate) seen: u64,
     /// A T2 slot's result on each monitor its part's padded box overlaps, by
@@ -85,6 +88,7 @@ impl SlotState {
             held: super::run::Held::default(),
             id: Id::new(),
             commit: CommitCounter::default(),
+            smoothing: 0,
             placed: None,
             params: 0,
             size: None,

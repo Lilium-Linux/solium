@@ -562,7 +562,7 @@ Repeater {
 | `window` | a window's `id`, its frame with it and no menus |
 | `monitor` | a monitor's `name`, when `window` is not given |
 | `workspace` | a workspace's `id`, when neither is: its windows where their layout has them, in view or not, over its monitors' background |
-| `radius` | the corners it is cut to, or `Solium.radius` for four of them |
+| `radius` | the corners it is cut to, or `Solium.radius` for four of them; `Solium.smoothing` eases them into the sides, as [below](#materials) |
 | `color` | what is under a window that is see-through; the desktop under the scene when it is not given |
 | `shown` | whether there is a picture: `false` for what is not there, and for a private window. A window still loading has one, of its loading scene |
 | `sourceWidth`, `sourceHeight` | the size of what it pictures, and the item's implicit size |
@@ -1104,7 +1104,18 @@ what it is in has its glass with it
 Its corners are the item's own `radius`, or its `topLeftRadius` and the rest;
 `Solium.radius`, a number or a list of four (top-left, top-right,
 bottom-right, bottom-left), says them for an item that has none
-(`qml::region::tests::an_items_radius_is_its_regions`). Materials that
+(`qml::region::tests::an_items_radius_is_its_regions`).
+
+`Solium.smoothing`, 0 to 1, eases those corners into the sides instead of
+meeting them at once: 0, the default, is an arc of a circle, and at `s` a
+corner of radius `r` leaves each side `r * (1 + s)` from the box's corner, or
+from the middle of the side where it is shorter, with the corner's own middle
+still on the circle of radius `r`. A circle stays a circle and a pill's tips
+stay round. It shapes what the compositor cuts to the item's radius, which is
+the picture a `Thumbnail` shows and the item's material; what the item draws
+itself, a `Rectangle`'s own `radius`, keeps its arcs. It may be animated.
+A value out of range is clamped to it, and said once for the item
+(`qml::region::tests::an_items_smoothing_is_its_regions`). Materials that
 lie over each other are drawn as their items are painted, by `z` and then as
 declared, whichever was made first
 (`qml::region::tests::regions_are_read_in_the_order_their_items_are_painted`).

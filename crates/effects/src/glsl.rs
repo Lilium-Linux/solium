@@ -201,7 +201,8 @@ vec4 sol_tex(vec2 uv) {
     if (sol_beneath > 0.5) { return sol_probe; }
 ";
 
-const HEAD: &str = "#version 100
+const HEAD: &str = concat!(
+    "#version 100
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -218,6 +219,7 @@ uniform vec2 sol_size;
 uniform vec4 sol_content;
 uniform vec2 sol_box_px;
 uniform vec4 sol_radii;
+uniform float sol_smoothing;
 uniform float sol_progress;
 uniform float sol_clamped;
 uniform float sol_direction;
@@ -228,13 +230,14 @@ vec4 sol_tex(vec2 uv) {
 }
 vec2 sol_to_content(vec2 uv) { return (uv - sol_content.xy) * sol_box_px; }
 vec2 sol_to_uv(vec2 px) { return sol_content.xy + px / sol_box_px; }
-float sol_sdf_rrect(vec2 px, vec2 size, vec4 radii) {
+",
+    crate::corner_glsl!(),
+    "float sol_sdf_rrect(vec2 px, vec2 size, vec4 radii) {
     vec2 half_size = size * 0.5;
     vec2 at = px - half_size;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? radii.x : radii.z) : (at.y < 0.0 ? radii.y : radii.w);
     float r = min(picked, min(half_size.x, half_size.y));
-    vec2 p = abs(at) - (half_size - vec2(r));
-    return min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    return solium_rounded(at, half_size, r, sol_smoothing);
 }
 float sol_sdf(vec2 px) { return sol_sdf_rrect(px, sol_content.zw * sol_box_px, sol_radii); }
 float sol_shape(vec2 uv) { return clamp(0.5 - sol_sdf(sol_to_content(uv)), 0.0, 1.0); }
@@ -246,13 +249,14 @@ float sol_noise(vec2 p) {
     return mix(mix(sol_hash(i), sol_hash(i + vec2(1.0, 0.0)), u.x),
                mix(sol_hash(i + vec2(0.0, 1.0)), sol_hash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
-";
+",
+);
 
 /// The names the head declares, without their `sol_` prefix: what [`lint`]
 /// accepts besides the known texture names (`tests::lint_names_an_undeclared_param_at_its_line`
 /// reads `sol_tex` and `sol_effect` with no lint), and what a saved name may
 /// not be (`stage::tests::a_saved_name_is_a_new_glsl_name`).
-pub(crate) const VOCABULARY: [&str; 29] = [
+pub(crate) const VOCABULARY: [&str; 30] = [
     "effect",
     "tex",
     "tex_sampler",
@@ -263,6 +267,7 @@ pub(crate) const VOCABULARY: [&str; 29] = [
     "content",
     "box_px",
     "radii",
+    "smoothing",
     "progress",
     "clamped",
     "direction",
@@ -289,7 +294,7 @@ pub(crate) const VOCABULARY: [&str; 29] = [
 /// transition), or move while nothing behind the part does (`sol_time`): a
 /// step whose `.frag` reads one is never memoised (Ruling F30).
 /// `tests::every_prelude_name_is_per_part_or_monitor_wide`.
-pub const PER_PART: [&str; 21] = [
+pub const PER_PART: [&str; 22] = [
     "sol_content",
     "sol_part",
     "sol_to_pane",
@@ -297,6 +302,7 @@ pub const PER_PART: [&str; 21] = [
     "sol_to_uv",
     "sol_box_px",
     "sol_radii",
+    "sol_smoothing",
     "sol_sdf",
     "sol_shape",
     "sol_self",
@@ -839,6 +845,7 @@ mod tests {
             text.contains("min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r"),
             "{text}"
         );
+        assert!(text.contains("return solium_rounded(at, half_size, r, sol_smoothing);"));
         assert!(text.contains("min(picked, min(half_size.x, half_size.y))"));
     }
 

@@ -242,7 +242,8 @@ void main() {
 }
 ";
 
-const BENEATH_FRAGMENT: &str = r"
+const BENEATH_FRAGMENT: &str = concat!(
+    r"
 precision highp float;
 uniform sampler2D tex;
 uniform float alpha;
@@ -250,11 +251,14 @@ uniform vec4 screen_map;
 uniform vec4 mask_rect;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 uniform float erase;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
 varying highp float v_cut;
-void main() {
+",
+    solium_effects::corner_glsl!(),
+    r"void main() {
     // Where the fragment is in the pane's own capture: the mesh's texture
     // coordinate, divided for perspective as the warp divides it, then
     // MASKED_TEXTURE's rounded rectangle.
@@ -263,8 +267,7 @@ void main() {
     vec2 at = px - half_size;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(half_size.x, half_size.y));
-    vec2 p = abs(at) - (half_size - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, half_size, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     if (erase > 0.5) {
         // Blended ZERO, ONE_MINUS_SRC_ALPHA: what is below is taken out.
@@ -278,7 +281,8 @@ void main() {
         discard;
     }
 }
-";
+",
+);
 
 /// What a [`BeneathProgram`] draws: a backdrop sampled where each fragment
 /// is, `map` a `ScreenMap`'s `(mul, add)` and `alpha` the pane's opacity;
@@ -299,6 +303,7 @@ pub(crate) struct BeneathProgram {
     screen_map: ffi::types::GLint,
     mask_rect: ffi::types::GLint,
     mask_radii: ffi::types::GLint,
+    mask_smoothing: ffi::types::GLint,
     mask_size: ffi::types::GLint,
     erase: ffi::types::GLint,
     position: ffi::types::GLuint,
@@ -333,6 +338,7 @@ impl BeneathProgram {
                 screen_map: at(c"screen_map"),
                 mask_rect: at(c"mask_rect"),
                 mask_radii: at(c"mask_radii"),
+                mask_smoothing: at(c"mask_smoothing"),
                 mask_size: at(c"mask_size"),
                 erase: at(c"erase"),
                 position,
@@ -363,7 +369,7 @@ impl BeneathProgram {
         texture: ffi::types::GLuint,
         vertices: Vertices<'_>,
         draw: Draw,
-        (rect, radii, size): ([f32; 4], [f32; 4], [f32; 2]),
+        (rect, radii, size, smoothing): ([f32; 4], [f32; 4], [f32; 2], f32),
         scissors: &[[i32; 4]],
     ) {
         // SAFETY: the caller's contract.
@@ -373,6 +379,7 @@ impl BeneathProgram {
             gl.Uniform4f(self.mask_rect, rect[0], rect[1], rect[2], rect[3]);
             gl.Uniform4f(self.mask_radii, radii[0], radii[1], radii[2], radii[3]);
             gl.Uniform2f(self.mask_size, size[0], size[1]);
+            gl.Uniform1f(self.mask_smoothing, smoothing);
             gl.Enable(ffi::BLEND);
             match draw {
                 Draw::Backdrop { map, alpha } => {
@@ -404,26 +411,29 @@ impl BeneathProgram {
 /// An item's picture through its mesh, cut to its rounded rectangle and read
 /// with `samples` along each side, so one drawn small is the mean of all of
 /// it (`thumbnail::samples`).
-const PICTURE_FRAGMENT: &str = r"
+const PICTURE_FRAGMENT: &str = concat!(
+    r"
 precision highp float;
 uniform sampler2D tex;
 uniform float alpha;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 uniform vec2 samples;
 uniform vec4 under;
 uniform vec3 card;
 uniform vec4 part;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
-void main() {
+",
+    solium_effects::corner_glsl!(),
+    r"void main() {
     vec2 uv = v_uvq.xy / v_uvq.z;
     vec2 middle = mask_size * 0.5;
     vec2 at = uv * mask_size - middle;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(middle.x, middle.y));
-    vec2 p = abs(at) - (middle - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, middle, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     vec2 apart = 1.0 / (mask_size * samples);
     vec2 first = uv - 0.5 / mask_size + 0.5 * apart;
@@ -443,7 +453,8 @@ void main() {
     float share = clamp(max(alpha * coverage, on_card), 0.0, 1.0);
     gl_FragColor = (picture + under * (1.0 - picture.a)) * share;
 }
-";
+",
+);
 
 /// The compiled program a thumbnail is drawn with: GL names only, so `Copy`.
 #[derive(Clone, Copy, Debug)]
@@ -453,6 +464,7 @@ pub(crate) struct PictureProgram {
     tex: ffi::types::GLint,
     alpha: ffi::types::GLint,
     mask_radii: ffi::types::GLint,
+    mask_smoothing: ffi::types::GLint,
     mask_size: ffi::types::GLint,
     samples: ffi::types::GLint,
     under: ffi::types::GLint,
@@ -488,6 +500,7 @@ impl PictureProgram {
                 tex: at(c"tex"),
                 alpha: at(c"alpha"),
                 mask_radii: at(c"mask_radii"),
+                mask_smoothing: at(c"mask_smoothing"),
                 mask_size: at(c"mask_size"),
                 samples: at(c"samples"),
                 under: at(c"under"),
@@ -516,7 +529,7 @@ impl PictureProgram {
         projection: &[f32; 9],
         texture: ffi::types::GLuint,
         vertices: &[f32],
-        (size, radii): ([f32; 2], [f32; 4]),
+        (size, radii, smoothing): ([f32; 2], [f32; 4], f32),
         ((alpha, card), under): ((f32, [f32; 3]), [f32; 4]),
         (samples, part): ([f32; 2], [f32; 4]),
         scissors: &[[i32; 4]],
@@ -527,6 +540,7 @@ impl PictureProgram {
             gl.UniformMatrix3fv(self.projection, 1, ffi::FALSE, projection.as_ptr());
             gl.Uniform4f(self.mask_radii, radii[0], radii[1], radii[2], radii[3]);
             gl.Uniform2f(self.mask_size, size[0], size[1]);
+            gl.Uniform1f(self.mask_smoothing, smoothing);
             gl.Uniform2f(self.samples, samples[0], samples[1]);
             gl.Uniform1f(self.alpha, alpha);
             gl.Uniform4f(self.under, under[0], under[1], under[2], under[3]);

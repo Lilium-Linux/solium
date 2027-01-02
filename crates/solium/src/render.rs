@@ -3854,6 +3854,20 @@ fn padding(reach: f64, scale: f64) -> i32 {
     pad
 }
 
+/// How far the corners of `owner`'s part ease into its sides: an item's
+/// `Solium.smoothing`, and nothing for any other part, whose corners are arcs.
+fn smoothing_of(state: &Solium, owner: &crate::effect::plan::Owner) -> f32 {
+    let crate::effect::plan::Owner::Region(id, monitor, item) = owner else {
+        return 0.0;
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "0 to 1, given to GL")]
+    let smoothing = state
+        .regions
+        .get(*id, monitor, *item)
+        .map_or(0.0, |region| region.smoothing as f32);
+    smoothing
+}
+
 /// A part's mask radii in physical pixels at `scale`, top-left, top-right,
 /// bottom-left, bottom-right ([`mask_radii`]): the client's own rounding,
 /// the pane's largest at every corner, none for the rest.
@@ -4008,9 +4022,10 @@ fn record_box(
         }),
         (_, None) => None,
     };
-    let Some(part) = part else {
+    let Some(mut part) = part else {
         return;
     };
+    part.smoothing = smoothing_of(state, &owner);
     // A T2 slot's places, one per monitor its padded box overlaps
     // (Ruling F30), measured where the part is drawn this pass (Ruling
     // F37: `measured`), each logged as `effect slot` for the nested
@@ -4022,7 +4037,6 @@ fn record_box(
     {
         let measured = measured(state, &owner, slot, &found);
         // Of the body's shape, and not of the window's at rest.
-        let mut part = part;
         if let crate::effect::plan::Owner::Pane(pane, _) = owner
             && let Some(radii) = state.flight_radii(pane, pass_now(state))
         {
@@ -4314,12 +4328,13 @@ pub(crate) fn with_carrier<R>(
 }
 
 /// The key a `depends = "shape"` state is rebuilt on: the part's box in the
-/// padded box and its radii, by their bits.
+/// padded box, its radii and its smoothing, by their bits.
 /// `tests::the_shape_key_moves_with_the_box_and_the_radii`.
-pub(crate) fn shape_hash(content: [f32; 4], radii: [f32; 4]) -> u64 {
+pub(crate) fn shape_hash(content: [f32; 4], radii: [f32; 4], smoothing: f32) -> u64 {
     let bytes: Vec<u8> = content
         .iter()
         .chain(radii.iter())
+        .chain(std::iter::once(&smoothing))
         .flat_map(|each| each.to_bits().to_le_bytes())
         .collect();
     solium_effects::glsl::content_hash(&[&bytes])
@@ -4463,7 +4478,7 @@ pub(crate) fn run_slots(
         let keys = Keys {
             params,
             own: drawn.commit(&owner, slot),
-            shape: shape_hash(part.content, part.radii),
+            shape: shape_hash(part.content, part.radii, part.smoothing),
         };
         let (instant, hz) = cx.motion;
         let state = cx.store.slot_mut(&owner, slot, key);
@@ -4475,7 +4490,8 @@ pub(crate) fn run_slots(
         // showing the time a faster one's frame was drawn at.
         let moves = slots.shown_here(&owner, slot, &cx.drawing)
             && crate::effect::store::watch(&mut state.drawn, chain.animate, &cx.moving);
-        let redrawn = moves || redrawn;
+        let reshaped = state.smoothing != part.smoothing.to_bits();
+        let redrawn = moves || redrawn || reshaped;
         // Run again only when its input was redrawn, its params changed or
         // its box changed size; a T0 chain whose box only changed size, run
         // already in this tick of `effects.motion_hz`, draws its last result
@@ -4508,6 +4524,7 @@ pub(crate) fn run_slots(
             content: part.content,
             textures: &textures,
             radii: part.radii,
+            smoothing: part.smoothing,
             time: cx.now,
             transition: crate::effect::run::Transition::default(),
             // Ruling 6's edge rule: a self chain in `replace` reads the
@@ -4541,6 +4558,7 @@ pub(crate) fn run_slots(
                 );
                 crate::pacing::effect_ran();
                 state.ran(params, size);
+                state.smoothing = part.smoothing.to_bits();
                 state.ran_at = Some(instant);
                 if let Some(ready) =
                     ready_from(state, cx.masked.as_ref(), texture, used, true, part)
@@ -4637,6 +4655,7 @@ fn run_t2(
             &work,
             part.content,
             part.radii,
+            part.smoothing,
             own.as_ref().and_then(|(_, _, commit)| *commit),
         );
         let memo_of = |upto: u64| MemoKey {
@@ -4742,6 +4761,7 @@ fn run_t2(
                     content: part.content,
                     textures: &textures,
                     radii: part.radii,
+                    smoothing: part.smoothing,
                     time: cx.now,
                     transition: crate::effect::run::Transition::default(),
                     clamp_first: false,
@@ -4754,7 +4774,7 @@ fn run_t2(
                 let keys = Keys {
                     params: chain.params_hash,
                     own: None,
-                    shape: shape_hash(part.content, part.radii),
+                    shape: shape_hash(part.content, part.radii, part.smoothing),
                 };
                 if !*began {
                     runner.begin();
@@ -5026,6 +5046,7 @@ pub(crate) fn t2_key(
     work: &T2Work,
     content: [f32; 4],
     radii: [f32; 4],
+    smoothing: f32,
     own: Option<u64>,
 ) -> crate::effect::memo::T2Key {
     use std::hash::{Hash, Hasher};
@@ -5050,7 +5071,7 @@ pub(crate) fn t2_key(
         xray: xrays.generation(&place.monitor, place.cut).unwrap_or(0),
         padded: place.screen,
         params: chain.params_hash,
-        shape: shape_hash(content, radii),
+        shape: shape_hash(content, radii, smoothing),
         own,
     }
 }
@@ -5292,11 +5313,14 @@ fn t2_places(
         let read = if at_rest {
             part
         } else {
-            crate::effect::plan::PartBox::around(
-                rect.size.to_physical_precise_round(at),
-                pad,
-                part.radii.map(|radius| radius * zoom as f32),
-            )
+            crate::effect::plan::PartBox {
+                smoothing: part.smoothing,
+                ..crate::effect::plan::PartBox::around(
+                    rect.size.to_physical_precise_round(at),
+                    pad,
+                    part.radii.map(|radius| radius * zoom as f32),
+                )
+            }
         };
         places.push(crate::effect::plan::T2Place {
             monitor,
@@ -5696,6 +5720,7 @@ pub(crate) fn run_xray(
             content: [0.0, 0.0, 1.0, 1.0],
             textures: &textures,
             radii: [0.0; 4],
+            smoothing: 0.0,
             time: cx.now,
             transition: crate::effect::run::Transition::default(),
             clamp_first: false,
@@ -6415,7 +6440,8 @@ fn part_picture(
             program,
         )
         .in_corner((size.w.unsigned_abs(), size.h.unsigned_abs()))
-        .at(dst, Some(mask), alpha),
+        .at(dst, Some(mask), alpha)
+        .smoothed(smoothing_of(state, owner)),
     )
 }
 
@@ -6488,7 +6514,10 @@ fn placed_result(
             .collect::<Vec<_>>();
         return Some(ready.element.at(dst, None, alpha).in_region(inside));
     }
-    let placed = ready.element.at(dst, cut.then_some(mask), alpha);
+    let placed = ready
+        .element
+        .at(dst, cut.then_some(mask), alpha)
+        .smoothed(smoothing_of(state, owner));
     // Glass over the wallpaper shows nothing of the windows under it, so
     // they are not drawn there.
     // `state::tests::real_client::the_shipped_glass_is_opaque_at_its_parts_own_radius`.
@@ -7764,10 +7793,13 @@ fn region_element(
         (Some(Element::Effect(result)), Some(corners)) => {
             let corners = corners.map(|corner| (corner - origin).to_physical(scale));
             let size = held.region.size;
-            let shape = crate::effect::beneath::Shape::of_part(
-                size.to_physical(scale),
-                radii_of(corners_times(held.region.radii, scale)),
-            );
+            let shape = crate::effect::beneath::Shape {
+                smoothing: placed.smoothing,
+                ..crate::effect::beneath::Shape::of_part(
+                    size.to_physical(scale),
+                    radii_of(corners_times(held.region.radii, scale)),
+                )
+            };
             state.programs.beneath_compiled().map(|program| {
                 Element::Beneath(crate::effect::beneath::Beneath::cut_out(
                     &result,
@@ -7791,7 +7823,7 @@ fn region_element(
             };
             // The look of it may change with nothing run again: a radius
             // the effect does not read, what it is clipped to.
-            let look = region_look(&placed.radii, clip);
+            let look = region_look(&placed.radii, placed.smoothing, clip);
             Some(Element::Effect(result.looking(look)))
         }
         (drawn, _) => drawn,
@@ -7909,10 +7941,13 @@ fn picture_element(
             )),
         ),
     };
-    let shape = crate::effect::beneath::Shape::of_part(
-        size.to_physical(scale),
-        radii_of(corners_times(placed.radii, scale)),
-    );
+    let shape = crate::effect::beneath::Shape {
+        smoothing: placed.smoothing,
+        ..crate::effect::beneath::Shape::of_part(
+            size.to_physical(scale),
+            radii_of(corners_times(placed.radii, scale)),
+        )
+    };
     let clip = placed.clip.map(|clip| {
         Rectangle::new(clip.loc - origin, clip.size)
             .to_physical(scale)
@@ -7943,7 +7978,7 @@ fn picture_element(
 /// What moves an item's result's commit beside the result itself: how it is
 /// cut, its corners and its clip.
 /// `tests::a_regions_look_moves_with_its_corners_and_its_clip`.
-fn region_look(radii: &Corners, clip: Option<Rectangle<i32, Physical>>) -> u64 {
+fn region_look(radii: &Corners, smoothing: f32, clip: Option<Rectangle<i32, Physical>>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for radius in [
@@ -7954,6 +7989,7 @@ fn region_look(radii: &Corners, clip: Option<Rectangle<i32, Physical>>) -> u64 {
     ] {
         radius.to_bits().hash(&mut hasher);
     }
+    smoothing.to_bits().hash(&mut hasher);
     clip.map(|clip| (clip.loc.x, clip.loc.y, clip.size.w, clip.size.h))
         .hash(&mut hasher);
     hasher.finish()
@@ -10957,10 +10993,11 @@ pub(crate) mod tests {
     fn a_regions_look_moves_with_its_corners_and_its_clip() {
         use solium_effects::fragment::Corners;
         let clip = Some(smithay::utils::Rectangle::new((0, 0).into(), (9, 9).into()));
-        let look = super::region_look(&Corners::all(4.0), None);
-        assert_eq!(look, super::region_look(&Corners::all(4.0), None));
-        assert_ne!(look, super::region_look(&Corners::all(5.0), None));
-        assert_ne!(look, super::region_look(&Corners::all(4.0), clip));
+        let look = super::region_look(&Corners::all(4.0), 0.0, None);
+        assert_eq!(look, super::region_look(&Corners::all(4.0), 0.0, None));
+        assert_ne!(look, super::region_look(&Corners::all(5.0), 0.0, None));
+        assert_ne!(look, super::region_look(&Corners::all(4.0), 0.5, None));
+        assert_ne!(look, super::region_look(&Corners::all(4.0), 0.0, clip));
     }
 
     /// **A glide composes the window at the size it draws** (#233), and
@@ -11492,16 +11529,20 @@ pub(crate) mod tests {
     fn the_shape_key_moves_with_the_box_and_the_radii() {
         let content = [0.1, 0.1, 0.8, 0.8];
         assert_eq!(
-            super::shape_hash(content, [6.0; 4]),
-            super::shape_hash(content, [6.0; 4])
+            super::shape_hash(content, [6.0; 4], 0.0),
+            super::shape_hash(content, [6.0; 4], 0.0)
         );
         assert_ne!(
-            super::shape_hash(content, [6.0; 4]),
-            super::shape_hash(content, [8.0; 4])
+            super::shape_hash(content, [6.0; 4], 0.0),
+            super::shape_hash(content, [8.0; 4], 0.0)
         );
         assert_ne!(
-            super::shape_hash(content, [6.0; 4]),
-            super::shape_hash([0.1, 0.1, 0.8, 0.79], [6.0; 4])
+            super::shape_hash(content, [6.0; 4], 0.0),
+            super::shape_hash([0.1, 0.1, 0.8, 0.79], [6.0; 4], 0.0)
+        );
+        assert_ne!(
+            super::shape_hash(content, [6.0; 4], 0.0),
+            super::shape_hash(content, [6.0; 4], 0.5)
         );
     }
 
@@ -14992,7 +15033,7 @@ pub(crate) mod tests {
         let work = super::T2Work::Suffix;
         let key = |place: &crate::effect::plan::T2Place| {
             super::t2_key(
-                &memos, &xrays, place, &blur, &work, [0.0; 4], [0.0; 4], None,
+                &memos, &xrays, place, &blur, &work, [0.0; 4], [0.0; 4], 0.0, None,
             )
         };
         let (here, there) = (t2_place(100), t2_place(101));
@@ -15027,7 +15068,7 @@ pub(crate) mod tests {
         let work = super::t2_work(soft.memo().expect("split"), true);
         let key = |chain: &crate::effect::plan::BoundChain| {
             super::t2_key(
-                &memos, &xrays, &place, chain, &work, [0.0; 4], [0.0; 4], None,
+                &memos, &xrays, &place, chain, &work, [0.0; 4], [0.0; 4], 0.0, None,
             )
         };
         assert_ne!(

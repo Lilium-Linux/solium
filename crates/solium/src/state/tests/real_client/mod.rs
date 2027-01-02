@@ -11448,6 +11448,7 @@ fn t2_key_of(
         &work,
         part.content,
         part.radii,
+        part.smoothing,
         None,
     ))
 }

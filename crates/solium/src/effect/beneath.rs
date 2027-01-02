@@ -84,6 +84,8 @@ pub(crate) struct Shape {
     pub(crate) rect: [f32; 4],
     pub(crate) radii: [f32; 4],
     pub(crate) size: [f32; 2],
+    /// How far its corners ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
 }
 
 /// What cuts a beneath draw: the part's shape (Task 47 adds its alpha).
@@ -185,6 +187,7 @@ pub(crate) fn beneath_mask(
         ],
         radii,
         size: [at(outer.size.w), at(outer.size.h)],
+        smoothing: 0.0,
     }
 }
 
@@ -225,6 +228,7 @@ impl Shape {
             rect: [0.0, 0.0, w, h],
             radii,
             size: [w, h],
+            smoothing: 0.0,
         }
     }
 }
@@ -301,6 +305,7 @@ impl Beneath {
             .iter()
             .chain(&shape.rect)
             .chain(&shape.radii)
+            .chain(std::iter::once(&shape.smoothing))
         {
             value.to_bits().hash(&mut hasher);
         }
@@ -408,6 +413,7 @@ impl Hole {
                 rect: [0.0, 0.0, w, h],
                 radii,
                 size: [w, h],
+                smoothing: 0.0,
             },
             program,
         }
@@ -587,7 +593,7 @@ fn through(
                 texture,
                 mesh.held(gl, &context),
                 draw,
-                (mask.rect, mask.radii, mask.size),
+                (mask.rect, mask.radii, mask.size, mask.smoothing),
                 &scissors,
             );
         }
@@ -703,6 +709,7 @@ mod tests {
             Shape {
                 rect: [0.0, 42.0, 600.0, 408.0],
                 radii: [0.0, 0.0, 12.0, 12.0],
+                smoothing: 0.0,
                 size: [600.0, 450.0]
             }
         );
@@ -728,6 +735,7 @@ mod tests {
             Shape {
                 rect: [0.0, 0.0, 30.0, 20.0],
                 radii: [4.0; 4],
+                smoothing: 0.0,
                 size: [30.0, 20.0]
             }
         );

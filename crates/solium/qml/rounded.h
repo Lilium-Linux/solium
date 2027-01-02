@@ -16,6 +16,8 @@ struct SoliumRounded
     QSizeF size;
     /* Top-left, top-right, bottom-right, bottom-left. */
     double radii[4] = {0.0, 0.0, 0.0, 0.0};
+    /* How far its corners ease into its sides, 0 to 1. */
+    double smoothing = 0.0;
     double opacity = 1.0;
     /* The GL texture drawn in it, premultiplied; 0 for a hole. */
     unsigned int texture = 0;

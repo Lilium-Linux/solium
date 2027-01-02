@@ -589,14 +589,15 @@ mod tests {
 
     /// **The masked program's registration is its declared uniforms**: what
     /// `Programs::masked` compiles `MASKED_TEXTURE` with, and wirecheck's
-    /// case 12h with it, names the mask's rectangle, radii and size with the
+    /// case 12h with it, names the mask's rectangle, radii, size and smoothing with the
     /// types the source declares (a `vec2` registered as `_1f` would leave
     /// every fragment's mask unset, #94).
     #[test]
     fn the_masked_programs_registration_is_its_declared_uniforms() {
         use smithay::backend::renderer::gles::UniformType;
         use solium_effects::fragment::{
-            MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM, MASKED_TEXTURE,
+            MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM, MASK_SMOOTHING_UNIFORM,
+            MASKED_TEXTURE,
         };
         let registered: Vec<_> = super::registration(MASKED_TEXTURE)
             .into_iter()
@@ -608,6 +609,7 @@ mod tests {
                 (MASK_RECT_UNIFORM.to_owned(), UniformType::_4f),
                 (MASK_RADII_UNIFORM.to_owned(), UniformType::_4f),
                 (MASK_SIZE_UNIFORM.to_owned(), UniformType::_2f),
+                (MASK_SMOOTHING_UNIFORM.to_owned(), UniformType::_1f),
             ]
         );
     }

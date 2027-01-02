@@ -78,6 +78,7 @@ fn the_shipped_shade_is_a_dark_edge_round_the_outline(renderer: &mut GlesRendere
         let textures = [(plan.first_input.as_str(), blank, run::BoxMap::WHOLE)];
         let inputs = run::Inputs {
             radii: [16.0; 4],
+            smoothing: 0.0,
             ..fx2::whole(size, &textures)
         };
         let mut held = run::Held::default();

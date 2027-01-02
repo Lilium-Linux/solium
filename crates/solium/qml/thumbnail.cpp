@@ -27,6 +27,10 @@
 #include <cmath>
 #include <utility>
 
+/* `solium_effects::corner`'s `reach` and `power`, from the Rust side (qml.rs). */
+extern "C" double solium_corner_reach(double r, double smoothing, double half);
+extern "C" double solium_corner_power(double r, double a);
+
 namespace {
 
 /* Takes what the scene has drawn under the item out of it. */
@@ -36,13 +40,14 @@ public:
     explicit HoleNode(QQuickWindow *window) : m_window(window) {}
 
     /* Whether anything changed. */
-    bool set(const QSizeF &size, const double radii[4])
+    bool set(const QSizeF &size, const double radii[4], double smoothing)
     {
-        if (size == m_size && std::equal(radii, radii + 4, m_radii)) {
+        if (size == m_size && std::equal(radii, radii + 4, m_radii) && smoothing == m_smoothing) {
             return false;
         }
         m_size = size;
         std::copy(radii, radii + 4, m_radii);
+        m_smoothing = smoothing;
         return true;
     }
 
@@ -89,6 +94,9 @@ private:
         const auto radius = [&](int corner) { return std::min(qreal(m_radii[corner]), most); };
         const qreal w = m_size.width(), h = m_size.height();
         const qreal a = radius(0), b = radius(1), c = radius(2), d = radius(3);
+        if (m_smoothing > 0.0) {
+            return smoothed(a, b, c, d);
+        }
         QPainterPath path(QPointF(a, 0.0));
         path.lineTo(w - b, 0.0);
         path.arcTo(QRectF(w - 2 * b, 0.0, 2 * b, 2 * b), 90.0, -90.0);
@@ -102,11 +110,56 @@ private:
         return path;
     }
 
+    /* The outline with corners that ease into its sides, as a run of short
+     * straight lines: the curve is `solium_effects::corner`'s. */
+    QPainterPath smoothed(qreal a, qreal b, qreal c, qreal d) const
+    {
+        constexpr int steps = 64;
+        const qreal w = m_size.width(), h = m_size.height();
+        QPainterPath path;
+        bool begun = false;
+        const auto to = [&](const QPointF &at) {
+            if (begun) {
+                path.lineTo(at);
+            } else {
+                path.moveTo(at);
+                begun = true;
+            }
+        };
+        /* The corner of radius `r` at `at`, `out` the way out of it, as the
+         * superellipse `(x/ax)^nx + (y/ay)^ny = 1` about the point `(ax, ay)`
+         * in from it: from its side along x to the one along y when
+         * `across_first`. */
+        const auto corner = [&](qreal r, QPointF at, QPointF out, bool across_first) {
+            if (r <= 0.0) {
+                to(at);
+                return;
+            }
+            const qreal ax = solium_corner_reach(r, m_smoothing, w / 2.0);
+            const qreal ay = solium_corner_reach(r, m_smoothing, h / 2.0);
+            const qreal nx = solium_corner_power(r, ax), ny = solium_corner_power(r, ay);
+            const QPointF centre(at.x() - out.x() * ax, at.y() - out.y() * ay);
+            for (int step = 0; step <= steps; ++step) {
+                const qreal turned = M_PI_2 * (across_first ? step : steps - step) / steps;
+                const qreal x = ax * std::pow(std::max(std::sin(turned), 0.0), 2.0 / nx);
+                const qreal y = ay * std::pow(std::max(std::cos(turned), 0.0), 2.0 / ny);
+                to(centre + QPointF(x * out.x(), y * out.y()));
+            }
+        };
+        corner(b, QPointF(w, 0.0), QPointF(1.0, -1.0), true);
+        corner(c, QPointF(w, h), QPointF(1.0, 1.0), false);
+        corner(d, QPointF(0.0, h), QPointF(-1.0, 1.0), true);
+        corner(a, QPointF(0.0, 0.0), QPointF(-1.0, -1.0), false);
+        path.closeSubpath();
+        return path;
+    }
+
     void draw(const RenderState *state, QOpenGLContext *context)
     {
         SoliumRounded hole;
         hole.size = m_size;
         std::copy(m_radii, m_radii + 4, hole.radii);
+        hole.smoothing = m_smoothing;
         hole.opacity = inheritedOpacity();
         const QRect inside = state->scissorRect();
         const int stencil = state->stencilValue();
@@ -119,6 +172,7 @@ private:
     QQuickWindow *m_window;
     QSizeF m_size;
     double m_radii[4] = {0.0, 0.0, 0.0, 0.0};
+    double m_smoothing = 0.0;
 };
 
 /* The item's own `Solium`, made when it is first asked for. */
@@ -572,6 +626,7 @@ void SoliumThumbnail::componentComplete()
      * this item's own. */
     if (SoliumAttached *own = attached(this)) {
         connect(own, &SoliumAttached::radiusChanged, this, &QQuickItem::update);
+        connect(own, &SoliumAttached::smoothingChanged, this, &QQuickItem::update);
     }
     say();
 }
@@ -639,7 +694,7 @@ QSGNode *SoliumThumbnail::updatePaintNode(QSGNode *node, UpdatePaintNodeData *)
     }
     double radii[4];
     solium_region_radii(this, radii);
-    if (hole->set(QSizeF(width(), height()), radii)) {
+    if (hole->set(QSizeF(width(), height()), radii, solium_region_smoothing(this))) {
         hole->markDirty(QSGNode::DirtyMaterial);
     }
     return hole;

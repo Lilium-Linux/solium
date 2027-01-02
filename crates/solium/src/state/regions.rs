@@ -129,6 +129,8 @@ pub(crate) struct Placed {
     pub(crate) turned: Option<[Point<f64, Logical>; 4]>,
     /// Its corner radii as it is drawn.
     pub(crate) radii: Corners,
+    /// How far they ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
     /// What its ancestors clip it to, its surface's own edge not among them.
     pub(crate) clip: Option<Rectangle<f64, Logical>>,
     /// Its opacity, its surface's included.
@@ -434,6 +436,8 @@ impl Solium {
         Some(Placed {
             bounds,
             turned: (!upright).then(|| region.corners.map(|corner| corner + shift)),
+            #[expect(clippy::cast_possible_truncation, reason = "0 to 1, given to GL")]
+            smoothing: region.smoothing as f32,
             radii: Corners {
                 top_left: region.radii.top_left * zoom,
                 top_right: region.radii.top_right * zoom,

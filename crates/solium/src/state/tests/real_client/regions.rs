@@ -33,6 +33,7 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
             (x, y + h).into(),
         ],
         radii: Corners::all(8.0),
+        smoothing: 0.0,
         opacity: 1.0,
         own_opacity: 1.0,
         clip: None,

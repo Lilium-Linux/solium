@@ -303,6 +303,7 @@ impl Picture {
             .interleaved()
             .iter()
             .chain(&shape.radii)
+            .chain(std::iter::once(&shape.smoothing))
             .chain(&share.numbers())
             .chain(&under)
             .chain(&showing.numbers())
@@ -401,7 +402,7 @@ impl RenderElement<GlesRenderer> for Picture {
                     &projection,
                     self.texture.tex_id(),
                     vertices,
-                    (self.shape.size, self.shape.radii),
+                    (self.shape.size, self.shape.radii, self.shape.smoothing),
                     ((self.share.weight, self.share.card), self.under),
                     (self.samples, self.part),
                     &scissors,

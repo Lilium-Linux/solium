@@ -30,6 +30,7 @@ fn item(id: u32, subject: Subject) -> Region {
             (x, y + h).into(),
         ],
         radii: solium_effects::fragment::Corners::all(0.0),
+        smoothing: 0.0,
         opacity: 1.0,
         own_opacity: 1.0,
         clip: None,

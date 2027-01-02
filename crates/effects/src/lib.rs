@@ -43,6 +43,7 @@
 //! assert!((x - icon.x).abs() < 1e-9 && (y - icon.y).abs() < 1e-9);
 //! ```
 
+pub mod corner;
 pub mod describe;
 pub mod expr;
 pub mod ffi;
