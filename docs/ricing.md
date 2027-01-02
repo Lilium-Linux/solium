@@ -2231,7 +2231,9 @@ A player has `id`, `service` (its bus name), `identity` (its own name,
 `album`, `art`, `artUrl`, `trackId`, `length` and `position` (in seconds),
 `rate`, `volume` and `shuffle` (null when it offers none), `loopStatus`, and
 what it says it can do: `canPlay`, `canPause`, `canGoNext`,
-`canGoPrevious`, `canSeek` and `canControl`. `art` is
+`canGoPrevious`, `canSeek` and `canControl`. `windows` is the ids of its
+windows, as `Windows` has them: a player's own, or those of the browser or
+the terminal it plays in, and none when it has none. `art` is
 `image://solium/media/...`: a picture the player named on disk or sent
 inline, read, decoded (PNG or JPEG) and capped by Solium. `artUrl` is a
 picture the player names on the network, as it named it: Solium fetches
@@ -2388,6 +2390,47 @@ sol.window("player", { scene = "Player.qml", w = 320, h = 460, morph = "player" 
 For an application's window the name is a window rule's:
 `{ match = { app_id = "org.gnome.Calculator" }, morph = "calculator" }`.
 
+Loading a scene and drawing it for the first time takes longer than a frame.
+With `keep = true` a scene's window keeps its scene when it closes, so the next
+time it opens in the frame it is asked for. Said once more with `open = false`
+as your configuration loads, the first time is as quick:
+
+```lua
+local player = { scene = "Player.qml", w = 320, h = 460, morph = "player", keep = true }
+sol.window("player", player)                       -- opens it
+player.open = false; sol.window("player", player)  -- only makes it ready
+```
+
+<a id="player-window"></a>
+A player's own window can go into the widget that shows what it plays. Every
+player says which windows are its (`windows`), so whatever plays, Spotify, a
+browser, mpv in a terminal, is put away into the bar and comes out of it:
+
+```lua
+local ends = {}
+local function whose(player)
+    for id in pairs(ends) do sol.morph(id) end
+    ends = {}
+    for _, id in ipairs(player and player.windows or {}) do
+        sol.morph(id, "player")
+        ends[id] = true
+    end
+end
+sol.on("media", function() whose(sol.media().active) end)
+
+-- What a press on the widget does.
+local function toggle()
+    for _, window in ipairs(sol.windows()) do
+        if ends[window.id] then
+            if window.minimized then sol.focus(window.id) else sol.minimize(window.id) end
+            return
+        end
+    end
+end
+```
+
+Put away by its own button or a key, it goes there as well.
+
 How it goes is `morph`:
 
 ```lua
@@ -2421,17 +2464,6 @@ sol.run({ "nmcli", "-t", "-f", "WIFI", "radio" }, {
             sol.log("nmcli failed: " .. (r.error or r.stderr))
         end
     end,
-Loading a scene and drawing it for the first time takes longer than a frame.
-With `keep = true` a scene's window keeps its scene when it closes, so the next
-time it opens in the frame it is asked for. Said once more with `open = false`
-as your configuration loads, the first time is as quick:
-
-```lua
-local player = { scene = "Player.qml", w = 320, h = 460, morph = "player", keep = true }
-sol.window("player", player)                       -- opens it
-player.open = false; sol.window("player", player)  -- only makes it ready
-```
-
 })
 ```
 

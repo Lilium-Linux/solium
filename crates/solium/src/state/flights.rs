@@ -559,6 +559,15 @@ impl Solium {
         self.flights.flying.contains_key(&pane)
     }
 
+    /// Whether `pane` is on its way into its item to be put away there.
+    pub(super) fn goes_home(&self, pane: PaneId) -> bool {
+        self.flights
+            .flying
+            .get(&pane)
+            .is_some_and(|flight| !flight.way.out)
+            && self.panes.get(pane).is_some_and(Pane::minimized)
+    }
+
     /// Whether `pane` is back in its item, and nothing of it is drawn.
     pub(crate) fn is_home(&self, pane: PaneId) -> bool {
         self.flights.home.contains(&pane)

@@ -450,6 +450,13 @@ impl Solium {
                     let Some(pane_id) = self.panes.by_script_id(id).map(Pane::id) else {
                         continue;
                     };
+                    // Put away into its item, it has a way of going already:
+                    // what a configuration plays for any other window would
+                    // still be on it as it comes out again.
+                    // `tests::real_client::reflow_on_close::flights::what_plays_for_a_minimized_window_is_not_played_over_its_flight`.
+                    if self.goes_home(pane_id) {
+                        continue;
+                    }
                     let deform = deform.and_then(|deform| self.aimed(pane_id, &deform));
                     let Some(pane) = self.panes.get(pane_id) else {
                         continue;
@@ -1041,6 +1048,7 @@ impl Solium {
                     // `configure` answers `false` when nothing changed, which
                     // on a reload that changed a keybinding is every time, so
                     // the ordinary reload still schedules nothing.
+                    self.seats.cursor_configured(&configured);
                     if self
                         .pointer
                         .configure(&configured, &crate::cursor::theme::Environment::read())
@@ -1048,7 +1056,6 @@ impl Solium {
                         self.redraw = true;
                     }
                 }
-                    self.seats.cursor_configured(&configured);
                 Command::Drag(settings) => self.apply_drag_settings(settings),
                 Command::Effects { rules, settings } => self.apply_effects_set(rules, settings),
                 Command::Startup(first_frame) => self.apply_startup(first_frame),
@@ -1079,6 +1086,7 @@ impl Solium {
                 Command::SceneWindowGone(name) => self.close_window_scene(&name),
                 Command::WindowMorph { id, name } => self.name_flight(id, name),
                 Command::Morph(settings) => self.flights.settings = settings,
+                Command::Seats(asked) => self.declare_seats(asked),
                 Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {
@@ -1086,7 +1094,6 @@ impl Solium {
                     }
                 }
                 // A window that is not there has no frame to tell (#417).
-                Command::Seats(asked) => self.declare_seats(asked),
                 Command::FrameValues { id, fields } => {
                     let pane = self.panes.by_script_id(id).map(Pane::id);
                     if let Some(pane) = pane.and_then(|pane| self.panes.get_mut(pane))
@@ -1404,6 +1411,8 @@ impl Solium {
         // What waits for its window is the old configuration's to keep: the
         // new one says again what it wants ready.
         self.windowed.kept.clear();
+        // The window manager reloads itself, carrying what it kept; one
+        // that fails to load leaves the running configuration as it was.
         let reloaded = match self.scripts.take() {
             // The shipped configuration, run in place of one that kept
             // stopping, reads nothing of the user's: a reload is how theirs
@@ -1411,8 +1420,6 @@ impl Solium {
             // shipped one goes on if it will not load.
             // And when `wm.toml` names another program than the one
             // running, the reload is that program started, the one running
-        // The window manager reloads itself, carrying what it kept; one
-        // that fails to load leaves the running configuration as it was.
             // going on if it will not.
             Some(scripts) if scripts.safe() || scripts.chosen_another() => {
                 match Scripts::load(which) {

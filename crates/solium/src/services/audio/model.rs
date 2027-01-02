@@ -135,6 +135,37 @@ impl App {
             .filter(|ours| !ours.is_empty())
             .any(|ours| ours.eq_ignore_ascii_case(app_id) || ours.eq_ignore_ascii_case(last))
     }
+
+    /// Which of the windows are this application's.
+    ///
+    /// By process first: its own, then each that started it, the nearest
+    /// first, and the first that is a window's process gives it every window
+    /// of that process. So a browser whose sound is played by a helper it
+    /// started is the browser's, and a player started from a terminal, which
+    /// has no window of its own, is the terminal's. One no window's process
+    /// is in the family of has the windows whose application id names it
+    /// ([`Self::named_by`]), for a client whose process is not said. It may
+    /// have none, or several.
+    /// `tests::a_window_is_matched_to_its_stream_by_pid_then_by_app`.
+    pub(crate) fn windows(&self, windows: &[WindowKey]) -> Vec<u64> {
+        let own = self.pid.filter(|_| self.family.is_empty()).into_iter();
+        own.chain(self.family.iter().copied())
+            .find_map(|pid| {
+                let ids: Vec<u64> = windows
+                    .iter()
+                    .filter(|window| window.pid == Some(pid))
+                    .map(|window| window.id)
+                    .collect();
+                (!ids.is_empty()).then_some(ids)
+            })
+            .unwrap_or_else(|| {
+                windows
+                    .iter()
+                    .filter(|window| self.named_by(&window.app_id))
+                    .map(|window| window.id)
+                    .collect()
+            })
+    }
 }
 
 /// What a window is matched to its streams by: its id, its process and its
@@ -316,43 +347,16 @@ impl Audio {
         self.endpoints.values().any(Endpoint::is_stream)
     }
 
-    /// Which windows each playback stream is, by the stream's id (#416).
-    ///
-    /// By process first: the stream's own, then each that started it, the
-    /// nearest first, and the first that is a window's process gives the
-    /// stream to every window of that process. So a browser whose sound is
-    /// played by a helper it started is the browser's, and a player started
-    /// from a terminal, which has no window of its own, is the terminal's.
-    /// A stream no window's process is in the family of is given by its
-    /// application to the windows whose application id names it
-    /// ([`App::named_by`]), for a client whose process the stream does not
-    /// say. A stream may be no window's, and a window may have several.
-    /// `tests::a_window_is_matched_to_its_stream_by_pid_then_by_app`.
+    /// Which windows each playback stream is, by the stream's id (#416), as
+    /// [`App::windows`] finds them.
     pub(crate) fn windows_of_streams(&self, windows: &[WindowKey]) -> BTreeMap<u32, Vec<u64>> {
-        let mut owned = BTreeMap::new();
-        for endpoint in self.endpoints.values() {
-            let Some(app) = &endpoint.seen.app else {
-                continue;
-            };
-            let family = app.pid.filter(|_| app.family.is_empty()).into_iter();
-            let by_process = family.chain(app.family.iter().copied()).find_map(|pid| {
-                let ids: Vec<u64> = windows
-                    .iter()
-                    .filter(|window| window.pid == Some(pid))
-                    .map(|window| window.id)
-                    .collect();
-                (!ids.is_empty()).then_some(ids)
-            });
-            let ids = by_process.unwrap_or_else(|| {
-                windows
-                    .iter()
-                    .filter(|window| app.named_by(&window.app_id))
-                    .map(|window| window.id)
-                    .collect()
-            });
-            owned.insert(endpoint.id, ids);
-        }
-        owned
+        self.endpoints
+            .values()
+            .filter_map(|endpoint| {
+                let app = endpoint.seen.app.as_ref()?;
+                Some((endpoint.id, app.windows(windows)))
+            })
+            .collect()
     }
 
     pub(crate) fn default_of(&self, direction: Direction) -> Option<&Endpoint> {

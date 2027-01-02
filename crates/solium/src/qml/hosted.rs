@@ -3118,6 +3118,7 @@ pub(crate) mod tests {
                     readonly property int present: Media.active.present ? 1 : 0
                     readonly property string title: Media.active.title
                     readonly property int tenths: Math.round(Media.active.position * 10)
+                    readonly property int window: Media.active.windows[0] || 0
                     property int go: 0
                     onGoChanged: {
                         Media.active.playPause()
@@ -3140,6 +3141,7 @@ pub(crate) mod tests {
                     ("length", Json::Number(200.0)),
                     ("position", Json::Number(10.0)),
                     ("positionAt", Json::Number(100_000.0)),
+                    ("windows", Json::List(vec![Json::Number(7.0)])),
                 ]),
             };
             let first = vec![row("Song")];
@@ -3156,6 +3158,7 @@ pub(crate) mod tests {
                 ),
                 (1, 1, "Song".to_owned(), 100)
             );
+            assert_eq!(scene.get_int("window"), 7);
             // Two and a half seconds on, a change reads it where it is now.
             crate::qml::tick(Duration::from_millis(102_500));
             let renamed = vec![row("Song (live)")];

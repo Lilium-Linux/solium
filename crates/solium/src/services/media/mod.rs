@@ -20,7 +20,14 @@ pub(crate) mod server;
 
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
-use crate::{json::Json, services::notifications::icon_name, session::Place};
+use crate::{
+    json::Json,
+    services::{
+        audio::model::{App, WindowKey},
+        notifications::icon_name,
+    },
+    session::Place,
+};
 
 use model::{Action, Art, Change, Media, Player, Position, Volume};
 use server::{Fact, Server};
@@ -198,6 +205,8 @@ pub(crate) struct Service {
     server: Option<Server>,
     pub(crate) model: Media,
     view: Rc<View>,
+    /// The windows there are, which a player's are found among.
+    windows: Vec<WindowKey>,
     dirty: bool,
     /// For `media`, in order, drained each settle.
     pub(crate) events: Vec<Event>,
@@ -258,6 +267,27 @@ impl Service {
             view: self.view.clone(),
             now,
         }
+    }
+
+    /// Whether there are players, so the windows are worth telling.
+    pub(crate) fn has_players(&self) -> bool {
+        self.model.players().next().is_some()
+    }
+
+    /// The windows there are: a player whose own are others now is `changed`.
+    /// `a_player_knows_its_windows_and_says_when_they_change`.
+    pub(crate) fn tell_windows(&mut self, windows: Vec<WindowKey>) {
+        if self.windows == windows {
+            return;
+        }
+        let before = std::mem::replace(&mut self.windows, windows);
+        let changes = self
+            .model
+            .players()
+            .filter(|player| windows_of(player, &before) != windows_of(player, &self.windows))
+            .map(|player| Change::Changed(player.id))
+            .collect();
+        self.changed(changes);
     }
 
     /// Whether the server is running at all.
@@ -411,7 +441,10 @@ impl Service {
             players: self
                 .model
                 .players()
-                .map(|player| row(player, Some(player.id) == active))
+                .map(|player| {
+                    let windows = windows_of(player, &self.windows);
+                    row(player, Some(player.id) == active, &windows)
+                })
                 .collect(),
         };
         if *self.view == view {
@@ -422,12 +455,24 @@ impl Service {
     }
 }
 
+/// A player's windows, as a playback stream's are found
+/// ([`App::windows`]): by its process, or by its `.desktop` file's name.
+fn windows_of(player: &Player, windows: &[WindowKey]) -> Vec<u64> {
+    App {
+        family: player.props.family.clone(),
+        id: player.props.desktop_entry.clone(),
+        name: player.props.identity.clone(),
+        ..App::default()
+    }
+    .windows(windows)
+}
+
 /// One player as a row: what a scene's delegate and a Lua handler read.
 /// Times are in seconds; `position` is where it was at `positionAt`, a time
 /// in milliseconds on the compositor's clock, and moves on at `rate` while
 /// `playing`.
 /// `a_player_s_row_names_its_art_its_times_in_seconds_and_whether_it_is_active`.
-fn row(player: &Player, active: bool) -> BTreeMap<&'static str, Json> {
+fn row(player: &Player, active: bool, windows: &[u64]) -> BTreeMap<&'static str, Json> {
     let props = &player.props;
     let (art, art_url) = match &props.art {
         Art::Read(_) => (
@@ -485,6 +530,10 @@ fn row(player: &Player, active: bool) -> BTreeMap<&'static str, Json> {
         ),
         ("canSeek", Json::Bool(props.can_control && props.can_seek)),
         ("canControl", Json::Bool(props.can_control)),
+        (
+            "windows",
+            Json::List(windows.iter().map(|id| Json::Number(*id as f64)).collect()),
+        ),
     ])
 }
 
@@ -532,6 +581,42 @@ mod tests {
                 .map(|(key, value)| ((*key).to_owned(), value.clone()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn a_player_knows_its_windows_and_says_when_they_change() {
+        let mut service = Service::default();
+        let props = Props {
+            family: vec![40, 30],
+            ..mpv(Status::Playing)
+        };
+        read(&mut service, MPV, props, None, Duration::ZERO);
+        service.events.clear();
+        let window = |id, pid, app_id: &str| WindowKey {
+            id,
+            pid,
+            app_id: app_id.to_owned(),
+        };
+        let windows = |service: &mut Service| {
+            service.refresh_view();
+            service.view().players[0]["windows"].render()
+        };
+        // Its own name is another program's, and its process is the word.
+        service.tell_windows(vec![window(1, Some(30), "foot"), window(2, None, "mpv")]);
+        assert_eq!(windows(&mut service), "[1]");
+        assert_eq!(service.events.len(), 1);
+        assert_eq!(service.events[0].what, "changed");
+        // A window of no account to it says nothing of it.
+        service.tell_windows(vec![
+            window(1, Some(30), "foot"),
+            window(2, None, "mpv"),
+            window(3, Some(7), "kitty"),
+        ]);
+        assert_eq!(service.events.len(), 1);
+        service.tell_windows(vec![window(2, None, "MPV")]);
+        assert_eq!(windows(&mut service), "[2]");
+        service.tell_windows(Vec::new());
+        assert_eq!(windows(&mut service), "[]");
     }
 
     #[test]

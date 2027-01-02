@@ -398,6 +398,33 @@ fn a_minimized_window_goes_into_its_item() {
     });
 }
 
+/// **A configuration's own way of putting a window away is not played over its
+/// flight**: nothing of it is left on the window as it comes out.
+#[test]
+fn what_plays_for_a_minimized_window_is_not_played_over_its_flight() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        land(desk, pane, 60.0);
+        let heard = format!(
+            "{LISTENER}\nsol.on('minimize', function(id)\n\
+             sol.animate({{ duration = 2000 }})\n\
+             sol.present(id, {{ x = 0, y = 0, w = 40, h = 40, opacity = 0.25 }}) end)"
+        );
+        desk.install(&heard);
+        desk.state.minimize(pane);
+        land(desk, pane, 80.0);
+        desk.state.show_again(pane);
+        assert!(desk.state.flies(pane));
+        land(desk, pane, 60.0);
+        let frame = drawn(desk, pane);
+        let rests = desk.state.pane_outer_of(pane).expect("a pane").to_f64();
+        assert!(apart(frame.rect, rests) < 0.5, "{frame:?}");
+        assert!((frame.opacity - 1.0).abs() < 1e-3, "{frame:?}");
+    });
+}
+
 /// **Moved while it is open**, it goes back from where it is now; moved
 /// while it flies, it is drawn where it was and ends where it is.
 #[test]

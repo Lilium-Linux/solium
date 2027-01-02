@@ -810,6 +810,22 @@ fn spawn_reader(
         .map_err(|err| zbus::Error::Failure(format!("no reader thread: {err}")))
 }
 
+/// The process behind a name on the bus, for the windows that are its.
+fn process(connection: &zbus::blocking::Connection, owner: &str) -> Option<u32> {
+    connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &owner,
+        )
+        .ok()?
+        .body()
+        .deserialize()
+        .ok()
+}
+
 /// What is waiting for `key` read, or the whole player when it has not been
 /// read from its owner yet, and told to the loop. False once the loop is
 /// gone.
@@ -867,6 +883,9 @@ fn read(
                 }
             }
         }
+        player.props.family = process(connection, &owner)
+            .map(crate::state::ancestry)
+            .unwrap_or_default();
         effects.art = true;
     } else {
         for ((interface, name), value) in pending.values {

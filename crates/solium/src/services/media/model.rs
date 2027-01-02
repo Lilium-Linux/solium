@@ -88,6 +88,9 @@ pub(crate) struct Props {
     pub(crate) identity: String,
     /// `DesktopEntry`: its `.desktop` file's name, without the suffix.
     pub(crate) desktop_entry: String,
+    /// Its process, as the bus knows it, and the ones that started it,
+    /// nearest first: whose windows are its.
+    pub(crate) family: Vec<u32>,
     pub(crate) status: Status,
     /// `xesam:title`.
     pub(crate) title: String,
@@ -120,6 +123,7 @@ impl Default for Props {
         Self {
             identity: String::new(),
             desktop_entry: String::new(),
+            family: Vec::new(),
             status: Status::Stopped,
             title: String::new(),
             artist: String::new(),

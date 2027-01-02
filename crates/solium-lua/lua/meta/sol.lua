@@ -595,6 +595,8 @@
 ---@field h? number How high; 480 when left out.
 ---@field properties? table What the scene reads.
 ---@field morph? string The `Solium.morph.name` of the item it opens out of and goes back into.
+---@field keep? boolean Its scene stays loaded and drawn once it has closed, and opens again in the frame it is asked for. What it costs is the memory of its picture. Off when left out.
+---@field open? boolean `false` only makes the scene ready, as `keep` would leave it, and opens nothing: said as the configuration loads, the first opening is as quick as the rest. On when left out.
 
 ---@class sol.ClipboardOptions
 ---@field max_text? integer How many bytes of a text a scene takes, from the clipboard or a drag; 4194304 when left out.
@@ -608,8 +610,6 @@
 ---it (#128).
 ---@class sol.FocusModeOptions
 ---@field click? boolean Whether a press focuses the window it lands on.
----@field keep? boolean Its scene stays loaded and drawn once it has closed, and opens again in the frame it is asked for. What it costs is the memory of its picture. Off when left out.
----@field open? boolean `false` only makes the scene ready, as `keep` would leave it, and opens nothing: said as the configuration loads, the first opening is as quick as the rest. On when left out.
 ---@field follow? boolean Whether moving the pointer over a window focuses it.
 ---@field after_close? sol.AfterClose|sol.AfterClose[] Where the keyboard goes when the window that has it closes, tried in order until one finds a window on screen; `{}` leaves it on nothing. Left out: `{ "pointer", "topmost" }`. An unknown word is logged and skipped.
 ---@field clear_on_empty_click? boolean Whether a press on empty desktop or the wallpaper clears keyboard focus. A press on an external layer-shell bar or panel is outside this flag; if it declines keyboard focus, the previous window stays focused.
@@ -1224,6 +1224,7 @@ function sol.tray(options) end
 ---@field canGoPrevious boolean
 ---@field canSeek boolean
 ---@field canControl boolean
+---@field windows integer[] The ids of its windows, as `sol.windows()` has them: those of its process, of one that started it, or of its `desktopEntry`. None while it plays with no window.
 
 ---@class sol.MediaEvent
 ---@field what "added"|"changed"|"removed"|"active" `changed` covers a seek; `active` is another player, or none, becoming the one the keys reach.
@@ -1493,7 +1494,6 @@ function sol.auto_reload(options) end
 ---@return nil
 function sol.input(options) end
 
----logind's `Lock` and sleep requests: `config.lock`, which the shipped
 ---A pointer and a keyboard of their own for more people, and for programs:
 ---`config.seats`, which the shipped `init.lua` hands over. One it still names
 ---after a reload keeps its window.
@@ -1501,6 +1501,7 @@ function sol.input(options) end
 ---@return nil
 function sol.seats(options) end
 
+---logind's `Lock` and sleep requests: `config.lock`, which the shipped
 ---`init.lua` hands over.
 ---@param options? sol.LockOptions
 ---@return nil

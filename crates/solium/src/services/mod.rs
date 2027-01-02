@@ -52,6 +52,12 @@ pub(crate) fn settle(state: &mut Solium) {
 fn settle_media(state: &mut Solium) {
     let now = state.clock.now();
     state.services.media.settle(now);
+    let windows = if state.services.media.has_players() {
+        window_keys(state)
+    } else {
+        Vec::new()
+    };
+    state.services.media.tell_windows(windows);
     state.services.media.refresh_view();
     let events = std::mem::take(&mut state.services.media.events);
     let seen = state.services.media.seen(now);
@@ -124,7 +130,7 @@ fn settle_audio(state: &mut Solium) {
     // to match (#416): the walk is over every pane, and most of the time no
     // application is playing anything.
     let windows = if state.services.audio.has_streams() {
-        audio_windows(state)
+        window_keys(state)
     } else {
         Vec::new()
     };
@@ -144,8 +150,9 @@ fn settle_audio(state: &mut Solium) {
 }
 
 /// Every window with a client, its process and its application id, as
-/// the `window` rows gives them: what a playback stream is matched to (#416).
-fn audio_windows(state: &Solium) -> Vec<audio::model::WindowKey> {
+/// the `window` rows gives them: what a playback stream and a media player
+/// are matched to (#416).
+fn window_keys(state: &Solium) -> Vec<audio::model::WindowKey> {
     state
         .panes
         .iter()
