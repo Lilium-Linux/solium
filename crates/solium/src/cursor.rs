@@ -937,6 +937,11 @@ impl Pointer {
             }
     }
 
+    /// Whether a picture is drawn: not hidden by touch, and not by a client.
+    pub(crate) fn shown(&self) -> bool {
+        !self.hidden() && (self.chrome.is_some() || self.status != CursorImageStatus::Hidden)
+    }
+
     /// A finger went down on this pointer's seat.
     pub(crate) fn touched(&mut self) {
         self.last = Some(Used::Touch);

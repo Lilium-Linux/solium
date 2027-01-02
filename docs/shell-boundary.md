@@ -1666,6 +1666,8 @@ engine as every other scene and is given this
 - **`Solium.cursor`**, published once a frame for as long as a pointer scene
   is configured, and read the same in every scene: `shape`, the shape by its
   CSS cursor name (`default`, `text`, `pointer`, `ew-resize`, and so on);
+  `shown`, false while touch or a window hides the pointer
+  (`models::pointer::tests::a_hidden_pointer_is_published_as_not_shown`);
   `pressed`; `velocity`, a `point` in logical pixels a second over the last
   frame, zero once the pointer stops; `scale`, the scale of the monitor under
   the pointer; and `size`, the configured `cursor.size`

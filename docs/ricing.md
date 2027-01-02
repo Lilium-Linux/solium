@@ -2874,6 +2874,9 @@ It reads `Solium.cursor`. `shape` is the shape asked for, by its CSS cursor
 name: `default` over a titlebar, `text` over a text field, `ew-resize` on a
 window's left or right edge, and so on
 (`models::pointer::tests::a_named_shape_reaches_solium_cursor_shape`).
+`shown` is false while nothing is drawn for the pointer, because touch or a
+window has hidden it
+(`models::pointer::tests::a_hidden_pointer_is_published_as_not_shown`).
 `pressed` is whether a button is held, `velocity` how fast the pointer
 moved over the last frame in logical pixels a second along `x` and `y`,
 zero once it stops, `scale` the scale of the monitor it is on and `size` the
@@ -2976,7 +2979,7 @@ refresh, and while it is not (a window hiding it or drawing its own, or the
 screens off) the breath is still stepped a frame apart, every 16 ms
 (`qml::wake::tests::a_timer_beside_an_undrawn_animation_fires_with_no_frame_drawn`).
 To let it rest, bind the animation's `running:` to something the scene can
-see, such as `Solium.cursor.pressed`, the shape, or the velocity.
+see, such as `Solium.cursor.shown`, `pressed`, the shape, or the velocity.
 
 `MultiEffect` and `ShaderEffect` draw on the GPU path, which a session on the
 hardware uses by default (`dev/wirecheck`'s case 11 draws a pointer scene's

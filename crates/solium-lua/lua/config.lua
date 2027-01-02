@@ -379,7 +379,7 @@ local defaults = {
     --           for in ~/.config/solium/qml/ and then the shipped QML. It is
     --           drawn for every shape, ahead of any theme, and reads
     --           `Solium.cursor`: the shape asked for (`default`, `text`,
-    --           `pointer`, `ew-resize`...), `pressed`, `velocity`, `scale`
+    --           `pointer`, `ew-resize`...), `shown`, `pressed`, `velocity`, `scale`
     --           and `size`. It sets `Solium.cursor.hotspot` on its root, and
     --           is as big as its root says, so a glow can reach past `size`.
     --           It may animate. An X11 window's standard cursors (`left_ptr`,
