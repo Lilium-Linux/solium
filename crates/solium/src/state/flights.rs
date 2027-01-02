@@ -585,6 +585,14 @@ impl Solium {
         now: Duration,
     ) -> Option<crate::present::Frame> {
         let flight = self.flights.flying.get(&pane)?;
+        // Asked where it is going, one on its way out is the window it is
+        // about to be: the pointer a key takes along goes there, and not to
+        // the item the window has only just left.
+        // `tests::real_client::reflow_on_close::flights::a_window_on_its_way_out_is_headed_for_its_place`.
+        let ahead = now.saturating_sub(flight.last);
+        if flight.way.out && ahead >= super::workspaces::SETTLED / 2 {
+            return None;
+        }
         let body = flight.body(now);
         let mut frame = crate::present::Frame::real(Rectangle::default());
         frame.rect = body;

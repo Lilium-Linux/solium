@@ -401,6 +401,25 @@ fn a_minimized_window_goes_into_its_item() {
     });
 }
 
+/// **A window on its way out is headed for its place**, not for the item it
+/// has just left: that is where a key that brings it out takes the pointer.
+#[test]
+fn a_window_on_its_way_out_is_headed_for_its_place() {
+    crate::qml::qt_test::on_the_qt_thread(|| {
+        let mut scene = with_a_bar();
+        let pane = opened(&mut scene);
+        let desk = &mut scene.desk;
+        land(desk, pane, 60.0);
+        let rests = drawn(desk, pane).rect;
+        desk.state.minimize(pane);
+        land(desk, pane, 80.0);
+        desk.state.show_again(pane);
+        assert!(desk.state.flies(pane));
+        let headed = desk.state.headed_for(pane.get()).expect("it is there");
+        assert!(apart(headed, rests) < 0.5, "{headed:?} and not {rests:?}");
+    });
+}
+
 /// **A configuration's own way of putting a window away is not played over its
 /// flight**: nothing of it is left on the window as it comes out.
 #[test]
