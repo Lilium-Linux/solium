@@ -19,6 +19,7 @@ void SoliumKeyboardState::publish(const QJsonObject &next)
     }
     const bool caps = next.value(QStringLiteral("caps")).toBool();
     const bool num = next.value(QStringLiteral("num")).toBool();
+    const int modifiers = next.value(QStringLiteral("modifiers")).toInt();
     const bool shortcuts = next.value(QStringLiteral("shortcutsInhibited")).toBool();
     const qulonglong owner = next.value(QStringLiteral("shortcutsOwner")).toVariant().toULongLong();
 
@@ -27,6 +28,7 @@ void SoliumKeyboardState::publish(const QJsonObject &next)
     const bool layouts_moved = layouts != m_layouts;
     const bool caps_moved = caps != m_caps;
     const bool num_moved = num != m_num;
+    const bool modifiers_moved = modifiers != m_modifiers;
     const bool shortcuts_moved = shortcuts != m_shortcuts_inhibited || owner != m_shortcuts_owner;
     m_layout = layout;
     m_layout_name = name;
@@ -34,6 +36,7 @@ void SoliumKeyboardState::publish(const QJsonObject &next)
     m_layouts = layouts;
     m_caps = caps;
     m_num = num;
+    m_modifiers = modifiers;
     m_shortcuts_inhibited = shortcuts;
     m_shortcuts_owner = owner;
 
@@ -48,6 +51,9 @@ void SoliumKeyboardState::publish(const QJsonObject &next)
     }
     if (num_moved) {
         emit numChanged();
+    }
+    if (modifiers_moved) {
+        emit modifiersChanged();
     }
     if (shortcuts_moved) {
         emit shortcutsChanged();

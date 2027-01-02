@@ -1516,6 +1516,13 @@ keyboard every scene reads, a window's frame as much as a shell: `layout`
 which the layout, Caps Lock or Num Lock really changed, `what` being
 `"layout"`, `"caps"` or `"num"`, and never for ordinary typing
 (`models::keyboard::tests::the_keyboard_singleton_changes_once_for_a_layout_switch_and_a_caps_toggle`).
+`modifiers` is the modifiers held now, as Qt's `KeyboardModifiers`
+(`Keyboard.modifiers & Qt.AltModifier`), whatever holds the keyboard, so a
+window switcher opened by alt+tab reads Alt let go even when that happened
+before its scene took the keyboard and heard the release; it reads `0` while
+the session is locked, in every scene, so nothing on the desktop can time
+Shift at the password field
+(`models::keyboard::tests::the_keyboard_singleton_says_which_modifiers_are_held_and_none_while_locked`).
 Before the keymap is known, `layoutName` and `layoutShort` read `""`.
 It is published once a frame, beside the monitors. It has no row types of its
 own, so the one name it takes in `import Solium` is `Keyboard` itself, as
