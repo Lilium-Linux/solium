@@ -334,6 +334,9 @@ struct Client {
     /// request going out, so the only honest place to count is the end
     /// that receives them.
     closes: Vec<wayland_client::backend::ObjectId>,
+    /// Whether this client leaves a ping unanswered: one that is busy,
+    /// or hung, and has not read what it was sent (#231).
+    deaf: bool,
     /// The seat and its keyboard, bound so that a test can ask where
     /// typing *went* rather than where focus was set.
     ///
@@ -1072,7 +1075,25 @@ impl Dispatch<wl_surface::WlSurface, ()> for Client {
 }
 wayland_client::delegate_noop!(Client: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(Client: ignore wl_shm_pool::WlShmPool);
-wayland_client::delegate_noop!(Client: ignore xdg_wm_base::XdgWmBase);
+/// The client answers a ping, as every toolkit does for its application,
+/// unless a test has made it [`Client::deaf`]. The pong is what tells the
+/// compositor the close it sent ahead of the ping has been read (#231).
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Client {
+    fn event(
+        state: &mut Self,
+        wm_base: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        (): &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event
+            && !state.deaf
+        {
+            wm_base.pong(serial);
+        }
+    }
+}
 wayland_client::delegate_noop!(Client: ignore ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);
 
 /// See [`Client::blur_capabilities`].
@@ -16907,16 +16928,16 @@ fn a_dialog_whose_give_back_is_declined_does_not_lose_its_parent() {
 
     state.close_pane(pane);
     // Inside `CLOSING`, which is where a file chooser arrives and is
-    // the state `settle_refused` cannot see: the request has not gone
-    // out, so there is no `asked_at` for it to be due on.
+    // the state `settle_refused` cannot see: the fade has not landed,
+    // so there is no `asked_at` for it to be due on.
     state.clock.advance(Duration::from_millis(50));
     assert!(
         state
             .panes
             .get(pane)
             .is_some_and(|pane| pane.closing_at().is_some() && pane.asked_at().is_none()),
-        "the premise: the animation is playing and the request has not \
-         gone out, which is the only window in which this fault exists"
+        "the premise: the animation is playing and has not landed, \
+         which is the only window in which this fault exists"
     );
 
     // The busy frame. Nothing un-jams this, which is why it is taken
@@ -16938,7 +16959,8 @@ fn a_dialog_whose_give_back_is_declined_does_not_lose_its_parent() {
          it back, so nothing below is about a dialog for this window"
     );
 
-    // Past the deadline the request would go out on.
+    // Past the landing, where a close nobody has answered starts its
+    // grace.
     state
         .clock
         .advance(present::CLOSING + Duration::from_millis(10));
@@ -16953,10 +16975,12 @@ fn a_dialog_whose_give_back_is_declined_does_not_lose_its_parent() {
         &mut client,
     );
 
-    assert!(
-        client.closes.is_empty(),
+    // Once, as the fade began (#231): the request the dialog answers.
+    assert_eq!(
+        client.closes.len(),
+        1,
         "a client that answered a close with a dialog was asked to \
-         close anyway, on the frame its give-back was declined: the \
+         close again, on the frame its give-back was declined: the \
          parent is shut out from under its own prompt"
     );
     assert!(
@@ -16972,7 +16996,7 @@ fn a_dialog_whose_give_back_is_declined_does_not_lose_its_parent() {
     );
 
     // And it is a retry rather than one reprieve: another frame, and
-    // the request still does not go out.
+    // no second request goes out.
     state.clock.advance(Duration::from_millis(100));
     let later = state.clock.now();
     assert!(
@@ -16987,8 +17011,9 @@ fn a_dialog_whose_give_back_is_declined_does_not_lose_its_parent() {
         &mut queue,
         &mut client,
     );
-    assert!(
-        client.closes.is_empty(),
+    assert_eq!(
+        client.closes.len(),
+        1,
         "the reprieve lasts as long as the give-back is owed, rather \
          than for one frame"
     );

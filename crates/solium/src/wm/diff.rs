@@ -46,7 +46,7 @@ struct Views {
     apps: Option<Rc<Vec<crate::apps::Entry>>>,
     media: Option<crate::services::media::Seen>,
     /// By `Which`'s number.
-    system: [Option<Rc<crate::services::system::View>>; 6],
+    system: [Option<Rc<crate::services::system::View>>; crate::services::system::Which::ALL.len()],
 }
 
 /// Whether `now` is the view `then` was: the same shared value, not one

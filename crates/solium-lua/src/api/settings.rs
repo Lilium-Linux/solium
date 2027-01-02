@@ -254,6 +254,17 @@ pub(crate) fn register(lua: &Lua, sol: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
+    // How long a Wayland application asked to close has to answer before its
+    // window fades anyway, in milliseconds (#231): `config.close.patience`,
+    // handed over by `init.lua`, read as `pane_build` is.
+    // `tests::sol_close_patience_hands_the_wait_over`.
+    sol.set(
+        "close_patience",
+        lua.create_function(|lua, millis: Value| {
+            configure(lua, "close_patience", convert::wire_doc_of(&millis)?)
+        })?,
+    )?;
+
     // How one window's frame gives way to another style's (#234), as an
     // effect rule's `fade`: `config.pane_change`.
     // `tests::sol_pane_change_hands_over_how_a_window_changes_style`.

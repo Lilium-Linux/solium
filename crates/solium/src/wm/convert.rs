@@ -579,6 +579,10 @@ fn configure(
             .map(Command::PaneBuild)
             .into_iter()
             .collect(),
+        "close_patience" => settings::pane::close_patience(options)
+            .map(Command::ClosePatience)
+            .into_iter()
+            .collect(),
         "pane_change" => settings::pane::change(options)
             .map(Command::PaneChange)
             .into_iter()

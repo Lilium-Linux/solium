@@ -131,6 +131,11 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
+    /// Whether `pane` is a scene's own window, and no application's.
+    pub(crate) fn holds(&self, pane: crate::pane::PaneId) -> bool {
+        self.open.values().any(|window| window.pane == Some(pane))
+    }
+
     /// Let go of a window that has closed.
     pub(crate) fn forget(&mut self, name: &str) -> Option<Windowed> {
         let window = self.open.remove(name)?;

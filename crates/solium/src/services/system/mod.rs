@@ -227,7 +227,7 @@ impl Which {
 
 /// Every service's view: what a snapshot carries, cheap to copy.
 #[derive(Clone, Debug)]
-pub(crate) struct Views([Rc<View>; 7]);
+pub(crate) struct Views([Rc<View>; Which::ALL.len()]);
 
 impl Default for Views {
     fn default() -> Self {

@@ -12,7 +12,17 @@ use crate::script::doc::Doc;
 /// `pane_build`: a number of milliseconds, 0 or more. `None` when left out,
 /// or of the wrong kind, which the log names: what it was is kept.
 pub(crate) fn build_budget(millis: &Doc) -> Option<Duration> {
-    let budget = match millis {
+    time(millis, "pane_build")
+}
+
+/// `close_patience`: how long an application asked to close has to answer
+/// (#231), read as `pane_build` is.
+pub(crate) fn close_patience(millis: &Doc) -> Option<Duration> {
+    time(millis, "close_patience")
+}
+
+fn time(millis: &Doc, section: &str) -> Option<Duration> {
+    let time = match millis {
         Doc::Nil => return None,
         Doc::Int(whole) => u64::try_from(*whole).ok().map(Duration::from_millis),
         Doc::Num(part) if part.is_finite() && *part >= 0.0 => {
@@ -20,13 +30,14 @@ pub(crate) fn build_budget(millis: &Doc) -> Option<Duration> {
         }
         _ => None,
     };
-    if budget.is_none() {
+    if time.is_none() {
         tracing::warn!(
+            section,
             ?millis,
-            "pane_build is a number of milliseconds, 0 or more; keeping what it was"
+            "a number of milliseconds, 0 or more; keeping what it was"
         );
     }
-    budget
+    time
 }
 
 /// `pane_change`: `{ duration = <ms>, easing = "<curve>" }`, as an effect

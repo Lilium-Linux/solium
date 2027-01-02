@@ -294,12 +294,15 @@ fn a_flight_asks_for_no_picture_that_has_not_changed() {
 fn a_window_opened_again_as_it_closes_is_the_same_one() {
     crate::qml::qt_test::on_the_qt_thread(|| {
         let mut scene = with_a_bar();
+        // No application answers for it, so nothing waits for an answer.
+        scene.desk.state.close_patience = Duration::from_millis(100);
         let pane = opened(&mut scene);
         land(&mut scene.desk, pane, 60.0);
         scene.desk.state.close_window_scene("player");
         for _ in 0..10 {
             tick(&mut scene.desk, 4);
         }
+        assert!(scene.desk.state.flies(pane), "on its way back already");
         let before = drawn(&scene.desk, pane).rect;
         assert_eq!(opened(&mut scene), pane);
         assert!(apart(drawn(&scene.desk, pane).rect, before) < 60.0);

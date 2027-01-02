@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// `sol.close_patience` hands `config.close.patience` over as a duration,
+/// and a value that is no time at all changes nothing (#231).
+#[test]
+fn sol_close_patience_hands_the_wait_over() {
+    let patience = |source: &str| {
+        let (directory, mut scripts) = loaded("solium-script-test-patience", source);
+        let _ = std::fs::remove_dir_all(&directory);
+        scripts
+            .startup()
+            .commands
+            .into_iter()
+            .find_map(|command| match command {
+                Command::ClosePatience(patience) => Some(patience),
+                _ => None,
+            })
+    };
+    assert_eq!(
+        patience("sol.close_patience(100)"),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        patience("sol.close_patience(0)"),
+        Some(Duration::ZERO),
+        "none is a setting"
+    );
+    for source in ["-1", "'soon'", "nil"] {
+        assert_eq!(patience(&format!("sol.close_patience({source})")), None);
+    }
+}
+
 /// `sol.pane_build` hands `config.pane_build` over as a duration, whole
 /// or fractional milliseconds, and a value that is no time at all changes
 /// nothing (#226).

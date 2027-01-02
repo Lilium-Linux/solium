@@ -248,6 +248,9 @@ pub(crate) enum Command {
     /// How long a pass may spend building the frames of a new pane style:
     /// `config.pane_build` (#226).
     PaneBuild(Duration),
+    /// How long a Wayland application asked to close has to answer before
+    /// its window fades anyway: `config.close.patience` (#231).
+    ClosePatience(Duration),
     /// How one window's frame gives way to another style's:
     /// `config.pane_change` (#234); `None` at once.
     PaneChange(Option<crate::effect::rules::Fade>),

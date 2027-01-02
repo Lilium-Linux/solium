@@ -1089,6 +1089,7 @@ impl Solium {
                 Command::Morph(settings) => self.flights.settings = settings,
                 Command::Seats(asked) => self.declare_seats(asked),
                 Command::ClipboardMax(bytes) => self.exchange.max_text = bytes,
+                Command::ClosePatience(patience) => self.close_patience = patience,
                 Command::PaneValues(fields) => {
                     if self.decorations.merge_values(fields) {
                         self.redraw = true;
