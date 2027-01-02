@@ -4175,7 +4175,7 @@ pub(crate) mod tests {
             let item = scene.read_regions().expect("new");
             let picture = item.iter().find(|region| region.picture.is_some());
             let id = picture.expect("the card's picture").id;
-            scene.set_region_shown(id, Some(window));
+            scene.set_region_shown(id, crate::qml::region::Shown::At(window));
             frame(&mut scene);
             assert_eq!(frame(&mut scene), (10, 4), "resting, it is the item");
             assert_eq!(scene.get_int("instead"), 0);
@@ -4262,7 +4262,7 @@ pub(crate) mod tests {
             let picture = item.iter().find(|region| region.picture.is_some());
             let id = picture.expect("the card's picture").id;
             let window = Rectangle::new((200, 100).into(), (400, 300).into());
-            scene.set_region_shown(id, Some(window));
+            scene.set_region_shown(id, crate::qml::region::Shown::At(window));
 
             say(row(false));
             let mut clock = std::time::Duration::from_secs(300);

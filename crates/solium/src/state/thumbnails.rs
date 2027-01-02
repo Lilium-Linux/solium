@@ -6,6 +6,7 @@ use smithay::utils::{IsAlive as _, Logical, Rectangle, Size};
 
 use super::Solium;
 use crate::pane::PaneId;
+use crate::qml::region::Shown;
 use crate::scripted::SurfaceId;
 use crate::thumbnail::{Shower, Subject};
 
@@ -141,7 +142,9 @@ impl Solium {
                     let Some(subject) = &held.region.picture else {
                         continue;
                     };
-                    if self.region_at(id, output, held.region.id).is_some()
+                    // One lent to its scene may be drawn by another item of it,
+                    // and hidden itself.
+                    if (held.region.texture || self.region_at(id, output, held.region.id).is_some())
                         && self.pictured(subject).is_some()
                     {
                         shown.push(((id, monitor.clone(), held.region.id), subject.clone()));
@@ -186,12 +189,28 @@ impl Solium {
             return;
         }
         for (id, monitor, item, of) in told {
+            let region = self.regions.get(id, &monitor, item);
+            let closed = region.is_some_and(|region| self.closed(region));
             self.regions.set_pictured(id, &monitor, item, of);
+            let of = match of {
+                Some(place) => Shown::At(place),
+                None if closed => Shown::Closed,
+                None => Shown::Nothing,
+            };
             if let Some(surface) = self.surfaces.get_mut(id) {
                 surface.set_region_shown(&monitor, item, of);
             }
         }
         self.read_regions();
+    }
+
+    /// Whether what an item pictures is a window that is there no more.
+    /// `tests::real_client::thumbnails::an_item_hears_that_its_window_has_closed`.
+    pub(crate) fn closed(&self, region: &crate::qml::region::Region) -> bool {
+        matches!(
+            region.picture,
+            Some(Subject::Window(window)) if self.panes.by_script_id(window).is_none()
+        )
     }
 
     /// Settle which windows an item is drawn instead of this pass: those of
@@ -211,7 +230,11 @@ impl Solium {
                 if let Some(Subject::Window(id)) = held.region.picture
                     && held.region.instead
                     && held.pictured.is_some()
-                    && held.region.opacity > 0.0
+                    && if held.region.texture {
+                        self.lent.has(&Subject::Window(id))
+                    } else {
+                        held.region.opacity > 0.0
+                    }
                     && !instead.contains(&id)
                 {
                     instead.push(id);

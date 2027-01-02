@@ -3217,7 +3217,20 @@ extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigne
                                                   double width, double height)
 {
     if (scene != nullptr && scene->hosting != nullptr) {
-        solium_regions_shown(scene->hosting, id, shown != 0, QRectF(x, y, width, height));
+        solium_regions_shown(scene->hosting, id, shown, QRectF(x, y, width, height));
+    }
+}
+
+extern "C" void solium_qml_scene_set_region_texture(SoliumQmlScene *scene, unsigned int id,
+                                                    const SoliumLent *lent)
+{
+    if (lent == nullptr) {
+        return;
+    }
+    if (scene != nullptr && scene->hosting != nullptr) {
+        solium_regions_lent(scene->hosting, id, *lent);
+    } else if (lent->fence >= 0) {
+        ::close(lent->fence);
     }
 }
 
@@ -3242,9 +3255,11 @@ extern "C" int solium_qml_scene_render(SoliumQmlScene *scene)
     // per scene, which with a bar and a frame per window fills the journal with
     // warnings that look like errors and are not.
     scene->control->polishItems();
+    // Before the frame, as on the GPU below.
+    // `qml::region::tests::a_change_made_while_a_scene_is_drawn_is_drawn_next`.
+    scene->dirty = false;
     scene->control->sync();
     scene->control->render();
-    scene->dirty = false;
     return 1;
 }
 
@@ -3346,11 +3361,14 @@ extern "C" int solium_qml_scene_render_gpu(SoliumQmlScene *scene, int *fence_fd)
     // stops. Same five calls, one pair present in one path and absent in the
     // other, and neither is a copy of the other with a line missing.
     scene->control->polishItems();
+    // Before the frame and not after it: what asks for another one while this
+    // one is made, as a mesh of Qt Quick 3D that has changed does, is not in
+    // this one.
+    scene->dirty = false;
     scene->control->beginFrame();
     scene->control->sync();
     scene->control->render();
     scene->control->endFrame();
-    scene->dirty = false;
 
     *fence_fd = fence_after_render();
     return 1;

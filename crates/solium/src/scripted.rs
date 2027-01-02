@@ -800,7 +800,7 @@ impl Surface {
         &mut self,
         monitor: &str,
         item: u32,
-        of: Option<Rectangle<i32, Logical>>,
+        of: crate::qml::region::Shown,
     ) {
         #[cfg(test)]
         if let Some(stand) = self.stand.as_mut() {
@@ -809,6 +809,22 @@ impl Surface {
         }
         if let Some(instance) = self.instances.get_mut(monitor) {
             instance.set_region_shown(item, of);
+        }
+    }
+
+    /// Lend a `Thumbnail` of one instance its picture as a texture
+    /// (`crate::lent`).
+    pub(crate) fn set_region_texture(
+        &mut self,
+        monitor: &str,
+        item: u32,
+        buffer: &crate::qml::Target,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) {
+        if let Some(instance) = self.instances.get_mut(monitor)
+            && let Err(err) = instance.set_region_texture(item, buffer, fence)
+        {
+            tracing::warn!(%err, "a window could not be lent to a scene");
         }
     }
 
@@ -1042,7 +1058,7 @@ pub(crate) struct Stand {
     /// What its items were told of what is drawn behind them, in order.
     pub(crate) told: Vec<(u32, bool)>,
     /// What its `Thumbnail`s were told that they picture, in order.
-    pub(crate) shown: Vec<(u32, Option<Rectangle<i32, Logical>>)>,
+    pub(crate) shown: Vec<(u32, crate::qml::region::Shown)>,
     /// Whether it is a `DropArea` all over, and every drag it was told.
     pub(crate) takes_drop: bool,
     pub(crate) drags: Vec<(

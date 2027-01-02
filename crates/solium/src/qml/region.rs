@@ -25,6 +25,11 @@ mod ffi {
             id: c_uint,
             drawn: c_int,
         );
+        pub(super) fn solium_qml_scene_set_region_texture(
+            scene: *mut super::super::ffi::Scene,
+            id: c_uint,
+            lent: *const super::RawLent,
+        );
         pub(super) fn solium_qml_scene_set_region_shown(
             scene: *mut super::super::ffi::Scene,
             id: c_uint,
@@ -50,6 +55,7 @@ struct Raw {
     picture_card: f64,
     picture_instead: c_int,
     picture_covers: c_int,
+    picture_texture: c_int,
     picture_part: [f64; 4],
     width: f64,
     height: f64,
@@ -72,6 +78,7 @@ impl Raw {
         picture_card: 0.0,
         picture_instead: 0,
         picture_covers: 0,
+        picture_texture: 0,
         picture_part: [0.0; 4],
         width: 0.0,
         height: 0.0,
@@ -88,6 +95,31 @@ impl Raw {
 /// once more with room for all.
 /// `tests::a_scene_of_many_regions_is_read_whole`.
 const ROOM: usize = 16;
+
+/// What a `Thumbnail` is told of its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// There is none.
+    Nothing,
+    /// There is, of what is here in its scene.
+    At(Rectangle<i32, Logical>),
+    /// Its window has closed, and a scene that was lent the picture may keep
+    /// the last of it.
+    Closed,
+}
+
+/// `SoliumLent` in `region.h`.
+#[repr(C)]
+struct RawLent {
+    number: u64,
+    fd: c_int,
+    stride: c_int,
+    modifier: u64,
+    fourcc: c_uint,
+    width: c_int,
+    height: c_int,
+    fence: c_int,
+}
 
 /// One item of a hosted scene the compositor draws something for, in the
 /// scene's own logical pixels.
@@ -113,6 +145,11 @@ pub(crate) struct Region {
     pub(crate) instead: bool,
     /// Whether its picture keeps its own shape and covers it.
     pub(crate) covers: bool,
+    /// Whether its scene draws the picture, lent it as a texture
+    /// (`crate::lent`).
+    pub(crate) texture: bool,
+    /// Whether it has been lent one.
+    pub(crate) lent: bool,
     /// The part of what it pictures that it shows, in that one's logical
     /// pixels; `None` for all of it.
     pub(crate) part: Option<Rectangle<f64, Logical>>,
@@ -214,6 +251,8 @@ impl From<&Raw> for Region {
             card: raw.picture_card,
             instead: raw.picture_instead != 0,
             covers: raw.picture_covers != 0,
+            texture: raw.picture_texture != 0,
+            lent: raw.picture_texture == 2,
             part: Some(raw.picture_part)
                 .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
                 .map(|[x, y, w, h]| Rectangle::new((x, y).into(), (w, h).into())),
@@ -278,21 +317,53 @@ impl Scene {
     /// scene, or that it has no picture.
     /// `tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`.
     #[expect(unsafe_code, reason = "calling into the Qt host")]
-    pub(crate) fn set_region_shown(&mut self, id: u32, of: Option<Rectangle<i32, Logical>>) {
+    pub(crate) fn set_region_shown(&mut self, id: u32, of: Shown) {
         super::hosted::touched();
-        let place = of.unwrap_or_default();
+        let (shown, place) = match of {
+            Shown::Nothing => (0, Rectangle::default()),
+            Shown::At(place) => (1, place),
+            Shown::Closed => (2, Rectangle::default()),
+        };
         // SAFETY: the scene lives as long as `self`.
         unsafe {
             ffi::solium_qml_scene_set_region_shown(
                 self.scene,
                 id,
-                c_int::from(of.is_some()),
+                shown,
                 f64::from(place.loc.x),
                 f64::from(place.loc.y),
                 f64::from(place.size.w),
                 f64::from(place.size.h),
             );
         }
+    }
+
+    /// Lend a `Thumbnail { texture: true }` its picture: `buffer` as it is
+    /// once `fence` is signalled.
+    #[expect(unsafe_code, reason = "calling into the Qt host")]
+    pub(crate) fn set_region_texture(
+        &mut self,
+        id: u32,
+        buffer: &super::Target,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) -> anyhow::Result<()> {
+        use std::os::fd::IntoRawFd as _;
+        super::hosted::touched();
+        let (fd, stride, modifier, fourcc) = buffer.as_ffi()?;
+        let lent = RawLent {
+            number: buffer.id,
+            fd,
+            stride,
+            modifier,
+            fourcc,
+            width: buffer.width,
+            height: buffer.height,
+            fence: fence.map_or(-1, std::os::fd::OwnedFd::into_raw_fd),
+        };
+        // SAFETY: the scene lives as long as `self`; the host copies the
+        // plane's descriptor and takes the fence's.
+        unsafe { ffi::solium_qml_scene_set_region_texture(self.scene, id, &raw const lent) };
+        Ok(())
     }
 
     /// Say whether something is drawn behind a region's item
@@ -658,6 +729,52 @@ mod tests {
         });
     }
 
+    /// **A scene that cannot be lent a texture has the picture as before**:
+    /// drawn in software, an item asked to be one is a hole the compositor
+    /// draws through, and says it has no texture.
+    #[test]
+    fn a_thumbnail_asked_for_as_a_texture_says_so() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-texture",
+                r#"
+                property string told: picture.texture + " " + picture.ready + " " + picture.closed
+                Thumbnail { id: picture; window: 12; texture: true; width: 200; height: 100 }"#,
+            );
+            let read = scene.read_regions().expect("new");
+            let told = scene.get_string_for_test("told");
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!((read[0].texture, read[0].lent), (false, false));
+            assert_eq!(told, "true false false");
+        });
+    }
+
+    /// **What changes while a scene is drawn is in its next frame**, and not
+    /// left until something else changes.
+    #[test]
+    fn a_change_made_while_a_scene_is_drawn_is_drawn_next() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-during",
+                r##"
+                id: root
+                Rectangle { id: sheet; anchors.fill: parent; color: "#ff0000" }
+                Connections { target: root.Window.window
+                    function onAfterSynchronizing() { sheet.color = "#00ff00" } }"##,
+            );
+            let pixel = |scene: &mut crate::qml::Scene| {
+                let drawn = scene.render().expect("renders");
+                drawn.pixels[..4].to_vec()
+            };
+            let first = pixel(&mut scene);
+            let next = pixel(&mut scene);
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            assert_eq!((first, next), (vec![0, 0, 255, 255], vec![0, 255, 0, 255]));
+        });
+    }
+
     /// **A thumbnail is a hole in its scene while it is shown**: what the
     /// scene drew under it is taken out in its rounded shape and as far as it
     /// is opaque, its corner is left, what the scene draws over it stays, and
@@ -690,7 +807,7 @@ mod tests {
             let id = read[0].id;
             scene.set_region_shown(
                 id,
-                Some(smithay::utils::Rectangle::new(
+                super::Shown::At(smithay::utils::Rectangle::new(
                     (40, -30).into(),
                     (1600, 800).into(),
                 )),
@@ -707,7 +824,7 @@ mod tests {
             scene.set_bool("half", true);
             crate::qml::tick(now() + std::time::Duration::from_millis(48));
             let half = pixel(&mut scene, 100, 50);
-            scene.set_region_shown(id, None);
+            scene.set_region_shown(id, super::Shown::Nothing);
             crate::qml::tick(now() + std::time::Duration::from_millis(64));
             let after = pixel(&mut scene, 100, 50);
             drop(scene);

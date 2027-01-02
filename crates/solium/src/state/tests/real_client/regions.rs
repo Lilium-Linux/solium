@@ -22,6 +22,8 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         card: 0.0,
         instead: false,
         covers: false,
+        texture: false,
+        lent: false,
         part: None,
         size: (w, h).into(),
         corners: [

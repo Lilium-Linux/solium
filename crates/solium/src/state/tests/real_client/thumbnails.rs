@@ -2,7 +2,7 @@
 //! scene's items, as a pass asks for their pictures.
 
 use super::*;
-use crate::qml::region::Region;
+use crate::qml::region::{Region, Shown};
 use crate::scripted::SurfaceId;
 use crate::thumbnail::Subject;
 
@@ -19,6 +19,8 @@ fn item(id: u32, subject: Subject) -> Region {
         card: 0.0,
         instead: false,
         covers: false,
+        texture: false,
+        lent: false,
         part: None,
         size: (w, h).into(),
         corners: [
@@ -77,7 +79,10 @@ fn pass(fixture: &mut Fixture, on: &str, items: Vec<Region>) -> (SurfaceId, Vec<
     (
         id,
         told.into_iter()
-            .map(|(item, of)| (item, of.map(|place| (place.size.w, place.size.h))))
+            .map(|(item, of)| match of {
+                Shown::At(place) => (item, Some((place.size.w, place.size.h))),
+                Shown::Nothing | Shown::Closed => (item, None),
+            })
             .collect(),
     )
 }
@@ -307,6 +312,67 @@ fn a_window_an_item_is_there_instead_of_is_drawn_nowhere_else() {
         (false, false),
         "shown again, it is still the item"
     );
+}
+
+/// **An item that is a texture has its picture though it is not drawn**, as
+/// another draws it; **and its window goes only once it has it**, so there is
+/// no frame with neither.
+#[test]
+fn a_window_lent_to_a_scene_goes_once_the_scene_has_it() {
+    fx2_fixture!(fixture, "thumbnails-lent");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let lent = Region {
+        texture: true,
+        instead: true,
+        opacity: 0.0,
+        ..item(1, Subject::Window(window))
+    };
+    let (id, _) = pass(&mut fixture, &on, vec![lent.clone()]);
+    assert_eq!(
+        fixture.state.thumbnails_shown(),
+        [((id, on.clone(), 1), Subject::Window(window))]
+    );
+    fixture.state.stand_items_in();
+    assert_eq!(
+        itself(&fixture, window),
+        (true, true),
+        "nothing to draw yet"
+    );
+
+    fixture.state.lent.stand_in(Subject::Window(window));
+    pass(&mut fixture, &on, vec![lent]);
+    fixture.state.stand_items_in();
+    assert_eq!(itself(&fixture, window), (false, false));
+}
+
+/// **An item hears that its window has closed**, and not only that there is
+/// no picture, as there is none of a private one: a scene that was lent the
+/// picture keeps the last of it only for a window that closed.
+#[test]
+fn an_item_hears_that_its_window_has_closed() {
+    fx2_fixture!(fixture, "thumbnails-closed");
+    let on = monitor_of(&fixture);
+    let (pane, window) = one_window(&mut fixture);
+    let (toplevel, surface) = kept(&fixture, &window);
+    commit_buffer(&fixture.client, &fixture.qh, &surface, 640, 400);
+    pump_all(&mut fixture);
+    let items = vec![item(1, Subject::Window(pane.get()))];
+    let heard = |fixture: &mut Fixture| {
+        let (id, _) = pass(fixture, &on, items.clone());
+        let regions = &fixture.state.regions;
+        let told = regions.of(id, &on).first().map(|held| held.pictured);
+        (told.flatten().is_some(), fixture.state.closed(&items[0]))
+    };
+    assert_eq!(heard(&mut fixture), (true, false));
+    private(&mut fixture, pane.get(), true);
+    assert_eq!(heard(&mut fixture), (false, false), "private");
+    private(&mut fixture, pane.get(), false);
+    assert_eq!(heard(&mut fixture), (true, false));
+    toplevel.destroy();
+    pump_all(&mut fixture);
+    fixture.state.sync_panes();
+    assert_eq!(heard(&mut fixture), (false, true), "closed");
 }
 
 /// **A window an item is there instead of may have the keyboard**, as one that

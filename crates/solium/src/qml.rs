@@ -37,6 +37,7 @@ pub(crate) mod popout;
 pub(crate) mod region;
 pub(crate) mod renderer;
 mod target;
+pub(crate) use target::Target;
 pub(crate) mod wake;
 
 /// The largest a scene may be, per side.
@@ -401,6 +402,14 @@ static ALLOCATOR: OnceLock<GbmDevice<DrmDeviceFd>> = OnceLock::new();
 /// Hand the compositor's GBM device to the scenes. First caller wins.
 pub(crate) fn set_allocator(gbm: GbmDevice<DrmDeviceFd>) {
     let _ = ALLOCATOR.set(gbm);
+}
+
+/// A buffer the compositor draws into and a scene reads (`crate::lent`), or
+/// `None` where there are none.
+pub(crate) fn shared_buffer(width: i32, height: i32) -> Option<Target> {
+    target::allocate(allocator()?, width, height)
+        .inspect_err(|err| tracing::warn!(%err, "no buffer to lend a scene a window in"))
+        .ok()
 }
 
 /// The device scene buffers come from, or `None` on a backend that has none.

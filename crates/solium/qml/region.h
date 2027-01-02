@@ -39,6 +39,10 @@ struct SoliumQmlRegion
     int picture_instead;
     /* Whether it keeps its own shape and covers the item. */
     int picture_covers;
+    /* Whether the scene draws the picture itself, from a texture it is lent
+     * (`solium_qml_scene_set_region_texture`), and the compositor does not: 1
+     * while it has none, 2 once it has. */
+    int picture_texture;
     /* The part of what it pictures that it shows, in that one's logical
      * pixels: x, y, width, height; all of it when it has no size. */
     double picture_part[4];
@@ -82,6 +86,22 @@ extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigne
                                                   int shown, double x, double y, double width,
                                                   double height);
 
+/* Lend a region's item its picture as it is now: a buffer, by its plane, its
+ * number (a buffer lent again has the same), and a fence to wait on before it
+ * is read, or -1. The plane's descriptor is the caller's, the fence is taken.
+ * `qml::region::tests::a_thumbnail_asked_for_as_a_texture_says_so`. */
+struct SoliumLent
+{
+    unsigned long long number;
+    int fd, stride;
+    unsigned long long modifier;
+    unsigned int fourcc;
+    int width, height;
+    int fence;
+};
+extern "C" void solium_qml_scene_set_region_texture(SoliumQmlScene *scene, unsigned int id,
+                                                    const SoliumLent *lent);
+
 class QRectF;
 class SoliumAttached;
 struct SoliumHosting;
@@ -93,7 +113,8 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                         int cap);
 void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn);
 
-void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, const QRectF &place);
+void solium_regions_lent(SoliumHosting *hosting, unsigned int id, const SoliumLent &lent);
+void solium_regions_shown(SoliumHosting *hosting, unsigned int id, int shown, const QRectF &place);
 /* An item's corners: its `Solium.radius`, or its own `radius`. Top-left
  * first and clockwise. */
 void solium_region_radii(QQuickItem *item, double out[4]);

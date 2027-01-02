@@ -15,6 +15,8 @@
 #include <QtQml/qqml.h>
 #include <QtQuick/QQuickItem>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -344,6 +346,7 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                 region.picture_card = card_under(item);
                 region.picture_instead = thumbnail->isInstead() ? 1 : 0;
                 region.picture_covers = thumbnail->covers() ? 1 : 0;
+                region.picture_texture = !thumbnail->isLent() ? 0 : thumbnail->isReady() ? 2 : 1;
                 thumbnail->source().getRect(&region.picture_part[0], &region.picture_part[1],
                                             &region.picture_part[2], &region.picture_part[3]);
             }
@@ -365,12 +368,27 @@ void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn)
     }
 }
 
-void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, const QRectF &place)
+void solium_regions_lent(SoliumHosting *hosting, unsigned int id, const SoliumLent &lent)
 {
     for (SoliumAttached *each : std::as_const(hosting->regions)) {
         if (each->regionId() == id) {
             if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
-                thumbnail->setShown(shown, place);
+                thumbnail->lend(lent);
+                return;
+            }
+        }
+    }
+    if (lent.fence >= 0) {
+        ::close(lent.fence);
+    }
+}
+
+void solium_regions_shown(SoliumHosting *hosting, unsigned int id, int shown, const QRectF &place)
+{
+    for (SoliumAttached *each : std::as_const(hosting->regions)) {
+        if (each->regionId() == id) {
+            if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
+                thumbnail->setShown(shown == 1, place, shown == 2);
             }
             return;
         }

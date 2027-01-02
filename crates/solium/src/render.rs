@@ -2371,6 +2371,7 @@ impl Phases for Gpu<'_> {
         }
         *slots = prepared.slots;
         let _ = crate::offscreen::draw(state, renderer, jobs);
+        state.lend(renderer, &showing);
     }
 
     fn warps(&mut self, slots: &Slots) {
@@ -7788,7 +7789,10 @@ pub(crate) fn picture_elements(
     for held in state.regions.of(id, &monitor).iter().rev() {
         let region = &held.region;
         let Some(subject) = region.picture.as_ref().filter(|subject| {
-            held.pictured.is_some() && (all || matches!(subject, Subject::Window(_)))
+            // Its scene draws it.
+            !region.texture
+                && held.pictured.is_some()
+                && (all || matches!(subject, Subject::Window(_)))
         }) else {
             continue;
         };

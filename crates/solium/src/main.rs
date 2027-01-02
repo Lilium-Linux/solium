@@ -64,6 +64,7 @@ mod keyed;
 mod keymap;
 mod launch;
 mod layer;
+mod lent;
 mod lock;
 mod lock_auth;
 mod lock_scene;

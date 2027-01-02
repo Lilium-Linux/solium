@@ -570,6 +570,7 @@ Repeater {
 | `fit` | `"stretch"`, or `"cover"`: in its own proportions, from its top, whatever shape the item has (`thumbnail::tests::a_picture_that_covers_its_item_keeps_its_shape`) |
 | `instead` | the item *is* the window: see [below](#window-card) |
 | `source` | the part of the window the item shows, in the window's own logical pixels; all of it when not given |
+| `texture` | the scene draws the window itself, on anything: see [below](#window-material) |
 
 It is an item like any other: turned, scaled, clipped and faded, over what the
 scene draws before it and under what it draws after it. The compositor draws
@@ -592,11 +593,80 @@ pictures, which would otherwise hold themselves.
 What a picture does not have: the glass or blur behind a translucent window in
 a picture of that window alone, where `color` is, and the materials of other
 scenes in a picture of a monitor. A `ShaderEffect` or a `layer` over the item
-sees the hole and not the picture. On a card, a `Rectangle` of one colour the
+sees the hole and not the picture, unless it is a [`texture`](#window-material).
+On a card, a `Rectangle` of one colour the
 item is in, nothing of the desktop shows through the edge of the picture or
 through one whose own `opacity` is below 1
 (`thumbnail::tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`);
 over anything else the scene draws under it, a little does.
+
+<a id="window-material"></a>
+### A window to draw on anything
+
+With `texture: true` a `Thumbnail` is a texture of its scene, with the live
+window in it. Whatever Qt can draw with a texture, it can draw with a window: a
+`ShaderEffect`, a `layer.effect`, an `Image`'s place in a particle system, a
+mesh of your own, a room in Qt Quick 3D. With `instead: true` beside it that is
+the window, and there is no other on the screen. So a motion nothing here has
+thought of is a scene:
+
+```qml
+property real t: 0    // 0 the window where it is, 1 wherever you take it
+Behavior on t { SpringAnimation { spring: 3; damping: 0.4 } }
+
+Thumbnail {
+    id: live
+    window: scene.held
+    visible: false        // what is made of it is seen, and not the item
+    texture: true
+    instead: true
+}
+ShaderEffect {
+    x: live.place.x; y: live.place.y
+    width: live.place.width; height: live.place.height
+    visible: live.ready
+    property var source: live
+    property real t: scene.t
+    fragmentShader: "wave.frag.qsb"
+}
+```
+
+and in three dimensions, `Texture { sourceItem: live }` in any material.
+[examples/window-material](https://github.com/Lilium-Linux/solium/tree/stage/examples/window-material)
+is a whole one: a window that rolls up into a ball, is turned in the hand and
+opens again, in one QML file and two short shaders. A `CustomMaterial` takes its
+shaders as they are written; a `ShaderEffect` wants them made ready once, with
+`qsb --glsl "300 es,330" --hlsl 50 --msl 12 -o wave.frag.qsb wave.frag`.
+
+What makes one good is what goes wrong in it, and that is the same for all:
+
+- **The start and the end are the window.** At `t` 0 draw it at `place`, where it
+  is in the scene, pixel for pixel. The window goes from the desktop once the
+  scene has the texture and not before, and is back in the frame the item no
+  longer pictures it or is not `instead`
+  (`state::tests::real_client::thumbnails::a_window_lent_to_a_scene_goes_once_the_scene_has_it`).
+  Show what you draw by `ready`, which is that same frame.
+- **One number, and nothing waits for it.** A motion that is a function of `t`
+  is turned round, caught by a hand or sent elsewhere at any moment, by changing
+  where `t` is going. Two animations one after another are not.
+- **The window changes meanwhile.** It goes on drawing, and the texture with it. It
+  may take another size: `place` is where and how large it is now, so lay out by
+  it and not by what it was at the start.
+- **It may close meanwhile.** Then `closed` is true, `shown` is false, and the
+  last picture stays for you to end with, until the item is given another
+  window, is no `texture` any more or goes. A window that became private, or the
+  lock, leaves none
+  (`state::tests::real_client::thumbnails::an_item_hears_that_its_window_has_closed`).
+- **It may have no texture.** A scene drawn without a GPU is lent none: `ready`
+  stays false, the window stays where it is, and an item that is `visible`
+  shows it as any other `Thumbnail` does
+  (`qml::region::tests::a_thumbnail_asked_for_as_a_texture_says_so`).
+
+What it costs: the window is copied once in a frame it drew in, and never
+otherwise, and the scene is drawn again for it, which a `Thumbnail` without
+`texture` does not ask. The scene has the window as it was a frame ago. So for a
+picture in a rectangle, leave `texture` out. The item takes no input for the
+window: a press on what you draw is your scene's.
 
 <a id="window-card"></a>
 ### An item that is a window

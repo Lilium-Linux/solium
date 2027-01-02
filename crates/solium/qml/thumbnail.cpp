@@ -6,12 +6,21 @@
 #include "rounded.h"
 
 #include <QtGui/QOpenGLContext>
+#include <QtGui/QOpenGLFunctions>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtQml/qqml.h>
 #include <QtQuick/QQuickWindow>
+#include <QtCore/QRunnable>
+#include <QtQuick/QSGImageNode>
 #include <QtQuick/QSGRenderNode>
 #include <QtQuick/QSGRendererInterface>
+#include <QtQuick/QSGTexture>
+#include <QtQuick/QSGTextureProvider>
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cmath>
@@ -119,6 +128,286 @@ SoliumAttached *attached(QObject *item)
 
 } // namespace
 
+/* What an item is lent, in Qt's own context: the few buffers the compositor
+ * draws the picture into in turn, each imported once, and the one it is in
+ * now. It lives with the scene graph and is used only while a scene is drawn,
+ * when Qt's context is the current one. */
+class SoliumLentProvider : public QSGTextureProvider
+{
+public:
+    ~SoliumLentProvider() override
+    {
+        for (const Held &each : std::as_const(m_held)) {
+            release(each);
+        }
+    }
+
+    QSGTexture *texture() const override
+    {
+        return m_held.isEmpty() ? nullptr : m_held.last().texture;
+    }
+
+    /* Read what is lent, and close what came with it. */
+    void take(QQuickWindow *window, SoliumLent &lent)
+    {
+        if (lent.fd < 0) {
+            return;
+        }
+        const EGLDisplay display = eglGetCurrentDisplay();
+        QOpenGLContext *context = QOpenGLContext::currentContext();
+        if (display == EGL_NO_DISPLAY || context == nullptr) {
+            return; /* Not now: it is still lent the next time. */
+        }
+        wait(display, lent.fence);
+        lent.fence = -1;
+        const auto known = std::find_if(m_held.begin(), m_held.end(), [&](const Held &each) {
+            return each.number == lent.number;
+        });
+        if (known != m_held.end()) {
+            const Held held = *known;
+            m_held.erase(known);
+            m_held.append(held);
+        } else if (Held held = import(window, context, display, lent); held.texture != nullptr) {
+            m_held.append(held);
+            /* The compositor has no more than two at once. */
+            while (m_held.size() > 2) {
+                release(m_held.takeFirst());
+            }
+        }
+        ::close(lent.fd);
+        lent.fd = -1;
+        emit textureChanged();
+    }
+
+private:
+    struct Held
+    {
+        unsigned long long number = 0;
+        EGLDisplay display = EGL_NO_DISPLAY;
+        EGLImageKHR image = EGL_NO_IMAGE_KHR;
+        GLuint name = 0;
+        QSGTexture *texture = nullptr;
+    };
+
+    template<typename F> static F entry(const char *name)
+    {
+        return reinterpret_cast<F>(eglGetProcAddress(name));
+    }
+
+    /* On the GPU where it can be, as the picture is drawn by another context. */
+    static void wait(EGLDisplay display, int fence)
+    {
+        if (fence < 0) {
+            return;
+        }
+        static const auto create = entry<PFNEGLCREATESYNCKHRPROC>("eglCreateSyncKHR");
+        static const auto wait_for = entry<PFNEGLWAITSYNCKHRPROC>("eglWaitSyncKHR");
+        static const auto destroy = entry<PFNEGLDESTROYSYNCKHRPROC>("eglDestroySyncKHR");
+        const EGLint attribs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fence, EGL_NONE};
+        const EGLSyncKHR sync = create != nullptr && wait_for != nullptr && destroy != nullptr
+            ? create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attribs)
+            : EGL_NO_SYNC_KHR;
+        if (sync == EGL_NO_SYNC_KHR) {
+            ::close(fence); /* The sync takes it, and there is none. */
+            return;
+        }
+        wait_for(display, sync, 0);
+        destroy(display, sync);
+    }
+
+    static Held import(QQuickWindow *window, QOpenGLContext *context, EGLDisplay display,
+                       const SoliumLent &lent)
+    {
+        using Target = void (*)(GLenum, EGLImageKHR);
+        static const auto create = entry<PFNEGLCREATEIMAGEKHRPROC>("eglCreateImageKHR");
+        static const auto target = entry<Target>("glEGLImageTargetTexture2DOES");
+        constexpr unsigned long long unknown = 0x00ffffffffffffffULL;
+        EGLint attribs[] = {
+            EGL_WIDTH, lent.width,
+            EGL_HEIGHT, lent.height,
+            EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(lent.fourcc),
+            EGL_DMA_BUF_PLANE0_FD_EXT, lent.fd,
+            EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+            EGL_DMA_BUF_PLANE0_PITCH_EXT, lent.stride,
+            EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, static_cast<EGLint>(lent.modifier & 0xffffffffULL),
+            EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, static_cast<EGLint>(lent.modifier >> 32),
+            EGL_NONE,
+        };
+        if (lent.modifier == unknown) {
+            attribs[12] = EGL_NONE;
+        }
+        Held held;
+        if (create == nullptr || target == nullptr) {
+            return held;
+        }
+        held.number = lent.number;
+        held.display = display;
+        held.image = create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
+        if (held.image == EGL_NO_IMAGE_KHR) {
+            qWarning("Thumbnail: the picture could not be imported: 0x%x", eglGetError());
+            return held;
+        }
+        QOpenGLFunctions *gl = context->functions();
+        gl->glGenTextures(1, &held.name);
+        gl->glBindTexture(GL_TEXTURE_2D, held.name);
+        target(GL_TEXTURE_2D, held.image);
+        for (const auto &[name, value] : {std::pair{GL_TEXTURE_MIN_FILTER, GL_LINEAR},
+                                          std::pair{GL_TEXTURE_MAG_FILTER, GL_LINEAR},
+                                          std::pair{GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE},
+                                          std::pair{GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE}}) {
+            gl->glTexParameteri(GL_TEXTURE_2D, name, value);
+        }
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        held.texture = QNativeInterface::QSGOpenGLTexture::fromNative(
+            held.name, window, QSize(lent.width, lent.height),
+            QQuickWindow::TextureHasAlphaChannel);
+        if (held.texture != nullptr) {
+            held.texture->setFiltering(QSGTexture::Linear);
+        } else {
+            release(held);
+        }
+        return held;
+    }
+
+    static void release(const Held &held)
+    {
+        static const auto destroy = entry<PFNEGLDESTROYIMAGEKHRPROC>("eglDestroyImageKHR");
+        delete held.texture;
+        if (QOpenGLContext *context = QOpenGLContext::currentContext();
+            context != nullptr && held.name != 0) {
+            context->functions()->glDeleteTextures(1, &held.name);
+        }
+        if (destroy != nullptr && held.image != EGL_NO_IMAGE_KHR) {
+            destroy(held.display, held.image);
+        }
+    }
+
+    QList<Held> m_held;
+};
+
+namespace {
+
+/* Lets go of it where the scene graph is at hand. */
+class LetGo : public QRunnable
+{
+public:
+    explicit LetGo(SoliumLentProvider *provider) : m_provider(provider) {}
+    void run() override { delete m_provider; }
+
+private:
+    SoliumLentProvider *m_provider;
+};
+
+} // namespace
+
+SoliumThumbnail::~SoliumThumbnail()
+{
+    m_ready = m_closed = false;
+    drop();
+}
+
+/* Without a picture: what was lent and not read is closed, and what was read
+ * is let go of when the scene is next drawn. */
+void SoliumThumbnail::drop()
+{
+    for (int *each : {&m_lent.fd, &m_lent.fence}) {
+        if (*each >= 0) {
+            ::close(*each);
+        }
+        *each = -1;
+    }
+    if (m_ready || m_closed) {
+        m_ready = m_closed = false;
+        /* Read again, as it is to be lent it anew. */
+        if (SoliumAttached *own = attached(this)) {
+            own->readAgain();
+        }
+        emit readyChanged();
+    }
+    if (m_provider == nullptr) {
+        return;
+    }
+    if (QQuickWindow *window = QQuickItem::window()) {
+        window->scheduleRenderJob(new LetGo(m_provider), QQuickWindow::BeforeSynchronizingStage);
+    } else {
+        m_provider->deleteLater();
+    }
+    m_provider = nullptr;
+}
+
+void SoliumThumbnail::releaseResources()
+{
+    drop();
+}
+
+void SoliumThumbnail::setTexture(bool texture)
+{
+    if (texture != m_texture) {
+        m_texture = texture;
+        if (!texture) {
+            drop();
+        }
+        if (SoliumAttached *own = attached(this)) {
+            own->readAgain();
+        }
+        update();
+        emit textureChanged();
+    }
+}
+
+bool SoliumThumbnail::isLent() const
+{
+    return m_texture && QQuickItem::window() != nullptr
+        && QQuickItem::window()->rendererInterface()->graphicsApi()
+            == QSGRendererInterface::OpenGL;
+}
+
+void SoliumThumbnail::lend(const SoliumLent &lent)
+{
+    for (const int each : {m_lent.fd, m_lent.fence}) {
+        if (each >= 0) {
+            ::close(each);
+        }
+    }
+    m_lent = lent;
+    m_lent.fd = ::dup(lent.fd);
+    update();
+    if (!m_ready) {
+        m_ready = true;
+        if (SoliumAttached *own = attached(this)) {
+            own->readAgain();
+        }
+        emit readyChanged();
+    }
+    /* One that is not drawn itself is not asked for its node, and what draws
+     * it asks for its texture only when told. */
+    if (m_provider != nullptr) {
+        emit m_provider->textureChanged();
+    }
+}
+
+bool SoliumThumbnail::isTextureProvider() const
+{
+    return m_texture || QQuickItem::isTextureProvider();
+}
+
+SoliumLentProvider *SoliumThumbnail::provider() const
+{
+    if (m_provider == nullptr) {
+        m_provider = new SoliumLentProvider;
+    }
+    /* The one place it is read, whoever asks first in this frame. */
+    m_provider->take(QQuickItem::window(), const_cast<SoliumThumbnail *>(this)->m_lent);
+    return m_provider;
+}
+
+QSGTextureProvider *SoliumThumbnail::textureProvider() const
+{
+    /* Under a `layer` it is the layer's, which has this item in it. */
+    return QQuickItem::isTextureProvider() || !m_texture ? QQuickItem::textureProvider()
+                                                         : provider();
+}
+
 SoliumThumbnail::SoliumThumbnail(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
@@ -137,6 +426,7 @@ void SoliumThumbnail::setSource(const QRectF &source)
 {
     if (source != m_source) {
         m_source = source;
+        update();
         again();
         emit partChanged();
     }
@@ -165,6 +455,7 @@ void SoliumThumbnail::setWindowId(int window)
 {
     if (window != m_window) {
         m_window = window;
+        drop();
         say();
         emit subjectChanged();
     }
@@ -233,8 +524,16 @@ void SoliumThumbnail::setInstead(bool instead)
     }
 }
 
-void SoliumThumbnail::setShown(bool shown, const QRectF &place)
+void SoliumThumbnail::setShown(bool shown, const QRectF &place, bool closed)
 {
+    if (!shown && closed && m_ready && isLent()) {
+        /* As it was, where it was, for as long as the scene wants it. */
+        m_shown = false;
+        m_closed = true;
+        emit shownChanged();
+        emit readyChanged();
+        return;
+    }
     if (place != m_place) {
         m_place = place;
         setImplicitSize(place.width(), place.height());
@@ -242,6 +541,9 @@ void SoliumThumbnail::setShown(bool shown, const QRectF &place)
     }
     if (shown != m_shown) {
         m_shown = shown;
+        if (!shown) {
+            drop();
+        }
         update();
         emit shownChanged();
     }
@@ -277,6 +579,40 @@ void SoliumThumbnail::geometryChange(const QRectF &now, const QRectF &before)
 
 QSGNode *SoliumThumbnail::updatePaintNode(QSGNode *node, UpdatePaintNodeData *)
 {
+    auto *image = dynamic_cast<QSGImageNode *>(node);
+    if (isLent()) {
+        QSGTexture *texture = provider()->texture();
+        if ((!m_shown && !m_closed) || texture == nullptr || width() <= 0.0 || height() <= 0.0) {
+            delete node;
+            return nullptr;
+        }
+        if (image == nullptr) {
+            delete node;
+            image = QQuickItem::window()->createImageNode();
+            image->setFiltering(QSGTexture::Linear);
+        }
+        const QSizeF all = texture->textureSize();
+        const QSizeF of = m_place.size();
+        QRectF part(QPointF(0.0, 0.0), all);
+        if (!m_source.isEmpty() && !of.isEmpty()) {
+            const qreal x = all.width() / of.width(), y = all.height() / of.height();
+            part = QRectF(m_source.x() * x, m_source.y() * y, m_source.width() * x,
+                          m_source.height() * y);
+        } else if (m_covers) {
+            const qreal most = std::max(width() / all.width(), height() / all.height());
+            const QSizeF seen(width() / most, height() / most);
+            part = QRectF(QPointF((all.width() - seen.width()) / 2.0, 0.0), seen);
+        }
+        image->setTexture(texture);
+        image->setSourceRect(part);
+        image->setRect(QRectF(0.0, 0.0, width(), height()));
+        image->markDirty(QSGNode::DirtyMaterial);
+        return image;
+    }
+    if (image != nullptr) {
+        delete node;
+        node = nullptr;
+    }
     auto *hole = static_cast<HoleNode *>(node);
     if (!m_shown || width() <= 0.0 || height() <= 0.0) {
         delete hole;

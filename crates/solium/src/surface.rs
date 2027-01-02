@@ -508,8 +508,18 @@ impl ShellSurface {
     }
 
     /// Tell a `Thumbnail` how large what it pictures is, or that it has none.
-    pub(crate) fn set_region_shown(&mut self, item: u32, of: Option<Rectangle<i32, Logical>>) {
+    pub(crate) fn set_region_shown(&mut self, item: u32, of: crate::qml::region::Shown) {
         self.scene.set_region_shown(item, of);
+    }
+
+    /// Lend a `Thumbnail` its picture as a texture.
+    pub(crate) fn set_region_texture(
+        &mut self,
+        item: u32,
+        buffer: &crate::qml::Target,
+        fence: Option<std::os::fd::OwnedFd>,
+    ) -> anyhow::Result<()> {
+        self.scene.set_region_texture(item, buffer, fence)
     }
 
     /// How high it is drawn over the others of its monitor, and its place on

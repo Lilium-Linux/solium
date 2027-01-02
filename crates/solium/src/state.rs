@@ -1062,6 +1062,8 @@ pub(crate) struct Solium {
     pub(crate) parts: crate::bend::Parts,
     /// What the scenes' `Thumbnail`s show.
     pub(crate) thumbnails: crate::thumbnail::Thumbnails,
+    /// Those that are lent to scenes as textures.
+    pub(crate) lent: crate::lent::Lent,
     /// Every memo: a T2 chain's backdrop-only prefix, run once per monitor,
     /// cut and prefix result and read by every place whose chain begins the
     /// same way (Ruling F30). Held outside the pool's free-list budget,
@@ -1787,6 +1789,7 @@ impl Solium {
             scene_captures: crate::keyed::Scenes::default(),
             parts: crate::bend::Parts::default(),
             thumbnails: crate::thumbnail::Thumbnails::default(),
+            lent: crate::lent::Lent::default(),
             private: std::collections::HashSet::new(),
             memos: crate::effect::memo::Memos::default(),
             warm: {
