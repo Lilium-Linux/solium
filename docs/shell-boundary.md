@@ -1104,7 +1104,11 @@ what it is in has its glass with it
 Its corners are the item's own `radius`, or its `topLeftRadius` and the rest;
 `Solium.radius`, a number or a list of four (top-left, top-right,
 bottom-right, bottom-left), says them for an item that has none
-(`qml::region::tests::an_items_radius_is_its_regions`). A param bound to
+(`qml::region::tests::an_items_radius_is_its_regions`). Materials that
+lie over each other are drawn as their items are painted, by `z` and then as
+declared, whichever was made first
+(`qml::region::tests::regions_are_read_in_the_order_their_items_are_painted`).
+A param bound to
 something that animates costs the effect's run and nothing else: no file is
 read and no shader compiled
 (`state::tests::real_client::regions::a_material_whose_param_moves_keeps_its_slot`).

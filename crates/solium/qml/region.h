@@ -65,12 +65,13 @@ struct SoliumQmlRegion
 };
 
 /* The scene's regions: polish it and write at most `cap` to `out`, in the
- * order each first was one, when the scene changed since the last read;
+ * order their items are painted in, when the scene changed since the last read;
  * return how many it has, which may be more than `cap`: ask again with room,
  * and `again` true, which reads whether or not anything changed. -1 when
  * nothing changed, for a scene with none that had none, and for one that is
  * not hosted or is not drawn.
- * `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`. */
+ * `qml::region::tests::a_still_scene_is_not_asked_for_its_regions`,
+ * `qml::region::tests::regions_are_read_in_the_order_their_items_are_painted`. */
 extern "C" int solium_qml_scene_read_regions(SoliumQmlScene *scene, SoliumQmlRegion *out, int cap,
                                              int again);
 /* Say whether something is drawn behind the region's item:

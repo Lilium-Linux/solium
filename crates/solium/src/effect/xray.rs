@@ -42,18 +42,22 @@ pub(crate) enum Cut {
     Beneath(u64),
 }
 
-/// The number a live cut names its part by.
+/// The number a live cut names its part by: `over`, for an item of a scene,
+/// is the topmost picture the scene paints under it
+/// (`state::regions::Regions::picture_under`).
 /// `tests::a_live_cut_names_its_part_and_lets_it_go_with_its_cut`.
-pub(crate) fn owner_key(owner: &crate::effect::plan::Owner) -> u64 {
+pub(crate) fn owner_key(owner: &crate::effect::plan::Owner, over: Option<u32>) -> u64 {
     use crate::effect::plan::Owner;
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Every item of one scene reads what is below the scene, one cut for all.
+    // Every item of one scene reads what is below the scene, one cut for all
+    // that have the same pictures of it beneath them.
     // `tests::every_item_of_a_scene_reads_one_live_cut`.
     match owner {
         Owner::Region(id, monitor, _) => Owner::Surface(*id, monitor.clone()).hash(&mut hasher),
         _ => owner.hash(&mut hasher),
     }
+    over.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -321,8 +325,8 @@ pub(crate) fn beneath(
             (Stacked::Layer(surface, _), Whose::LayerShell(object)) => {
                 found = surface.wl_surface().id() == *object;
             }
-            // An item's backdrop is its whole scene's: none of the scene is
-            // below another part of it.
+            // An item's backdrop is its whole scene's: of the scene only its
+            // pictures are below another part of it (`offscreen::xray_job`).
             (Stacked::Surface(id, ..), Whose::Surface(own, on) | Whose::Region(own, on, _)) => {
                 found = id == *own && on == monitor;
             }
@@ -372,7 +376,9 @@ impl Xrays {
     /// `tests::a_live_cut_names_its_part_and_lets_it_go_with_its_cut`.
     pub(crate) fn name_beneath(&mut self, cut: Cut, owner: &crate::effect::plan::Owner) {
         if let Cut::Beneath(key) = cut {
-            self.beneath.entry(key).or_insert_with(|| owner.clone());
+            // The latest: an item that wanted it before may since be painted
+            // over something else.
+            self.beneath.insert(key, owner.clone());
         }
     }
 
@@ -847,16 +853,27 @@ mod tests {
     }
 
     /// **Every item of a scene reads one live cut**: what is below its scene,
-    /// so a desktop of glass cards draws what is under them once.
+    /// so a desktop of glass cards draws what is under them once. One over a
+    /// picture of its scene reads another, with the picture in it.
     #[test]
     fn every_item_of_a_scene_reads_one_live_cut() {
         use crate::effect::plan::Owner;
         let shell = crate::scripted::SurfaceId::from_raw(3);
-        let item = |on: &str, item| super::owner_key(&Owner::Region(shell, on.to_owned(), item));
+        let item =
+            |on: &str, item| super::owner_key(&Owner::Region(shell, on.to_owned(), item), None);
         assert_eq!(item("DP-1", 1), item("DP-1", 2));
+        let over = |item, picture| {
+            super::owner_key(
+                &Owner::Region(shell, "DP-1".to_owned(), item),
+                Some(picture),
+            )
+        };
+        assert_eq!(over(1, 7), over(2, 7), "over the same picture");
+        assert_ne!(over(1, 7), over(1, 8));
+        assert_ne!(over(1, 7), item("DP-1", 1));
         assert_eq!(
             item("DP-1", 1),
-            super::owner_key(&Owner::Surface(shell, "DP-1".to_owned()))
+            super::owner_key(&Owner::Surface(shell, "DP-1".to_owned()), None)
         );
         assert_ne!(item("DP-1", 1), item("DP-2", 1));
     }
@@ -868,8 +885,12 @@ mod tests {
     fn a_live_cut_names_its_part_and_lets_it_go_with_its_cut() {
         use crate::effect::plan::{Owner, PaneSlot};
         let owner = Owner::Pane(crate::pane::PaneId::from_raw(7), PaneSlot::Client);
-        let key = super::owner_key(&owner);
-        assert_eq!(key, super::owner_key(&owner.clone()), "one part, one name");
+        let key = super::owner_key(&owner, None);
+        assert_eq!(
+            key,
+            super::owner_key(&owner.clone(), None),
+            "one part, one name"
+        );
         let cut = Cut::Beneath(key);
         let mut xrays = Xrays::default();
         xrays.name_beneath(cut, &owner);
