@@ -456,8 +456,8 @@ mod tests {
         on_the_qt_thread(|| {
             let mut two = Two::with(
                 "solium-morph-material",
-                "",
-                r#"Solium.material: "glass"
+                "Solium.smoothing: 0.2",
+                r#"Solium.material: "glass"; Solium.smoothing: 0.8
                 Item { x: 50; y: 25; width: 100; height: 50; Solium.region: "inner" }"#,
             );
             let read = |two: &mut Two| {
@@ -502,6 +502,12 @@ mod tests {
             assert!((x - (20.0 + 160.0 * here)).abs() < 1e-6, "{between:?}");
             assert!((card.opacity - here).abs() < 1e-9);
             assert!((card.radii.top_left - 30.0 * here).abs() < 1e-6);
+            assert!((sets_out.smoothing - 0.2).abs() < 1e-9, "{sets_out:?}");
+            assert!(
+                (card.smoothing - (0.2 + 0.6 * here)).abs() < 1e-6,
+                "{card:?}"
+            );
+            assert!((landed.smoothing - 0.8).abs() < 1e-9, "{landed:?}");
             let (inner_x, _, inner_w, _) = corner(&inner);
             assert!((inner_w - w / 2.0).abs() < 1e-6 && (inner_x - (x + w / 4.0)).abs() < 1e-6);
             assert_eq!(corner(&landed), (180.0, 80.0, 200.0, 100.0));

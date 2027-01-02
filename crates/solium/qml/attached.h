@@ -429,6 +429,10 @@ class SoliumAttached : public QObject
     Q_PROPERTY(QString region READ region WRITE setRegion NOTIFY regionChanged)
     Q_PROPERTY(QVariant material READ material WRITE setMaterial NOTIFY materialChanged)
     Q_PROPERTY(QVariant radius READ radius WRITE setRadius NOTIFY radiusChanged)
+    /* `Solium.smoothing`: how far the corners the compositor cuts to that
+     * radius ease into the sides, 0 to 1; 0, arcs, when it is not given.
+     * `qml::region::tests::an_items_smoothing_is_its_regions`. */
+    Q_PROPERTY(qreal smoothing READ smoothing WRITE setSmoothing NOTIFY smoothingChanged)
     /* `Solium.morph`: this item is where a thing is that is an item in
      * another scene too, and goes from the one to the other (morph.h).
      * `qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`. */
@@ -461,6 +465,8 @@ public:
     void setMaterial(const QVariant &material);
     QVariant radius() const { return m_radius; }
     void setRadius(const QVariant &radius);
+    qreal smoothing() const { return m_smoothing; }
+    void setSmoothing(qreal smoothing);
     QString materialState() const
     {
         return m_drawn ? QStringLiteral("full") : QStringLiteral("off");
@@ -506,6 +512,7 @@ signals:
     void regionChanged();
     void materialChanged();
     void radiusChanged();
+    void smoothingChanged();
     void materialStateChanged();
 
 private:
@@ -521,6 +528,8 @@ private:
     unsigned long long m_material_revision = 0;
     QByteArray m_picture;
     QVariant m_radius;
+    qreal m_smoothing = 0.0;
+    bool m_said_smoothing = false;
     bool m_drawn = false;
     unsigned int m_region_id = 0;
     SoliumHosting *m_hosting = nullptr;

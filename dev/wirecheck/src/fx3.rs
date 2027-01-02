@@ -78,6 +78,7 @@ fn the_shipped_shade_is_a_dark_edge_round_the_outline(renderer: &mut GlesRendere
         let textures = [(plan.first_input.as_str(), blank, run::BoxMap::WHOLE)];
         let inputs = run::Inputs {
             radii: [16.0; 4],
+            smoothing: 0.0,
             ..fx2::whole(size, &textures)
         };
         let mut held = run::Held::default();
@@ -542,7 +543,8 @@ fn draw_beneath(
         // SAFETY: inside the frame's context; the program and texture are its.
         frame
             .with_context(|gl| unsafe {
-                program.draw(gl, &projection, texture, vertices.into(), draw, mask, &[])
+                let (rect, radii, size) = mask;
+                program.draw(gl, &projection, texture, vertices.into(), draw, (rect, radii, size, 0.0), &[])
             })
             .map_err(|err| anyhow!("{err}"))?;
         frame

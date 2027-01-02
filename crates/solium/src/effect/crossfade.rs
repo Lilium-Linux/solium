@@ -35,7 +35,7 @@ use solium_effects::fragment::{
     CROSSFADE_CUT_UNIFORM, CROSSFADE_FIRST_BOUNDS_UNIFORM, CROSSFADE_SECOND_BOUNDS_UNIFORM,
     CROSSFADE_SECOND_MAP_UNIFORM, CROSSFADE_SECOND_UNIFORM, CROSSFADE_THIRD_BOUNDS_UNIFORM,
     CROSSFADE_THIRD_MAP_UNIFORM, CROSSFADE_THIRD_UNIFORM, CROSSFADE_WEIGHTS_UNIFORM,
-    MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM,
+    MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM, MASK_SMOOTHING_UNIFORM,
 };
 
 use super::element::{EffectElement, MaskUniforms, Placement, mask_uniforms, src_of};
@@ -161,8 +161,13 @@ pub(crate) fn mixed(first: (Placement, (i32, i32)), more: &[(Placement, (i32, i3
     }
     let shape = std::iter::once(&first)
         .chain(more)
-        .find_map(|(placement, _)| placement.mask.map(|mask| (mask, placement.dst)));
-    let mask = shape.map(|((rect, radii), at)| {
+        .find_map(|(placement, _)| {
+            placement
+                .mask
+                .map(|mask| (mask, placement.dst, placement.smoothing))
+        });
+    let smoothing = shape.map_or(0.0, |(_, _, smoothing)| smoothing);
+    let mask = shape.map(|((rect, radii), at, _)| {
         (
             Rectangle::<f64, Physical>::new(
                 (
@@ -181,6 +186,7 @@ pub(crate) fn mixed(first: (Placement, (i32, i32)), more: &[(Placement, (i32, i3
             mask,
             alpha: first.0.alpha,
             crop: Some(src),
+            smoothing,
         },
         first.1,
     )
@@ -188,6 +194,7 @@ pub(crate) fn mixed(first: (Placement, (i32, i32)), more: &[(Placement, (i32, i3
         rect: [0.0; 4],
         radii: [0.0; 4],
         size: [1.0, 1.0],
+        smoothing: 0.0,
     });
     Mixed {
         dst,
@@ -369,6 +376,7 @@ impl RenderElement<GlesRenderer> for CrossfadeElement {
                 Uniform::new(MASK_RECT_UNIFORM, mixed.mask.rect),
                 Uniform::new(MASK_RADII_UNIFORM, mixed.mask.radii),
                 Uniform::new(MASK_SIZE_UNIFORM, mixed.mask.size),
+                Uniform::new(MASK_SMOOTHING_UNIFORM, mixed.mask.smoothing),
             ],
         );
         // SAFETY: as above.

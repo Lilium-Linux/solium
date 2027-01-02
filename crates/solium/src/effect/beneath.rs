@@ -84,6 +84,8 @@ pub(crate) struct Shape {
     pub(crate) rect: [f32; 4],
     pub(crate) radii: [f32; 4],
     pub(crate) size: [f32; 2],
+    /// How far its corners ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
 }
 
 /// What cuts a beneath draw: the part's shape (Task 47 adds its alpha).
@@ -185,7 +187,25 @@ pub(crate) fn beneath_mask(
         ],
         radii,
         size: [at(outer.size.w), at(outer.size.h)],
+        smoothing: 0.0,
     }
+}
+
+/// What of how a result is cut out moves its commit: where the part's corners
+/// are and the shape it is cut to.
+/// `tests::a_cut_outs_look_moves_with_its_smoothing_alone`.
+fn cut_look(vertices: &[f32], shape: &Shape) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for value in vertices
+        .iter()
+        .chain(&shape.rect)
+        .chain(&shape.radii)
+        .chain(std::iter::once(&shape.smoothing))
+    {
+        value.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// A slot's backdrop beneath a warped pane: its texture sampled where each
@@ -225,6 +245,7 @@ impl Shape {
             rect: [0.0, 0.0, w, h],
             radii,
             size: [w, h],
+            smoothing: 0.0,
         }
     }
 }
@@ -292,18 +313,9 @@ impl Beneath {
         program: BeneathProgram,
         clip: Option<Rectangle<i32, Physical>>,
     ) -> Self {
-        use std::hash::{Hash as _, Hasher as _};
         let placement = result.placement();
         let size = result.texture().size();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for value in mesh
-            .interleaved()
-            .iter()
-            .chain(&shape.rect)
-            .chain(&shape.radii)
-        {
-            value.to_bits().hash(&mut hasher);
-        }
+        let look = cut_look(mesh.interleaved(), &shape);
         let bounds = mesh.bounds();
         let bounds = match clip {
             Some(clip) => bounds.intersection(clip).unwrap_or_default(),
@@ -311,7 +323,7 @@ impl Beneath {
         };
         Self {
             id: result.id().clone(),
-            commit: crate::effect::element::looked(result.current_commit(), hasher.finish()),
+            commit: crate::effect::element::looked(result.current_commit(), look),
             bounds,
             mesh,
             map: ScreenMap::of_crop(
@@ -408,6 +420,7 @@ impl Hole {
                 rect: [0.0, 0.0, w, h],
                 radii,
                 size: [w, h],
+                smoothing: 0.0,
             },
             program,
         }
@@ -587,7 +600,7 @@ fn through(
                 texture,
                 mesh.held(gl, &context),
                 draw,
-                (mask.rect, mask.radii, mask.size),
+                (mask.rect, mask.radii, mask.size, mask.smoothing),
                 &scissors,
             );
         }
@@ -649,6 +662,24 @@ mod tests {
         (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5
     }
 
+    /// A turned item whose smoothing alone changes is drawn again.
+    #[test]
+    fn a_cut_outs_look_moves_with_its_smoothing_alone() {
+        let shape = super::Shape::of_part((100.0, 50.0).into(), [8.0; 4]);
+        let eased = super::Shape {
+            smoothing: 0.5,
+            ..shape
+        };
+        assert_eq!(
+            super::cut_look(&[0.0, 1.0], &shape),
+            super::cut_look(&[0.0, 1.0], &shape)
+        );
+        assert_ne!(
+            super::cut_look(&[0.0, 1.0], &shape),
+            super::cut_look(&[0.0, 1.0], &eased)
+        );
+    }
+
     /// **A result with room spans more than its box**: a 400 by 240 box drawn
     /// in the corner of a 512 by 256 target is read by a warp as a target that
     /// size from the box's corner, so each fragment still reads the pixel
@@ -703,6 +734,7 @@ mod tests {
             Shape {
                 rect: [0.0, 42.0, 600.0, 408.0],
                 radii: [0.0, 0.0, 12.0, 12.0],
+                smoothing: 0.0,
                 size: [600.0, 450.0]
             }
         );
@@ -728,6 +760,7 @@ mod tests {
             Shape {
                 rect: [0.0, 0.0, 30.0, 20.0],
                 radii: [4.0; 4],
+                smoothing: 0.0,
                 size: [30.0, 20.0]
             }
         );

@@ -432,7 +432,7 @@ the hotspot a pointer scene sets
 `Solium.data` and `Solium.request(action, data, callback)`, what the
 configuration tells a scene and answers it
 ("[Data of your own](#data)", below);
-`Solium.region`, `Solium.radius`, `Solium.material` and
+`Solium.region`, `Solium.radius`, `Solium.smoothing`, `Solium.material` and
 `Solium.materialState`, an effect drawn behind an item
 ("[Materials](#materials)", below);
 and `Solium.morph`, an item that becomes an item of another scene
@@ -562,7 +562,7 @@ Repeater {
 | `window` | a window's `id`, its frame with it and no menus |
 | `monitor` | a monitor's `name`, when `window` is not given |
 | `workspace` | a workspace's `id`, when neither is: its windows where their layout has them, in view or not, over its monitors' background |
-| `radius` | the corners it is cut to, or `Solium.radius` for four of them |
+| `radius` | the corners it is cut to, or `Solium.radius` for four of them; `Solium.smoothing` eases them into the sides, as [below](#materials) |
 | `color` | what is under a window that is see-through; the desktop under the scene when it is not given |
 | `shown` | whether there is a picture: `false` for what is not there, and for a private window. A window still loading has one, of its loading scene |
 | `sourceWidth`, `sourceHeight` | the size of what it pictures, and the item's implicit size |
@@ -846,8 +846,8 @@ Rectangle { color: "#5014161c"; radius: 28; Solium.material: "glass"
 | `Solium.morph.progress` | how much of it is here, 0 to 1, to fade a backdrop or move the rest of the scene by |
 | `Solium.morph.flying` | whether it is on its way here or away |
 
-It goes as one box. Its place, size, turn, corners, colour and opacity go from
-the one item's to the other's, the two items' pictures dissolve inside it, each
+It goes as one box. Its place, size, turn, corners and their
+`Solium.smoothing`, colour and opacity go from the one item's to the other's, the two items' pictures dissolve inside it, each
 live, and its material goes with it in the same frame. It sets out looking
 exactly as the item it leaves and lands exactly as the one it reaches
 (`qml::morph::tests::a_thing_goes_from_one_scene_to_the_other`,
@@ -908,6 +908,7 @@ Face { width: 200; Solium.morph.part: "face" }
 The window opens out of the item, and closing or minimizing it takes it back
 there; the item's place is empty meanwhile. All the way it is one body: one
 rectangle that goes from the item's place, size and corners to the window's,
+the item's `Solium.smoothing` easing off to the window's arcs on the way,
 leaning a little as it does, with the window's glass, border and shadow round
 it. The item's picture and the window's lie in it, each at the body's width and
 its own proportions, and blend for a while near the item. Its height is a
@@ -1104,7 +1105,22 @@ what it is in has its glass with it
 Its corners are the item's own `radius`, or its `topLeftRadius` and the rest;
 `Solium.radius`, a number or a list of four (top-left, top-right,
 bottom-right, bottom-left), says them for an item that has none
-(`qml::region::tests::an_items_radius_is_its_regions`). A param bound to
+(`qml::region::tests::an_items_radius_is_its_regions`).
+
+`Solium.smoothing`, 0 to 1, eases those corners into the sides instead of
+meeting them at once: 0, the default, is an arc of a circle, and at `s` a
+corner of radius `r` leaves each side `r * (1 + s)` from the box's corner, or
+from the middle of the side where it is shorter, with the corner's own middle
+still on the circle of radius `r`. A circle stays a circle and a pill's tips
+stay round. It shapes what the compositor cuts to the item's radius, which is
+the picture a `Thumbnail` shows and the item's material; what the item draws
+itself, a `Rectangle`'s own `radius`, keeps its arcs. It may be animated.
+A value out of range is clamped to it, and said once for the item
+(`qml::region::tests::an_items_smoothing_is_its_regions`). Materials that
+lie over each other are drawn as their items are painted, by `z` and then as
+declared, whichever was made first
+(`qml::region::tests::regions_are_read_in_the_order_their_items_are_painted`).
+A param bound to
 something that animates costs the effect's run and nothing else: no file is
 read and no shader compiled
 (`state::tests::real_client::regions::a_material_whose_param_moves_keeps_its_slot`).

@@ -192,6 +192,24 @@ extern "C" fn solium_icon_lookup_free(path: *mut c_char) {
     }
 }
 
+/// The corner curve for the real `qml/rounded.cpp` and `qml/thumbnail.cpp`,
+/// as the compositor hands it to them (`crates/solium/src/qml.rs`).
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_glsl() -> *const c_char {
+    const SOURCE: &str = concat!(solium_effects::corner_glsl!(), "\0");
+    SOURCE.as_ptr().cast()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_reach(r: f64, smoothing: f64, half: f64) -> f64 {
+    solium_effects::corner::reach(r, smoothing, half)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_power(r: f64, a: f64) -> f64 {
+    solium_effects::corner::power(r, a)
+}
+
 /// This checkout, from where the binary was compiled rather than from where it
 /// happens to be run.
 fn repo() -> std::path::PathBuf {

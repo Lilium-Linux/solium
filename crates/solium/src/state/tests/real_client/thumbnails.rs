@@ -30,6 +30,7 @@ fn item(id: u32, subject: Subject) -> Region {
             (x, y + h).into(),
         ],
         radii: solium_effects::fragment::Corners::all(0.0),
+        smoothing: 0.0,
         opacity: 1.0,
         own_opacity: 1.0,
         clip: None,
@@ -270,6 +271,38 @@ fn nothing_is_pictured_behind_the_lock() {
     assert_eq!(told.first(), Some(&(1, Some(size))));
 }
 
+/// **A material over a picture is drawn over it, and a live one reads it**:
+/// of a scene's items each has under it the topmost window's picture painted
+/// before it, and no picture painted after; not one of a monitor, which no
+/// backdrop holds, nor one the scene draws itself, nor one with nothing in it.
+#[test]
+fn a_material_over_a_picture_is_drawn_over_it() {
+    fx2_fixture!(fixture, "thumbnails-under-a-material");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let plain = |id| Region {
+        picture: None,
+        ..item(id, Subject::Window(window))
+    };
+    let items = vec![
+        plain(1),
+        item(2, Subject::Window(window)),
+        plain(3),
+        item(4, Subject::Monitor(on.clone())),
+        item(5, Subject::Window(window + 1000)),
+        Region {
+            texture: true,
+            ..item(6, Subject::Window(window))
+        },
+        plain(7),
+    ];
+    let (id, _) = pass(&mut fixture, &on, items);
+    let under = |item| fixture.state.regions.picture_under(id, &on, item);
+    assert_eq!(under(1), None, "nothing is painted before it");
+    assert_eq!(under(3), Some(2));
+    assert_eq!(under(7), Some(2), "over the others it has no more");
+}
+
 /// Whether `window` is drawn where it is, and whether a press reaches it.
 fn itself(fixture: &Fixture, window: u64) -> (bool, bool) {
     let state = &fixture.state;
@@ -451,4 +484,25 @@ fn a_thumbnail_hears_where_its_window_is() {
         held[0].pictured,
         Some(Rectangle::new(outer.loc - corner, outer.size))
     );
+}
+
+/// **A picture is cut as its item eases**: `Solium.smoothing` changed, and
+/// nothing else, is in the shape the picture is drawn through.
+#[test]
+fn a_picture_is_cut_as_its_item_eases() {
+    fx2_fixture!(fixture, "thumbnails-eased");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let output = fixture.state.space.outputs().next().expect("one").clone();
+    for smoothing in [0.0, 0.5] {
+        let eased = Region {
+            smoothing,
+            radii: solium_effects::fragment::Corners::all(8.0),
+            ..item(1, Subject::Window(window))
+        };
+        let (id, _) = pass(&mut fixture, &on, vec![eased]);
+        let placed = fixture.state.region_at(id, &output, 1).expect("drawn");
+        let shape = crate::render::picture_shape(&placed, placed.bounds.size, 1.0);
+        assert!((f64::from(shape.smoothing) - smoothing).abs() < 1e-6);
+    }
 }

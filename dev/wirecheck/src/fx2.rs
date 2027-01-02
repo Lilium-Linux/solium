@@ -500,6 +500,7 @@ pub(crate) fn whole<'a>(
         content: [0.0, 0.0, 1.0, 1.0],
         textures,
         radii: [0.0; 4],
+        smoothing: 0.0,
         time: 0.0,
         transition: run::Transition::default(),
         clamp_first: false,
@@ -1832,6 +1833,7 @@ fn dressed(inputs: run::Inputs<'_>, room: bool, clamped: bool) -> run::Inputs<'_
         run::Inputs {
             content: [0.125, 0.0625, 0.75, 0.875],
             radii: [12.0, 4.0, 0.0, 9.0],
+            smoothing: 0.0,
             clamp_first: true,
             ..inputs
         }

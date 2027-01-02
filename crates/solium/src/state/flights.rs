@@ -60,8 +60,9 @@ struct Flight {
     lead: f64,
     /// The scene the item is in and its area, when it was last found.
     scene: Option<(SurfaceId, Rectangle<i32, Logical>, f64)>,
-    /// Where the item is, and its corners, top-left first and clockwise.
-    item: (Rectangle<f64, Logical>, [f64; 4]),
+    /// Where the item is, its corners, top-left first and clockwise, and how
+    /// far they ease into its sides (`Solium.smoothing`).
+    item: (Rectangle<f64, Logical>, [f64; 4], f64),
     found: Duration,
     /// Where the window rests, and how far from there it was drawn when that
     /// last changed: eased away, so that it never jumps.
@@ -156,6 +157,12 @@ impl Flight {
             at(bl, own[2]),
             at(br, own[3]),
         ]
+    }
+
+    /// How far its corners ease into its sides: the item's way out of it,
+    /// and the window's arcs at the window.
+    fn smoothing(&self) -> f64 {
+        self.item.2 * (1.0 - self.way.way())
     }
 
     fn part<'a>(lifted: &'a [Lifted], name: &str) -> Option<&'a Lifted> {
@@ -363,7 +370,7 @@ impl Solium {
                 frame: frame_on(&output),
                 lead,
                 scene: Some((surface, area, scale)),
-                item: (Rectangle::default(), [0.0; 4]),
+                item: (Rectangle::default(), [0.0; 4], 0.0),
                 found: now,
                 rests: rests.to_f64(),
                 slip: ([0.0; 4], now),
@@ -427,7 +434,11 @@ impl Solium {
                 .unwrap_or_default();
             if let Some(item) = Flight::part(&lifted, "") {
                 let corner = area.loc.to_f64() + item.rect.loc;
-                flight.item = (Rectangle::new(corner, item.rect.size), item.radii);
+                flight.item = (
+                    Rectangle::new(corner, item.rect.size),
+                    item.radii,
+                    item.smoothing,
+                );
                 flight.found = now;
             }
             flight.small = lifted;
@@ -629,6 +640,13 @@ impl Solium {
         Some(flight.radii(crate::render::pane_radii(self, pane), seen, now))
     }
 
+    /// How far those corners ease into the sides.
+    /// `tests::real_client::reflow_on_close::flights::a_window_comes_out_of_its_item_and_goes_back`.
+    #[cfg(test)]
+    pub(crate) fn flight_smoothing(&self, pane: PaneId) -> Option<f64> {
+        self.flights.flying.get(&pane).map(Flight::smoothing)
+    }
+
     /// Every body this pass draws, from what its window was captured as.
     /// Between frames, since a scene may be drawn for it.
     pub(crate) fn bodies(
@@ -735,6 +753,7 @@ impl Solium {
                     lead: flight.lead,
                     rect: frame.rect,
                     radii,
+                    smoothing: flight.smoothing(),
                     matrix: frame.matrix,
                     opacity: frame.opacity,
                     pane: (f64::from(outer.size.w), f64::from(outer.size.h)),

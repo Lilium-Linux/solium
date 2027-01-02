@@ -17,7 +17,9 @@ use smithay::backend::renderer::{
     utils::{CommitCounter, OpaqueRegions},
 };
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
-use solium_effects::fragment::{Corners, MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM};
+use solium_effects::fragment::{
+    Corners, MASK_RADII_UNIFORM, MASK_RECT_UNIFORM, MASK_SIZE_UNIFORM, MASK_SMOOTHING_UNIFORM,
+};
 
 /// Where and how a result is placed: its padded box on the output, the
 /// part's mask in that box's physical pixels from its corner, the part's
@@ -30,6 +32,8 @@ pub(crate) struct Placement {
     pub(crate) mask: Option<(Rectangle<f64, Physical>, Corners)>,
     pub(crate) alpha: f32,
     pub(crate) crop: Option<Rectangle<f64, Buffer>>,
+    /// How far the mask's corners ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
 }
 
 impl Placement {
@@ -45,6 +49,7 @@ impl Placement {
             mask,
             alpha,
             crop: None,
+            smoothing: 0.0,
         }
     }
 
@@ -139,6 +144,20 @@ pub(crate) fn inside(
     .collect()
 }
 
+/// How far from its corners a shape whose `radii` ease into the sides by
+/// `smoothing` is not straight: `1 + smoothing` radii, or less where a side
+/// has no room, so no more than this is claimed beside them.
+/// `tests::nothing_an_eased_corner_cuts_away_is_claimed`.
+fn eased(radii: Corners, smoothing: f32) -> Corners {
+    let reach = 1.0 + f64::from(smoothing);
+    Corners {
+        top_left: radii.top_left * reach,
+        top_right: radii.top_right * reach,
+        bottom_left: radii.bottom_left * reach,
+        bottom_right: radii.bottom_right * reach,
+    }
+}
+
 /// `MASKED_TEXTURE`'s three uniforms, as `draw` hands them over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MaskUniforms {
@@ -146,6 +165,7 @@ pub(crate) struct MaskUniforms {
     /// `(tl, tr, bl, br)`, `Corners`' order and the order the program picks.
     pub(crate) radii: [f32; 4],
     pub(crate) size: [f32; 2],
+    pub(crate) smoothing: f32,
 }
 
 /// The masked program's uniforms for a placement of a `texture`-sized
@@ -198,6 +218,7 @@ pub(crate) fn mask_uniforms(placement: Placement, texture: (i32, i32)) -> Option
             radii.bottom_right as f32,
         ],
         size: [size.0 as f32, size.1 as f32],
+        smoothing: placement.smoothing,
     })
 }
 
@@ -385,9 +406,9 @@ impl EffectElement {
     /// `opaque` draws there. So the windows under a pane of glass are not
     /// drawn for nobody to see.
     /// `tests::a_rounded_shape_hides_what_is_well_inside_it`.
-    pub(crate) fn hiding(self, shape: (Rectangle<f64, Physical>, Corners)) -> Self {
+    pub(crate) fn hiding(self, (rect, radii): (Rectangle<f64, Physical>, Corners)) -> Self {
         Self {
-            opaque: inside(shape).into(),
+            opaque: inside((rect, eased(radii, self.placement.smoothing))).into(),
             ..self
         }
     }
@@ -405,6 +426,18 @@ impl EffectElement {
         Self {
             placement: self.placement.at(dst, mask, alpha),
             ..self.clone()
+        }
+    }
+
+    /// The same result, its mask's corners eased into its sides by
+    /// `smoothing`, kept by every later [`Self::at`]. Before [`Self::hiding`].
+    pub(crate) fn smoothed(self, smoothing: f32) -> Self {
+        Self {
+            placement: Placement {
+                smoothing,
+                ..self.placement
+            },
+            ..self
         }
     }
 
@@ -541,6 +574,7 @@ impl RenderElement<GlesRenderer> for EffectElement {
                 Uniform::new(MASK_RECT_UNIFORM, mask.rect),
                 Uniform::new(MASK_RADII_UNIFORM, mask.radii),
                 Uniform::new(MASK_SIZE_UNIFORM, mask.size),
+                Uniform::new(MASK_SMOOTHING_UNIFORM, mask.smoothing),
             ],
         )
     }
@@ -726,6 +760,35 @@ mod tests {
         assert!(super::inside((shape, pill)).is_empty(), "all of it round");
     }
 
+    /// **Every pixel claimed inside an eased shape is wholly inside it**, at
+    /// any smoothing, on long sides and on sides with no room.
+    #[test]
+    fn nothing_an_eased_corner_cuts_away_is_claimed() {
+        for (w, h) in [(200_u32, 100_u32), (120, 240), (64, 64)] {
+            let shape = Rectangle::new((0.0, 0.0).into(), (f64::from(w), f64::from(h)).into());
+            let half = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+            for radius in [4.0, 24.0, 32.0] {
+                for smoothing in [0.25, 0.8, 1.0] {
+                    let radii = super::eased(Corners::all(radius), smoothing);
+                    for rect in super::inside((shape, radii)) {
+                        for y in rect.loc.y..rect.loc.y + rect.size.h {
+                            for x in rect.loc.x..rect.loc.x + rect.size.w {
+                                let at = (f64::from(x) + 0.5 - half.0, f64::from(y) + 0.5 - half.1);
+                                let away = solium_effects::corner::away(
+                                    at,
+                                    half,
+                                    radius,
+                                    f64::from(smoothing),
+                                );
+                                assert!(away <= -0.5, "{w}x{h} {radius} {smoothing}: {x}, {y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// **The mask is measured in the placement's own pixels**, not the
     /// result's: a result drawn over a box of another size (a second monitor
     /// at another scale) is cut where the placement put the mask. The four
@@ -751,6 +814,7 @@ mod tests {
                 rect: [8.0, 8.0, 184.0, 84.0],
                 radii: [1.0, 2.0, 3.0, 4.0],
                 size: [200.0, 100.0],
+                smoothing: 0.0,
             })
         );
     }
@@ -790,6 +854,7 @@ mod tests {
                     rect: [158.0, 40.0, 90.0, 50.0],
                     radii: [10.0; 4],
                     size: [296.0, 196.0],
+                    smoothing: 0.0,
                 }
             );
             for (x, y) in [(0.5, 0.5), (75.5, 60.5), (5.5, 94.5), (147.5, 97.5)] {
@@ -836,6 +901,7 @@ mod tests {
                 mask: None,
                 alpha: 0.5,
                 crop: Some(crop),
+                smoothing: 0.0,
             }
         );
     }

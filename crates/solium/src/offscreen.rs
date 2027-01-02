@@ -261,7 +261,7 @@ pub(crate) fn scene_job(
             output,
             (corner, scale),
             plain,
-            true,
+            crate::render::Pictures::All,
             &mut elements,
         );
     }
@@ -731,6 +731,18 @@ pub(crate) fn xray_job(
     let now = state.clock.now();
     let none = crate::render::Prepared::default();
     let mut elements: Vec<crate::render::Element> = Vec::new();
+    // Beneath an item of a scene are the pictures that scene paints under it,
+    // over all that is beneath the scene.
+    if let crate::effect::xray::Cut::Beneath(key) = cut
+        && let Some(crate::effect::plan::Owner::Region(id, _, item)) =
+            state.xrays.owner_beneath(key)
+    {
+        let (from, under) = (
+            (screen.loc.to_f64(), scale),
+            crate::render::Pictures::Under(*item),
+        );
+        crate::render::picture_elements(state, *id, output, from, 1.0, under, &mut elements);
+    }
     for each in source.entries(state, output, cut) {
         let scene = match &each {
             crate::render::Stacked::Surface(id, ..) => Some(*id),
@@ -749,7 +761,8 @@ pub(crate) fn xray_job(
         );
         if let Some(id) = scene {
             let from = (screen.loc.to_f64(), scale);
-            crate::render::picture_elements(state, id, output, from, 1.0, false, &mut elements);
+            let windows = crate::render::Pictures::Windows;
+            crate::render::picture_elements(state, id, output, from, 1.0, windows, &mut elements);
         }
     }
     let inputs = crate::keyed::Inputs::of(crate::keyed::Kind::Xray, size, scale, &elements);
@@ -935,7 +948,7 @@ fn desktop_elements(
                 output,
                 (area.loc.to_f64(), scale),
                 1.0,
-                false,
+                crate::render::Pictures::Windows,
                 &mut elements,
             );
         }

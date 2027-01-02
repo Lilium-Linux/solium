@@ -500,6 +500,8 @@ pub(crate) struct PartBox {
     pub(crate) padded: Rectangle<i32, Physical>,
     pub(crate) content: [f32; 4],
     pub(crate) radii: [f32; 4],
+    /// How far those corners ease into the sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
     pub(crate) reach: i32,
 }
 
@@ -517,6 +519,7 @@ impl PartBox {
                 uv(own.h, padded.h),
             ],
             radii,
+            smoothing: 0.0,
             reach: pad,
         }
     }

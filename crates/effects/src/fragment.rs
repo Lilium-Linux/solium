@@ -240,7 +240,8 @@ void main() {
 /// [`ROUNDED_CORNERS`] handles them.
 /// `tests::the_masked_program_keeps_inside_and_cuts_outside_its_rect` and
 /// `tests::the_shader_handles_every_variant_smithay_compiles_it_into`.
-pub const MASKED_TEXTURE: &str = r"#version 100
+pub const MASKED_TEXTURE: &str = concat!(
+    r"#version 100
 
 //_DEFINES_
 
@@ -263,13 +264,16 @@ uniform float alpha;
 uniform vec4 mask_rect;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 varying vec2 v_coords;
 
 #if defined(DEBUG_FLAGS)
 uniform float tint;
 #endif
 
-void main() {
+",
+    crate::corner_glsl!(),
+    r"void main() {
     vec4 colour = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
     colour = vec4(colour.rgb, 1.0) * alpha;
@@ -287,18 +291,20 @@ void main() {
     vec2 at = px - half_size;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(half_size.x, half_size.y));
-    vec2 p = abs(at) - (half_size - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, half_size, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     gl_FragColor = colour * coverage;
 }
-";
+",
+);
 /// The mask's rectangle in the texture's own pixels, `(x, y, w, h)`.
 pub const MASK_RECT_UNIFORM: &str = "mask_rect";
 /// The mask's corner radii in the texture's own pixels, `(tl, tr, bl, br)`.
 pub const MASK_RADII_UNIFORM: &str = "mask_radii";
 /// The texture's size in its own pixels.
 pub const MASK_SIZE_UNIFORM: &str = "mask_size";
+/// How far the mask's corners ease into its sides (`corner`).
+pub const MASK_SMOOTHING_UNIFORM: &str = "mask_smoothing";
 
 /// Up to three pictures of one slot mixed in one draw as the slot crossfades
 /// (`effect::fade` in the compositor): two rules' results, and for a
@@ -314,7 +320,8 @@ pub const MASK_SIZE_UNIFORM: &str = "mask_size";
 /// opacity between and never below both. A texture program in smithay's
 /// contract, every variant handled as [`MASKED_TEXTURE`] handles them.
 /// `tests::the_crossfade_program_mixes_its_pictures_in_one_draw`.
-pub const CROSSFADE_TEXTURE: &str = r"#version 100
+pub const CROSSFADE_TEXTURE: &str = concat!(
+    r"#version 100
 
 //_DEFINES_
 
@@ -346,13 +353,16 @@ uniform vec3 crossfade_cut;
 uniform vec4 mask_rect;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 varying vec2 v_coords;
 
 #if defined(DEBUG_FLAGS)
 uniform float tint;
 #endif
 
-// 1 inside a picture's own bounds and 0 past them: what lies beyond a
+",
+    crate::corner_glsl!(),
+    r"// 1 inside a picture's own bounds and 0 past them: what lies beyond a
 // picture in its texture (the rest of a memo it is a crop of) is not its.
 float within(vec2 at, vec4 bounds) {
     vec2 over = step(bounds.xy, at) * step(at, bounds.zw);
@@ -377,8 +387,7 @@ void main() {
     vec2 at = px - half_size;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(half_size.x, half_size.y));
-    vec2 p = abs(at) - (half_size - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, half_size, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     vec3 kept = mix(vec3(1.0), vec3(coverage), crossfade_cut) * crossfade_weights;
     colour = first * kept.x + second * kept.y + third * kept.z;
@@ -388,7 +397,8 @@ void main() {
 #endif
     gl_FragColor = colour;
 }
-";
+",
+);
 /// The sampler [`CROSSFADE_TEXTURE`] reads its second picture from, on
 /// texture unit 1.
 pub const CROSSFADE_SECOND_UNIFORM: &str = "crossfade_second";
@@ -992,7 +1002,8 @@ mod tests {
             "float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);",
             "float r = min(picked, min(half_size.x, half_size.y));",
             "vec2 p = abs(at) - (half_size - vec2(r));",
-            "float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;",
+            "return min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;",
+            "float away = solium_rounded(at, half_size, r, mask_smoothing);",
             "float coverage = clamp(0.5 - away, 0.0, 1.0);",
             "gl_FragColor = colour * coverage;",
         ] {

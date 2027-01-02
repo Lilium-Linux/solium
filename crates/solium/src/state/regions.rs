@@ -16,6 +16,7 @@ use crate::effect::rules::{Fill, Origin, Rule, RuleKey, Slot, material_rule};
 use crate::qml::region::Region;
 use crate::script::{Doc, DocTable};
 use crate::scripted::SurfaceId;
+use crate::thumbnail::Subject;
 use solium_effects::fragment::Corners;
 
 /// One item, and what its material is bound to.
@@ -60,7 +61,8 @@ impl Regions {
         self.held.is_empty()
     }
 
-    /// A surface's instance's regions, in the order its scene made them.
+    /// A surface's instance's regions, in the order its scene paints
+    /// their items.
     pub(crate) fn of(&self, id: SurfaceId, monitor: &str) -> &[Held] {
         if self.held.is_empty() {
             return &[];
@@ -92,6 +94,23 @@ impl Regions {
         }
     }
 
+    /// The topmost of the windows' pictures a scene paints under an item of
+    /// its: what a live backdrop of the item has over what is beneath the
+    /// scene. None for one that pictures nothing now, and for one that is
+    /// drawn by its scene.
+    /// `state::tests::real_client::thumbnails::a_material_over_a_picture_is_drawn_over_it`.
+    pub(crate) fn picture_under(&self, id: SurfaceId, monitor: &str, item: u32) -> Option<u32> {
+        self.of(id, monitor)
+            .iter()
+            .take_while(|held| held.region.id != item)
+            .filter(|held| {
+                let window = matches!(held.region.picture, Some(Subject::Window(_)));
+                window && !held.region.texture && held.pictured.is_some()
+            })
+            .last()
+            .map(|held| held.region.id)
+    }
+
     pub(crate) fn get(&self, id: SurfaceId, monitor: &str, item: u32) -> Option<&Region> {
         self.of(id, monitor)
             .iter()
@@ -110,6 +129,8 @@ pub(crate) struct Placed {
     pub(crate) turned: Option<[Point<f64, Logical>; 4]>,
     /// Its corner radii as it is drawn.
     pub(crate) radii: Corners,
+    /// How far they ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f32,
     /// What its ancestors clip it to, its surface's own edge not among them.
     pub(crate) clip: Option<Rectangle<f64, Logical>>,
     /// Its opacity, its surface's included.
@@ -415,6 +436,8 @@ impl Solium {
         Some(Placed {
             bounds,
             turned: (!upright).then(|| region.corners.map(|corner| corner + shift)),
+            #[expect(clippy::cast_possible_truncation, reason = "0 to 1, given to GL")]
+            smoothing: region.smoothing as f32,
             radii: Corners {
                 top_left: region.radii.top_left * zoom,
                 top_right: region.radii.top_right * zoom,

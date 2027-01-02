@@ -4,6 +4,7 @@
 
 #include <QtCore/QHash>
 #include <QtCore/QRect>
+#include <QtCore/QVarLengthArray>
 #include <QtGui/QMatrix4x4>
 #include <QtGui/QOpenGLContext>
 #include <QtGui/QOpenGLFunctions>
@@ -11,6 +12,9 @@
 
 #include <algorithm>
 #include <cmath>
+
+/* The corner curve every shader is joined with, from the Rust side (qml.rs). */
+extern "C" const char *solium_corner_glsl(void);
 
 namespace {
 
@@ -23,6 +27,7 @@ struct Punch
     GLint matrix = -1;
     GLint size = -1;
     GLint radii = -1;
+    GLint smoothing = -1;
     GLint zoom = -1;
     GLint opacity = -1;
     GLint lies = -1;
@@ -43,8 +48,9 @@ void main() {
 
 /* The rounded rectangle the compositor cuts the picture to (`thumbnail.rs`),
  * in the item's pixels, `zoom` of the target's to each. */
+const char *const kHead = "precision highp float;\n";
 const char *const kFragment = R"(
-precision highp float;
+uniform float smoothing;
 uniform vec2 size;
 uniform vec4 radii;
 uniform float zoom;
@@ -59,8 +65,7 @@ void main() {
     vec2 at = px - middle;
     float r = at.x < 0.0 ? (at.y < 0.0 ? radii.x : radii.w) : (at.y < 0.0 ? radii.y : radii.z);
     r = min(r, min(middle.x, middle.y));
-    vec2 p = abs(at) - (middle - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, middle, r, smoothing);
     float inside = clamp(0.5 - away * zoom, 0.0, 1.0) * opacity;
     vec2 in_it = clamp((px - lies.xy) / lies.zw, 0.0, 1.0);
     vec4 shown = textured > 0.5 ? texture2D(picture, part.xy + in_it * part.zw) : vec4(1.0);
@@ -68,10 +73,10 @@ void main() {
 }
 )";
 
-GLuint shader_of(QOpenGLFunctions *gl, GLenum kind, const char *source)
+GLuint shader_of(QOpenGLFunctions *gl, GLenum kind, QVarLengthArray<const char *, 3> sources)
 {
     const GLuint shader = gl->glCreateShader(kind);
-    gl->glShaderSource(shader, 1, &source, nullptr);
+    gl->glShaderSource(shader, GLsizei(sources.size()), sources.data(), nullptr);
     gl->glCompileShader(shader);
     return shader;
 }
@@ -87,8 +92,9 @@ const Punch *punch_of(QOpenGLContext *context)
     }
     QOpenGLFunctions *gl = context->functions();
     Punch made;
-    const GLuint vertex = shader_of(gl, GL_VERTEX_SHADER, kVertex);
-    const GLuint fragment = shader_of(gl, GL_FRAGMENT_SHADER, kFragment);
+    const GLuint vertex = shader_of(gl, GL_VERTEX_SHADER, {kVertex});
+    const GLuint fragment = shader_of(gl, GL_FRAGMENT_SHADER,
+                                      {kHead, solium_corner_glsl(), kFragment});
     const GLuint program = gl->glCreateProgram();
     gl->glAttachShader(program, vertex);
     gl->glAttachShader(program, fragment);
@@ -106,6 +112,7 @@ const Punch *punch_of(QOpenGLContext *context)
         made.matrix = gl->glGetUniformLocation(program, "matrix");
         made.size = gl->glGetUniformLocation(program, "size");
         made.radii = gl->glGetUniformLocation(program, "radii");
+        made.smoothing = gl->glGetUniformLocation(program, "smoothing");
         made.zoom = gl->glGetUniformLocation(program, "zoom");
         made.opacity = gl->glGetUniformLocation(program, "opacity");
         made.lies = gl->glGetUniformLocation(program, "lies");
@@ -145,6 +152,7 @@ bool solium_rounded_draw(const SoliumRounded &rounded, const QMatrix4x4 &project
     gl->glUniform2f(punch->size, w, h);
     gl->glUniform4f(punch->radii, GLfloat(rounded.radii[0]), GLfloat(rounded.radii[1]),
                     GLfloat(rounded.radii[2]), GLfloat(rounded.radii[3]));
+    gl->glUniform1f(punch->smoothing, GLfloat(rounded.smoothing));
     gl->glUniform1f(punch->zoom, GLfloat(zoom));
     gl->glUniform1f(punch->opacity, GLfloat(rounded.opacity));
     const bool textured = rounded.texture != 0;

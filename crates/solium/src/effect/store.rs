@@ -39,6 +39,9 @@ pub(crate) struct SlotState {
     /// The padded box's size the chain last ran at; `None` until it has run.
     /// `tests::a_self_chain_runs_once_until_its_part_commits`.
     size: Option<(u32, u32)>,
+    /// The part's `Solium.smoothing` the chain last ran at, by its bits: a
+    /// change of it alone runs the chain again, for its `sol_shape`.
+    pub(crate) smoothing: u32,
     /// The pass this slot was last wanted in.
     pub(crate) seen: u64,
     /// A T2 slot's result on each monitor its part's padded box overlaps, by
@@ -85,6 +88,7 @@ impl SlotState {
             held: super::run::Held::default(),
             id: Id::new(),
             commit: CommitCounter::default(),
+            smoothing: 0,
             placed: None,
             params: 0,
             size: None,
@@ -154,10 +158,12 @@ impl SlotState {
                 .is_some_and(|tick| Some(tick) == motion.tick(now))
     }
 
-    /// The chain ran at `params` over a box of `size`.
+    /// The chain ran at `params` over a box of `size`, its corners eased by
+    /// `smoothing`.
     /// `tests::a_self_chain_runs_once_until_its_part_commits`.
-    pub(crate) fn ran(&mut self, params: u64, size: (u32, u32)) {
+    pub(crate) fn ran(&mut self, params: u64, size: (u32, u32), smoothing: f32) {
         self.params = params;
+        self.smoothing = smoothing.to_bits();
         self.size = Some(size);
     }
 
@@ -626,7 +632,7 @@ mod tests {
     fn a_self_chain_runs_once_until_its_part_commits() {
         let mut slot = slot();
         assert!(slot.needs_run(false, 7, (100, 80)), "never run");
-        slot.ran(7, (100, 80));
+        slot.ran(7, (100, 80), 0.0);
         assert!(!slot.needs_run(false, 7, (100, 80)), "nothing changed");
         assert!(
             slot.needs_run(true, 7, (100, 80)),
@@ -639,7 +645,7 @@ mod tests {
     #[test]
     fn a_param_or_size_change_reruns_the_chain() {
         let mut slot = slot();
-        slot.ran(7, (100, 80));
+        slot.ran(7, (100, 80), 0.0);
         assert!(slot.needs_run(false, 8, (100, 80)));
         assert!(slot.needs_run(false, 7, (101, 80)));
     }
@@ -651,7 +657,7 @@ mod tests {
     fn a_generated_effect_runs_once_and_not_again_until_its_size_or_params_change() {
         let mut slot = slot();
         assert!(slot.needs_run(false, 4, (548, 388)));
-        slot.ran(4, (548, 388));
+        slot.ran(4, (548, 388), 0.0);
         assert!(
             !slot.needs_run(false, 4, (548, 388)),
             "re-ran with nothing of its own changed"
@@ -690,7 +696,7 @@ mod tests {
         let mut slot = slot();
         for _ in 0..3 {
             assert!(slot.needs_run(true, 7, (100, 80)));
-            slot.ran(7, (100, 80));
+            slot.ran(7, (100, 80), 0.0);
         }
     }
 
@@ -745,7 +751,7 @@ mod tests {
             let runs = slot.needs_run(false, params, size)
                 && !slot.waits(false, params, size, now, motion);
             if runs {
-                slot.ran(params, size);
+                slot.ran(params, size, 0.0);
                 slot.ran_at = Some(now);
             }
             u32::from(runs)

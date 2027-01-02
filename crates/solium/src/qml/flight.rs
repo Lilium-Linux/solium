@@ -22,6 +22,7 @@ mod ffi {
         pub(super) tile: [c_double; 4],
         pub(super) inner: [c_double; 2],
         pub(super) radii: [c_double; 4],
+        pub(super) smoothing: c_double,
         pub(super) fill: [c_double; 4],
         pub(super) opacity: c_double,
         pub(super) fit: c_int,
@@ -83,6 +84,8 @@ pub(crate) struct Lifted {
     pub(crate) inner: [f64; 2],
     /// Top-left first and clockwise, in logical pixels.
     pub(crate) radii: [f64; 4],
+    /// How far they ease into its sides (`Solium.smoothing`).
+    pub(crate) smoothing: f64,
     /// What a `Rectangle` is filled with, premultiplied.
     pub(crate) fill: [f64; 4],
     pub(crate) opacity: f64,
@@ -179,6 +182,7 @@ impl super::Scene {
                     tile: each.tile,
                     inner: each.inner,
                     radii: each.radii,
+                    smoothing: each.smoothing,
                     fill: each.fill,
                     opacity: each.opacity,
                     fit: match each.fit {
@@ -221,6 +225,7 @@ import Solium
 Item {
     Rectangle { anchors.fill: parent; color: "#000000" }
     Rectangle { x: 20; y: 10; width: 40; height: 20; radius: 4; color: "#ff0000"
+        Solium.smoothing: 0.5
         Solium.morph.name: "thing"
         Rectangle { x: 5; y: 5; width: 10; height: 10; color: "#00ff00"
             Solium.morph.part: "dot" } }
@@ -260,6 +265,7 @@ Item {
                 smithay::utils::Rectangle::new((20.0, 10.0).into(), (40.0, 20.0).into())
             );
             assert_eq!(end.radii, [4.0; 4]);
+            assert!((end.smoothing - 0.5).abs() < 1e-9);
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,

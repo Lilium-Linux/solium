@@ -242,7 +242,8 @@ void main() {
 }
 ";
 
-const BENEATH_FRAGMENT: &str = r"
+const BENEATH_FRAGMENT: &str = concat!(
+    r"
 precision highp float;
 uniform sampler2D tex;
 uniform float alpha;
@@ -250,11 +251,14 @@ uniform vec4 screen_map;
 uniform vec4 mask_rect;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 uniform float erase;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
 varying highp float v_cut;
-void main() {
+",
+    solium_effects::corner_glsl!(),
+    r"void main() {
     // Where the fragment is in the pane's own capture: the mesh's texture
     // coordinate, divided for perspective as the warp divides it, then
     // MASKED_TEXTURE's rounded rectangle.
@@ -263,8 +267,7 @@ void main() {
     vec2 at = px - half_size;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(half_size.x, half_size.y));
-    vec2 p = abs(at) - (half_size - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, half_size, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     if (erase > 0.5) {
         // Blended ZERO, ONE_MINUS_SRC_ALPHA: what is below is taken out.
@@ -278,7 +281,8 @@ void main() {
         discard;
     }
 }
-";
+",
+);
 
 /// What a [`BeneathProgram`] draws: a backdrop sampled where each fragment
 /// is, `map` a `ScreenMap`'s `(mul, add)` and `alpha` the pane's opacity;
@@ -299,6 +303,7 @@ pub(crate) struct BeneathProgram {
     screen_map: ffi::types::GLint,
     mask_rect: ffi::types::GLint,
     mask_radii: ffi::types::GLint,
+    mask_smoothing: ffi::types::GLint,
     mask_size: ffi::types::GLint,
     erase: ffi::types::GLint,
     position: ffi::types::GLuint,
@@ -333,6 +338,7 @@ impl BeneathProgram {
                 screen_map: at(c"screen_map"),
                 mask_rect: at(c"mask_rect"),
                 mask_radii: at(c"mask_radii"),
+                mask_smoothing: at(c"mask_smoothing"),
                 mask_size: at(c"mask_size"),
                 erase: at(c"erase"),
                 position,
@@ -363,7 +369,7 @@ impl BeneathProgram {
         texture: ffi::types::GLuint,
         vertices: Vertices<'_>,
         draw: Draw,
-        (rect, radii, size): ([f32; 4], [f32; 4], [f32; 2]),
+        (rect, radii, size, smoothing): ([f32; 4], [f32; 4], [f32; 2], f32),
         scissors: &[[i32; 4]],
     ) {
         // SAFETY: the caller's contract.
@@ -373,6 +379,7 @@ impl BeneathProgram {
             gl.Uniform4f(self.mask_rect, rect[0], rect[1], rect[2], rect[3]);
             gl.Uniform4f(self.mask_radii, radii[0], radii[1], radii[2], radii[3]);
             gl.Uniform2f(self.mask_size, size[0], size[1]);
+            gl.Uniform1f(self.mask_smoothing, smoothing);
             gl.Enable(ffi::BLEND);
             match draw {
                 Draw::Backdrop { map, alpha } => {
@@ -404,26 +411,29 @@ impl BeneathProgram {
 /// An item's picture through its mesh, cut to its rounded rectangle and read
 /// with `samples` along each side, so one drawn small is the mean of all of
 /// it (`thumbnail::samples`).
-const PICTURE_FRAGMENT: &str = r"
+const PICTURE_FRAGMENT: &str = concat!(
+    r"
 precision highp float;
 uniform sampler2D tex;
 uniform float alpha;
 uniform vec4 mask_radii;
 uniform vec2 mask_size;
+uniform float mask_smoothing;
 uniform vec2 samples;
 uniform vec4 under;
 uniform vec3 card;
 uniform vec4 part;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
-void main() {
+",
+    solium_effects::corner_glsl!(),
+    r"void main() {
     vec2 uv = v_uvq.xy / v_uvq.z;
     vec2 middle = mask_size * 0.5;
     vec2 at = uv * mask_size - middle;
     float picked = at.x < 0.0 ? (at.y < 0.0 ? mask_radii.x : mask_radii.z) : (at.y < 0.0 ? mask_radii.y : mask_radii.w);
     float r = min(picked, min(middle.x, middle.y));
-    vec2 p = abs(at) - (middle - vec2(r));
-    float away = min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+    float away = solium_rounded(at, middle, r, mask_smoothing);
     float coverage = clamp(0.5 - away, 0.0, 1.0);
     vec2 apart = 1.0 / (mask_size * samples);
     vec2 first = uv - 0.5 / mask_size + 0.5 * apart;
@@ -443,7 +453,8 @@ void main() {
     float share = clamp(max(alpha * coverage, on_card), 0.0, 1.0);
     gl_FragColor = (picture + under * (1.0 - picture.a)) * share;
 }
-";
+",
+);
 
 /// The compiled program a thumbnail is drawn with: GL names only, so `Copy`.
 #[derive(Clone, Copy, Debug)]
@@ -453,6 +464,7 @@ pub(crate) struct PictureProgram {
     tex: ffi::types::GLint,
     alpha: ffi::types::GLint,
     mask_radii: ffi::types::GLint,
+    mask_smoothing: ffi::types::GLint,
     mask_size: ffi::types::GLint,
     samples: ffi::types::GLint,
     under: ffi::types::GLint,
@@ -488,6 +500,7 @@ impl PictureProgram {
                 tex: at(c"tex"),
                 alpha: at(c"alpha"),
                 mask_radii: at(c"mask_radii"),
+                mask_smoothing: at(c"mask_smoothing"),
                 mask_size: at(c"mask_size"),
                 samples: at(c"samples"),
                 under: at(c"under"),
@@ -516,7 +529,7 @@ impl PictureProgram {
         projection: &[f32; 9],
         texture: ffi::types::GLuint,
         vertices: &[f32],
-        (size, radii): ([f32; 2], [f32; 4]),
+        (size, radii, smoothing): ([f32; 2], [f32; 4], f32),
         ((alpha, card), under): ((f32, [f32; 3]), [f32; 4]),
         (samples, part): ([f32; 2], [f32; 4]),
         scissors: &[[i32; 4]],
@@ -527,6 +540,7 @@ impl PictureProgram {
             gl.UniformMatrix3fv(self.projection, 1, ffi::FALSE, projection.as_ptr());
             gl.Uniform4f(self.mask_radii, radii[0], radii[1], radii[2], radii[3]);
             gl.Uniform2f(self.mask_size, size[0], size[1]);
+            gl.Uniform1f(self.mask_smoothing, smoothing);
             gl.Uniform2f(self.samples, samples[0], samples[1]);
             gl.Uniform1f(self.alpha, alpha);
             gl.Uniform4f(self.under, under[0], under[1], under[2], under[3]);
@@ -558,8 +572,11 @@ impl PictureProgram {
 /// own edge: each point through the nearest point of the edge, at the same
 /// share of the same side or the same angle of the same corner. So a shadow
 /// goes round a body of any shape and is not stretched with it, and a body
-/// of the window's own shape reads every pixel where it is.
-const BODY_FRAGMENT: &str = r"
+/// of the window's own shape reads every pixel where it is. The body's
+/// corners ease into its sides as the item's do (`smoothing`); where they do,
+/// the window's edge is read that much further out, `bend`.
+const BODY_FRAGMENT: &str = concat!(
+    r"
 precision highp float;
 uniform sampler2D tex;
 uniform sampler2D other;
@@ -585,13 +602,16 @@ uniform float mixed;
 uniform float edge;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
+uniform float smoothing;
+uniform float pane_smoothing;
+",
+    solium_effects::corner_glsl!(),
+    r"
 float corner(vec2 at, vec4 of) {
     return at.x < 0.0 ? (at.y < 0.0 ? of.x : of.z) : (at.y < 0.0 ? of.y : of.w);
 }
-float away(vec2 at, vec2 middle, vec4 of) {
-    float r = min(corner(at, of), min(middle.x, middle.y));
-    vec2 p = abs(at) - (middle - vec2(r));
-    return min(max(p.x, p.y), 0.0) + length(max(p, 0.0)) - r;
+float away(vec2 at, vec2 middle, vec4 of, float eases) {
+    return solium_rounded(at, middle, min(corner(at, of), min(middle.x, middle.y)), eases);
 }
 // The mean over a fragment of a picture drawn `by` times its size. Each
 // reading is the mean of two by two pixels already, so down to two fifths
@@ -647,7 +667,7 @@ void main() {
     vec2 p = span.xy + (v_uvq.xy / v_uvq.z) * span.zw;
     vec2 middle = body * 0.5;
     vec2 at = p - middle;
-    float d = away(at, middle, radii);
+    float d = away(at, middle, radii, smoothing);
     if (kind < 0.5) {
         // The glass: a backdrop sampled where the body is, before it leans.
         gl_FragColor = texture2D(tex, p * map.xy + map.zw) * (alpha * clamp(0.5 - d, 0.0, 1.0));
@@ -666,16 +686,17 @@ void main() {
         vec2 along = middle - vec2(r);
         vec2 along_pane = half_pane - vec2(to);
         vec2 past = abs(at) - along;
+        float bend = smoothing > 0.0 ? d - away(at, middle, radii, 0.0) : 0.0;
         vec2 q;
         if (past.x > 0.0 && past.y > 0.0) {
             float far = length(past);
-            q = along_pane + past / max(far, 1e-4) * max(to + far - r, 0.0);
+            q = along_pane + past / max(far, 1e-4) * max(to + far - r + bend, 0.0);
         } else if (past.x - r > past.y - r) {
-            q = vec2(half_pane.x + abs(at.x) - middle.x,
+            q = vec2(half_pane.x + abs(at.x) - middle.x + bend,
                      abs(at.y) * along_pane.y / max(along.y, 1e-4));
         } else {
             q = vec2(abs(at.x) * along_pane.x / max(along.x, 1e-4),
-                     half_pane.y + abs(at.y) - middle.y);
+                     half_pane.y + abs(at.y) - middle.y + bend);
         }
         q = half_pane + sign(at) * q;
         // Softened where the capture ends, which for a window with nothing
@@ -703,11 +724,12 @@ void main() {
     if (map.z > 0.01) small *= clamp((body.x - p.x) / map.z, 0.0, 1.0);
     if (map.w > 0.01) large *= clamp((body.x - p.x) / map.w, 0.0, 1.0);
     vec2 half_pane = pane * 0.5;
-    float past = away(p + map.xy - half_pane, half_pane, pane_radii);
+    float past = away(p + map.xy - half_pane, half_pane, pane_radii, pane_smoothing);
     gl_FragColor = mix(small, large, mixed)
         * (alpha * clamp(0.5 + slack - d, 0.0, 1.0) * clamp(1.0 - past, 0.0, 1.0));
 }
-";
+"
+);
 
 /// A picture in a scene's own, for [`Body`]: the sheet it is on with its size
 /// in pixels, its tile there, where in the tile it begins, and where it lies
@@ -752,6 +774,7 @@ pub(crate) enum Body {
         /// is: nothing of a part is drawn past the body.
         body: [f32; 2],
         radii: [f32; 4],
+        smoothing: f32,
         corner: [f32; 2],
         mixed: f32,
         slack: f32,
@@ -759,7 +782,7 @@ pub(crate) enum Body {
 }
 
 /// The names of [`BODY_FRAGMENT`]'s uniforms, in [`BodyProgram::at`]'s order.
-const BODY_UNIFORMS: [&std::ffi::CStr; 23] = [
+const BODY_UNIFORMS: [&std::ffi::CStr; 25] = [
     c"projection",
     c"tex",
     c"other",
@@ -783,6 +806,8 @@ const BODY_UNIFORMS: [&std::ffi::CStr; 23] = [
     c"slack",
     c"mixed",
     c"edge",
+    c"smoothing",
+    c"pane_smoothing",
 ];
 
 /// The compiled body program: GL names only, so `Copy`.
@@ -824,9 +849,9 @@ impl BodyProgram {
     }
 
     /// Draw `what` over `vertices` (as [`BeneathProgram::draw`]'s), whose
-    /// texture coordinates run over `span` of the body of `size` and `radii`
-    /// (of the part's own place, for a part), at `alpha`, under each of
-    /// `scissors`.
+    /// texture coordinates run over `span` of the body of `size` and `radii`,
+    /// eased into its sides by `smoothing` (of the part's own place, for a
+    /// part), at `alpha`, under each of `scissors`.
     ///
     /// # Safety
     /// A GL context is current, and every name is this context's.
@@ -840,7 +865,7 @@ impl BodyProgram {
         projection: &[f32; 9],
         (texture, other): (ffi::types::GLuint, Option<ffi::types::GLuint>),
         vertices: &[f32],
-        (span, size, radii): ([f32; 4], [f32; 2], [f32; 4]),
+        (span, size, radii, smoothing): ([f32; 4], [f32; 2], [f32; 4], f32),
         (what, alpha): (&Body, f32),
         scissors: &[[i32; 4]],
     ) {
@@ -871,6 +896,8 @@ impl BodyProgram {
                 slack,
                 mixed,
                 edge,
+                eases,
+                pane_eases,
             ] = self.at;
             let four = |at, of: [f32; 4]| gl.Uniform4f(at, of[0], of[1], of[2], of[3]);
             let two = |at, of: [f32; 2]| gl.Uniform2f(at, of[0], of[1]);
@@ -879,6 +906,7 @@ impl BodyProgram {
             four(over, span);
             two(body, size);
             four(corners, radii);
+            gl.Uniform1f(eases, smoothing);
             let first = |of: &Lies| {
                 four(lies, of.lies);
                 four(tile, of.tile);
@@ -920,6 +948,7 @@ impl BodyProgram {
                     fades,
                     body: of,
                     radii: round,
+                    smoothing: of_eases,
                     corner,
                     mixed: share,
                     slack: room,
@@ -932,6 +961,7 @@ impl BodyProgram {
                     two(second_sheets, large.sheet);
                     two(pane, *of);
                     four(pane_radii, *round);
+                    gl.Uniform1f(pane_eases, *of_eases);
                     four(map, [corner[0], corner[1], fades[0], fades[1]]);
                     gl.Uniform1f(mixed, *share);
                     gl.Uniform1f(slack, *room);

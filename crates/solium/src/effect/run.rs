@@ -91,6 +91,8 @@ pub(crate) struct Inputs<'a> {
     /// The mask's radii in pixels: top-left, top-right, bottom-left,
     /// bottom-right.
     pub(crate) radii: [f32; 4],
+    /// `sol_smoothing`: how far those corners ease into the sides.
+    pub(crate) smoothing: f32,
     /// Seconds, from the one clock (#164).
     pub(crate) time: f32,
     pub(crate) transition: Transition,
@@ -753,6 +755,7 @@ impl Draw<'_> {
                 [side(self.inputs.padded.0), side(self.inputs.padded.1)],
             );
             vec4("sol_radii", self.inputs.radii);
+            float("sol_smoothing", self.inputs.smoothing);
             float("sol_progress", self.inputs.transition.progress);
             float("sol_clamped", self.inputs.transition.clamped);
             float("sol_direction", self.inputs.transition.direction);

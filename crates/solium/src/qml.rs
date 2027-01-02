@@ -237,6 +237,30 @@ unsafe fn borrowed_from_qt<'a>(ptr: *const c_char) -> Option<Cow<'a, str>> {
     Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy())
 }
 
+/// The corner curve for `qml/rounded.cpp`'s shader, NUL-terminated: the one
+/// definition the compositor's shaders join (`solium_effects::corner`).
+#[expect(unsafe_code, reason = "the Qt host calls this across the C ABI")]
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_glsl() -> *const c_char {
+    const SOURCE: &str = concat!(solium_effects::corner_glsl!(), "\0");
+    SOURCE.as_ptr().cast()
+}
+
+/// `solium_effects::corner::reach`, for the outline the Qt host draws where it
+/// paints in software (`qml/thumbnail.cpp`).
+#[expect(unsafe_code, reason = "the Qt host calls this across the C ABI")]
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_reach(r: f64, smoothing: f64, half: f64) -> f64 {
+    solium_effects::corner::reach(r, smoothing, half)
+}
+
+/// `solium_effects::corner::power`, beside [`solium_corner_reach`].
+#[expect(unsafe_code, reason = "the Qt host calls this across the C ABI")]
+#[unsafe(no_mangle)]
+extern "C" fn solium_corner_power(r: f64, a: f64) -> f64 {
+    solium_effects::corner::power(r, a)
+}
+
 /// Qt's entire diagnostic channel, arriving in `tracing`.
 ///
 /// The one function in this module that is *called* across the boundary rather
