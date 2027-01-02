@@ -198,6 +198,9 @@ impl Solium {
             drop(kept.scene.picture(renderer, kept.size, scale));
             kept.fresh = false;
             self.redraw = true;
+            // And what its way out of an item is drawn with, which the first
+            // flight would compile in the frame it begins in.
+            let _ = (self.programs.warp(renderer), self.programs.body(renderer));
         }
     }
 
