@@ -564,8 +564,11 @@ Repeater {
 | `workspace` | a workspace's `id`, when neither is: its windows where their layout has them, in view or not, over its monitors' background |
 | `radius` | the corners it is cut to, or `Solium.radius` for four of them |
 | `color` | what is under a window that is see-through; the desktop under the scene when it is not given |
-| `shown` | whether there is a picture: `false` for what is not there, and for a private window |
+| `shown` | whether there is a picture: `false` for what is not there, and for a private window. A window still loading has one, of its loading scene |
 | `sourceWidth`, `sourceHeight` | the size of what it pictures, and the item's implicit size |
+| `place` | where what it pictures is, in the scene's own coordinates |
+| `fit` | `"stretch"`, or `"cover"`: in its own proportions, from its top, whatever shape the item has (`thumbnail::tests::a_picture_that_covers_its_item_keeps_its_shape`) |
+| `instead` | the item *is* the window: see [below](#window-card) |
 
 It is an item like any other: turned, scaled, clipped and faded, over what the
 scene draws before it and under what it draws after it. The compositor draws
@@ -593,6 +596,120 @@ item is in, nothing of the desktop shows through the edge of the picture or
 through one whose own `opacity` is below 1
 (`thumbnail::tests::nothing_of_the_desktop_shows_round_a_picture_on_an_opaque_card`);
 over anything else the scene draws under it, a little does.
+
+<a id="window-card"></a>
+### An item that is a window
+
+A dock's icon, a player in a bar, a tile of a launcher: an item that grows into
+a window and comes back to be the item, in the hand or by itself. There is one
+of it. `WindowCard` is such an item:
+
+```qml
+import QtQuick
+import Solium
+
+Row {
+    spacing: 8
+    WindowList { id: windows; monitor: Solium.monitor.name }
+    Repeater {
+        model: windows
+        WindowCard {
+            id: card
+            required property var model
+            width: 48; height: 48; radius: 12
+            window: model.id
+            Image {
+                anchors.centerIn: parent
+                width: Math.min(parent.width, parent.height); height: width
+                source: "image://solium/icon/" + Apps.get(card.model.appId).icon + "?size=128"
+                opacity: 1 - 3 * card.progress
+            }
+        }
+    }
+}
+```
+
+A tap opens it, a pull takes it out under the hand, and let go it flies on with
+the hand's speed to the end it is nearer. It can be caught on its way and turned
+round. Whatever puts the window away, a key, its own button, the application,
+brings it back here, and a window that is opened from here comes out of here
+while it is still loading
+(`qml::hosted::tests::a_window_card_goes_between_its_item_and_its_window`).
+
+**Nothing in it is timed, and nothing in yours should be.** The card's size is
+a spring's, and its content is laid out by the size it has in this frame and by
+`progress`. So say what is there at each size, and not when. What is drawn in the
+card is over the window's picture, so have it gone before the window is to be
+read, and nobody sees the one through the other.
+
+| | |
+|---|---|
+| `window` | the window's `id`; `0`, and it is an item like any other |
+| `radius`, `windowRadius` | its corners as the item, and as the window |
+| `progress` | how much of it is the window, 0 to 1 |
+| `stops`, `stage` | places it also stops at on the way, `{ x, y, width, height, radius }` in the scene, such as a bar's player before its application; and where along them it is, 0 the item |
+| `color`, `material` | what is under it. With the material your windows have, nothing changes as the card becomes the window |
+| `shown` | how much of the window's picture is there, by `progress` when not given |
+| `view`, `viewRadius` | where in the card the window's picture is |
+| `stiffness`, `backStiffness` | the springs out and back |
+| `pull`, `tapOpens` | how far a hand pulls it from a stop to the next, 0 for not at all; whether a tap opens it |
+| `over` | the item it is laid over on its way; the scene when not given |
+| `moving`, `held`, `away` | it is on its way, it is in a hand, it is the window and its place here is empty |
+| `open()`, `close()`, `go(stop)` | send it |
+| `take(x, y)`, `carry(x, y)`, `release(vx, vy)` | for a gesture of your own, in the scene's coordinates |
+| `tapped`, `arrived` | signals |
+
+Four things to know:
+
+- **A window has one card, for as long as it lives.** Settle which item is its
+  own once: a delegate that is made again on the way starts again. A launched
+  window's row says its `appId` from its first frame
+  (`state::tests::real_client::reflow_on_close::hosted::a_launched_window_says_its_application_while_it_loads`).
+- The surface must cover where the card goes: one over the whole monitor, which
+  takes presses only where an item does, and which is declared before a bar it
+  is to be drawn over.
+- What `stops` are made of must not go by the size the card has now, such as the
+  height of a text that grows with it: each would change the other, with no end
+  to it, and a scene that never finishes its frame holds up the desktop. Measure
+  by what it is at that stop.
+- What the configuration itself plays as a window is minimized or shown again
+  is not seen, as the window is not there to play it. The same window is not
+  also given a [morph](#window-morph).
+
+[`examples/dock`](../examples/dock/README.md) is a dock made so, to copy.
+
+**A transition of your own** needs only the one thing `WindowCard` stands on, a
+`Thumbnail` with `instead`:
+
+```qml
+Thumbnail {
+    window: model.id
+    instead: true
+    visible: turning.running        // while it is there, the window is not
+    // `place` is where the window is: begin or end there.
+    x: place.x; y: place.y; width: place.width; height: place.height
+    fit: "cover"
+    rotation: turning.angle
+}
+```
+
+While the item is drawn, the window is drawn nowhere else and takes no press; in
+the frame the item goes, the window is in its place. The compositor settles both
+after the scene is laid out and before anything of the frame is drawn, so no
+frame has both and none has neither
+(`state::tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_is_drawn_nowhere_else`,
+`state::tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`).
+So there is nothing to agree on with the window: end where `place` is
+(`state::tests::real_client::thumbnails::a_thumbnail_hears_where_its_window_is`),
+with the corners and the material of your windows, and hide the item. Turn it,
+bend it, cut it in pieces on the way: it is an item.
+
+A window that is put away by `Solium.send("windows.minimize", { id })` and
+brought by `"windows.focus"` keeps its picture either way.
+
+Where `Solium.morph` below is enough, it is less to write: name an item and a
+window, and the compositor flies between them. It is not for the hand, and the
+flight is the compositor's and not yours.
 
 <a id="morphs"></a>
 ### One thing in two scenes
@@ -951,7 +1068,8 @@ published, and `power` reads `"off"` only while another monitor is drawn.
 
 **Windows, live.** `Windows` is every window, a list model built from the
 compositor's own panes and updated in place once per frame: `id`, `title`,
-`appId`, `pid`, `xwayland`, `monitor`, `workspace`, `focused`, `focusOrder`
+`appId` (while it loads, the entry it was launched from), `pid`, `xwayland`,
+`monitor`, `workspace`, `focused`, `focusOrder`
 (0 is the most recently focused, and a window that closes leaves no gap),
 `urgent` (it asked for attention nobody could see, until it is focused),
 `fullscreen` and `maximized` (as the compositor last set them, without
@@ -1071,8 +1189,8 @@ that is never null, with `valid` false for an id nothing installed answers --
 so a pinned app that was removed is a ghost, not a hole, the same Ruling 17
 convention `Windows` and `Workspaces` already keep. `Apps.ready` is false
 until the first scan completes. A row: `id` (the desktop file id), `name`,
-`genericName`, `icon` (an `image://solium/icon/...` URL, ready for an
-`Image`), `categories`, `keywords`. A scene launches one with
+`genericName`, `icon` (its name, which `"image://solium/icon/" + icon` draws in
+an `Image`), `categories`, `keywords`. A scene launches one with
 `Solium.send("apps.launch", { id })`, routed to the compositor's existing
 spawn path (`launch.rs`) the same way `windows.focus` is; a running app is
 found by joining `Windows`' `appId` to an `Apps` row's `id` in the scene or in

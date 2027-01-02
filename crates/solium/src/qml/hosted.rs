@@ -4122,6 +4122,98 @@ pub(crate) mod tests {
         });
     }
 
+    /// **A `WindowCard` is its window**: resting, it is the item; its window
+    /// shown again, it goes from there to where the window is, standing in for
+    /// it at every step, and is not there once it has come to it; put away
+    /// half way, it turns round from where it is, with no step back or on. Its
+    /// picture is on its paper, so the desktop is not seen between the two.
+    #[test]
+    fn a_window_card_goes_between_its_item_and_its_window() {
+        use crate::json::Json;
+        use crate::models::diff::{Row, diff, render};
+        use smithay::utils::Rectangle;
+
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = hosted(
+                "solium-hosted-window-card",
+                r#"
+                import QtQuick
+                import Solium
+                Item {
+                    WindowCard { id: card; x: 4; y: 8; width: 10; height: 10; window: 931; color: "black" }
+                    readonly property int across: Math.round(card.body.width)
+                    readonly property int start: Math.round(card.body.parent === card ? card.x : card.body.x)
+                    readonly property int seen: card.body.visible ? 1 : 0
+                    readonly property int instead: card.picture.visible && card.body.visible ? 1 : 0
+                }
+                "#,
+                "card-1",
+            );
+            let row = |minimized: bool| {
+                let mut row = window_row(931, "card-1", false, 0);
+                row.values.insert("minimized", Json::Bool(minimized));
+                vec![row]
+            };
+            let mut held: Vec<Row> = Vec::new();
+            let mut say = |rows: Vec<Row>| {
+                assert!(super::apply_rows(
+                    super::Model::Windows,
+                    &render(&diff(&held, &rows))
+                ));
+                held = rows;
+            };
+            let mut clock = std::time::Duration::from_secs(200);
+            let mut frame = |scene: &mut Scene| {
+                clock += std::time::Duration::from_millis(10);
+                crate::qml::tick(clock);
+                let _ = scene.read_regions();
+                (scene.get_int("across"), scene.get_int("start"))
+            };
+            let window = Rectangle::new((20, 0).into(), (40, 30).into());
+
+            say(row(true));
+            let item = scene.read_regions().expect("new");
+            let picture = item.iter().find(|region| region.picture.is_some());
+            let id = picture.expect("the card's picture").id;
+            scene.set_region_shown(id, Some(window));
+            frame(&mut scene);
+            assert_eq!(frame(&mut scene), (10, 4), "resting, it is the item");
+            assert_eq!(scene.get_int("instead"), 0);
+
+            say(row(false));
+            let mut last = (10, 4);
+            let mut steps = 0;
+            while scene.get_int("seen") == 1 && steps < 300 {
+                assert_eq!(scene.get_int("instead"), 1, "the window is the card's");
+                let read = scene.read_regions();
+                let paper = read
+                    .iter()
+                    .flatten()
+                    .find(|region| region.picture.is_some());
+                let paper = paper.map_or(1.0, |region| region.card);
+                assert!(paper > 0.99, "the picture is on the card's paper: {paper}");
+                let at = frame(&mut scene);
+                assert!(at.0 >= last.0 && at.1 >= last.1 && at.0 <= 40, "{at:?}");
+                last = at;
+                steps += 1;
+            }
+            assert!(steps > 5 && steps < 300, "{steps} frames to {last:?}");
+            assert_eq!(last, (40, 20), "it is gone where the window is");
+
+            say(row(true));
+            for _ in 0..8 {
+                last = frame(&mut scene);
+            }
+            assert!(last.0 > 10 && last.0 < 40, "{last:?} is half way");
+            say(row(false));
+            let turned = frame(&mut scene);
+            assert!((turned.0 - last.0).abs() <= 4, "{last:?} to {turned:?}");
+            say(Vec::new());
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+        });
+    }
+
     /// **Qt Quick's `Window` is still Qt Quick's beside the windows model**
     /// (Ruling 1a): `Windows`' row type has no name in `Solium`, so a scene
     /// that imports both and writes `Window {}` builds a Qt Quick window.
