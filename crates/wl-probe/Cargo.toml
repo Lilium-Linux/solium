@@ -24,6 +24,9 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # A buffer of its own on the GPU, for a capture into one (`gpu.rs`); the version
 # Smithay already brings.
 gbm = { version = "0.18", default-features = false }
+# CLOCK_MONOTONIC, which commit timing's timestamps are on and `std` does not
+# expose (#76). Already in the lockfile, at this version, through smithay.
+rustix = { version = "1", features = ["time"] }
 
 # Not the workspace lints. Those deny `unwrap`, `expect` and `panic` because a
 # compositor crash takes the session with it — there is no supervisor and

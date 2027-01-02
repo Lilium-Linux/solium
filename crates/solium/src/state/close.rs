@@ -118,9 +118,9 @@ impl Solium {
         // that had already gone.
         //
         // With no patience, and for an X11 window or one whose application
-        // never arrived, the fade starts now. So does a scene's own window
-        // (`sol.window`): it has no application to refuse, and its way back
-        // into its item begins on the frame it is closed in.
+        // never arrived, the fade starts now. So does a scene's own window:
+        // it has no application to refuse, and its way back into its item
+        // begins on the frame it is closed in.
         if !self.close_patience.is_zero()
             && pane.client().and_then(Window::toplevel).is_some()
             && !self.windowed.holds(id)

@@ -443,6 +443,8 @@ pub(crate) fn pass(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     for output in &due {
+        // Every commit applied by now is in what this pass makes (#76).
+        crate::fifo::latch(output, now);
         state.send_resize_frames_on(output, wall, interval(output));
     }
     let _ = state.display_handle.flush_clients();

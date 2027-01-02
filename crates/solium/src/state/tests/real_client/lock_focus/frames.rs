@@ -538,3 +538,5 @@ fn a_layer_surface_on_a_dark_monitor_is_told_to_draw_once_a_second_and_not_every
         "idle.off_frame_interval = 0 still told it to draw"
     );
 }
+
+mod client_pacing;
