@@ -3877,7 +3877,7 @@ pub(crate) fn part_radii(state: &Solium, source: &PartSource<'_>, scale: f64) ->
         | PartSource::LayerShell(_)
         | PartSource::Drag => [0.0; 4],
         // Square for one that is turned: its box is upright, and the item is
-        // cut out of what is drawn in it ([`region_elements`]).
+        // cut out of what is drawn in it ([`region_element`]).
         PartSource::Region(id, output, item) => state
             .region_at(*id, output, *item)
             .filter(|placed| placed.turned.is_none())
@@ -5094,8 +5094,12 @@ fn t2_cut(
     // A live backdrop reads everything beneath its part, whatever its band
     // (#209).
     if chain.tier == crate::effect::rules::Tier::Live {
+        let over = match owner {
+            Whose::Region(id, monitor, item) => state.regions.picture_under(*id, monitor, *item),
+            _ => None,
+        };
         return Some(crate::effect::xray::Cut::Beneath(
-            crate::effect::xray::owner_key(owner),
+            crate::effect::xray::owner_key(owner, over),
         ));
     }
     let band = match owner {
@@ -7614,64 +7618,66 @@ pub(crate) fn elements(
         .filter(|_| !prepared.slots.is_empty())
         .map(smithay::output::Output::name);
     let listed = on_screen(state, screen, now);
-    let mut draw = |each: Walked| match each {
-        Walked::Stacked(each) => {
-            // What is drawn for a scene's items goes with the scene: in
-            // front of them just over it, and behind them just under.
-            let scene = match (&each, output.as_ref()) {
-                (Stacked::Surface(id, ..), Some(output)) if !state.regions.is_empty() => {
-                    Some((*id, output))
+    let mut draw =
+        |each: Walked| match each {
+            Walked::Stacked(each) => {
+                // What is drawn for a scene's items goes with the scene: in
+                // front of them just over it, and behind them just under.
+                let scene = match (&each, output.as_ref()) {
+                    (Stacked::Surface(id, ..), Some(output)) if !state.regions.is_empty() => {
+                        Some((*id, output))
+                    }
+                    _ => None,
+                };
+                if let Some((id, on)) = scene {
+                    let over = (Slot::Front, screen, scale);
+                    let items = state.regions.of(id, &on.name());
+                    elements.extend(items.iter().rev().filter_map(|held| {
+                        region_element(state, &prepared.slots, id, on, held, over)
+                    }));
                 }
-                _ => None,
-            };
-            if let Some((id, on)) = scene {
-                let over = (Slot::Front, screen, scale);
-                region_elements(state, &prepared.slots, id, on, over, &mut elements);
-            }
-            stacked_elements(
-                state,
-                renderer,
-                prepared,
-                output.as_ref(),
-                each,
-                screen,
-                now,
-                crate::surface::Raster::at(scale),
-                &mut elements,
-            );
-            if let Some((id, on)) = scene {
-                let from = (screen.loc.to_f64(), scale);
-                picture_elements(state, id, on, from, 1.0, true, &mut elements);
-                let under = (Slot::Behind, screen, scale);
-                region_elements(state, &prepared.slots, id, on, under, &mut elements);
-            }
-        }
-        Walked::Slot(owner, slot, rect, alpha) => {
-            let rect = match owner {
-                crate::effect::plan::Owner::LayerShell(_) => rect,
-                crate::effect::plan::Owner::Surface(..)
-                | crate::effect::plan::Owner::Pane(..)
-                | crate::effect::plan::Owner::Region(..)
-                | crate::effect::plan::Owner::Drag(_) => {
-                    Rectangle::new(rect.loc - screen.loc, rect.size)
+                stacked_elements(
+                    state,
+                    renderer,
+                    prepared,
+                    output.as_ref(),
+                    each,
+                    screen,
+                    now,
+                    crate::surface::Raster::at(scale),
+                    &mut elements,
+                );
+                if let Some((id, on)) = scene {
+                    let at = (screen, scale);
+                    beneath_scene(state, &prepared.slots, id, on, at, &mut elements);
                 }
-            };
-            let part = Mask::Rect {
-                rect: rect.to_f64(),
-                radii: Corners::all(0.0),
-            };
-            elements.extend(slot_element(
-                state,
-                &prepared.slots,
-                &owner,
-                slot,
-                part,
-                scale,
-                alpha,
-                (monitor.as_deref(), Within::Screen),
-            ));
-        }
-    };
+            }
+            Walked::Slot(owner, slot, rect, alpha) => {
+                let rect = match owner {
+                    crate::effect::plan::Owner::LayerShell(_) => rect,
+                    crate::effect::plan::Owner::Surface(..)
+                    | crate::effect::plan::Owner::Pane(..)
+                    | crate::effect::plan::Owner::Region(..)
+                    | crate::effect::plan::Owner::Drag(_) => {
+                        Rectangle::new(rect.loc - screen.loc, rect.size)
+                    }
+                };
+                let part = Mask::Rect {
+                    rect: rect.to_f64(),
+                    radii: Corners::all(0.0),
+                };
+                elements.extend(slot_element(
+                    state,
+                    &prepared.slots,
+                    &owner,
+                    slot,
+                    part,
+                    scale,
+                    alpha,
+                    (monitor.as_deref(), Within::Screen),
+                ));
+            }
+        };
     match monitor.as_deref() {
         Some(on) => stacked_walk(
             listed,
@@ -7710,185 +7716,228 @@ pub(crate) fn lift_of(frame: &present::Frame) -> f32 {
     }
 }
 
-/// What is drawn in one `slot` of the items of a scene's instance on
-/// `output`, onto `into`, topmost first: the later an item was made, the
-/// higher. Each is where its scene draws its item this frame, to the fraction
-/// of a pixel, at its opacity, cut to its rounded shape and to what its
-/// ancestors clip it to; one that is turned or sheared is cut out of the
-/// upright box its result was made for, by the item's own outline.
+/// What is drawn in one `slot` of an item of a scene's instance on `output`:
+/// where its scene draws the item this frame, to the fraction of a pixel, at
+/// its opacity, cut to its rounded shape and to what its ancestors clip it
+/// to; one that is turned or sheared is cut out of the upright box its result
+/// was made for, by the item's own outline.
 /// `state::tests::real_client::regions::a_region_is_placed_where_its_surface_is_carried`
 /// pins where.
-fn region_elements(
+fn region_element(
     state: &Solium,
     slots: &Slots,
     id: crate::scripted::SurfaceId,
     output: &smithay::output::Output,
+    held: &crate::state::regions::Held,
     (slot, screen, scale): (Slot, Rectangle<i32, Logical>, f64),
-    into: &mut Vec<Element>,
-) {
+) -> Option<Element> {
     if slots.is_empty() {
-        return;
+        return None;
     }
-    let monitor = output.name();
-    for held in state.regions.of(id, &monitor).iter().rev() {
-        let owner = crate::effect::plan::Owner::Region(id, monitor.clone(), held.region.id);
-        if !slots.is_ready_on(&owner, slot, &monitor) {
-            continue;
+    let monitor = &output.name();
+    let owner = crate::effect::plan::Owner::Region(id, monitor.to_owned(), held.region.id);
+    if !slots.is_ready_on(&owner, slot, monitor) {
+        return None;
+    }
+    let placed = state.region_at(id, output, held.region.id)?;
+    let origin = screen.loc.to_f64();
+    let part = Mask::Rect {
+        rect: Rectangle::new(placed.bounds.loc - origin, placed.bounds.size),
+        radii: placed.radii,
+    };
+    let drawn = slot_element(
+        state,
+        slots,
+        &owner,
+        slot,
+        part,
+        scale,
+        placed.alpha,
+        (Some(monitor), Within::Screen),
+    );
+    let clip = placed.clip.map(|clip| {
+        Rectangle::new(clip.loc - origin, clip.size)
+            .to_physical(scale)
+            .to_i32_round::<i32>()
+    });
+    match (drawn, placed.turned) {
+        (Some(Element::Effect(result)), Some(corners)) => {
+            let corners = corners.map(|corner| (corner - origin).to_physical(scale));
+            let size = held.region.size;
+            let shape = crate::effect::beneath::Shape::of_part(
+                size.to_physical(scale),
+                radii_of(corners_times(held.region.radii, scale)),
+            );
+            state.programs.beneath_compiled().map(|program| {
+                Element::Beneath(crate::effect::beneath::Beneath::cut_out(
+                    &result,
+                    crate::warp::Mesh::between(corners),
+                    shape,
+                    program,
+                    clip,
+                ))
+            })
         }
-        let Some(placed) = state.region_at(id, output, held.region.id) else {
-            continue;
-        };
-        let origin = screen.loc.to_f64();
-        let part = Mask::Rect {
-            rect: Rectangle::new(placed.bounds.loc - origin, placed.bounds.size),
-            radii: placed.radii,
-        };
-        let drawn = slot_element(
-            state,
-            slots,
-            &owner,
-            slot,
-            part,
-            scale,
-            placed.alpha,
-            (Some(&monitor), Within::Screen),
-        );
-        let clip = placed.clip.map(|clip| {
-            Rectangle::new(clip.loc - origin, clip.size)
-                .to_physical(scale)
-                .to_i32_round::<i32>()
-        });
-        let drawn = match (drawn, placed.turned) {
-            (Some(Element::Effect(result)), Some(corners)) => {
-                let corners = corners.map(|corner| (corner - origin).to_physical(scale));
-                let size = held.region.size;
-                let shape = crate::effect::beneath::Shape::of_part(
-                    size.to_physical(scale),
-                    radii_of(corners_times(held.region.radii, scale)),
-                );
-                state.programs.beneath_compiled().map(|program| {
-                    Element::Beneath(crate::effect::beneath::Beneath::cut_out(
-                        &result,
-                        crate::warp::Mesh::between(corners),
-                        shape,
-                        program,
-                        clip,
-                    ))
-                })
-            }
-            // A crossfade of two rules on an item that is turned or clipped
-            // is drawn whole for as long as it lasts.
-            (Some(Element::Effect(result)), None) => {
-                let result = match clip {
-                    Some(clip) => {
-                        let at = result.placement().dst;
-                        let inside = Rectangle::new(clip.loc - at.loc, clip.size);
-                        result.in_region(vec![inside])
-                    }
-                    None => result,
-                };
-                // The look of it may change with nothing run again: a radius
-                // the effect does not read, what it is clipped to.
-                let look = region_look(&placed.radii, clip);
-                Some(Element::Effect(result.looking(look)))
-            }
-            (drawn, _) => drawn,
-        };
-        into.extend(drawn);
+        // A crossfade of two rules on an item that is turned or clipped
+        // is drawn whole for as long as it lasts.
+        (Some(Element::Effect(result)), None) => {
+            let result = match clip {
+                Some(clip) => {
+                    let at = result.placement().dst;
+                    let inside = Rectangle::new(clip.loc - at.loc, clip.size);
+                    result.in_region(vec![inside])
+                }
+                None => result,
+            };
+            // The look of it may change with nothing run again: a radius
+            // the effect does not read, what it is clipped to.
+            let look = region_look(&placed.radii, clip);
+            Some(Element::Effect(result.looking(look)))
+        }
+        (drawn, _) => drawn,
     }
+}
+
+/// Which of a scene's pictures are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pictures {
+    All,
+    /// All but those of monitors and workspaces, for a target such a picture
+    /// is itself made of.
+    Windows,
+    /// Those of windows, beneath this item in the order the scene paints.
+    Under(u32),
 }
 
 /// What the `Thumbnail`s of a scene's instance on `output` show, onto `into`,
 /// topmost first as the scene's other items are: each beneath the scene,
 /// through the hole its item keeps there, where the item is this frame.
 /// `origin` is what of the desktop the target's corner is, and its scale;
-/// `alpha` what the scene is drawn at less than its own. `all` false leaves
-/// out the pictures of monitors and workspaces, for a target such a picture
-/// is itself made of.
+/// `alpha` what the scene is drawn at less than its own.
 pub(crate) fn picture_elements(
     state: &Solium,
     id: crate::scripted::SurfaceId,
     output: &smithay::output::Output,
-    (origin, scale): (Point<f64, Logical>, f64),
+    from: (Point<f64, Logical>, f64),
     alpha: f32,
-    all: bool,
+    which: Pictures,
     into: &mut Vec<Element>,
 ) {
-    use crate::thumbnail::{Picture, Subject};
-    if state.thumbnails.is_empty() {
-        return;
-    }
-    let Some(program) = state.programs.picture_compiled() else {
-        return;
-    };
-    let monitor = output.name();
     let Some((_, surface_alpha)) = surface_drawn_at(state, id, output) else {
         return;
     };
-    for held in state.regions.of(id, &monitor).iter().rev() {
-        let region = &held.region;
-        let Some(subject) = region.picture.as_ref().filter(|subject| {
-            // Its scene draws it.
-            !region.texture
-                && held.pictured.is_some()
-                && (all || matches!(subject, Subject::Window(_)))
-        }) else {
-            continue;
-        };
-        let (Some(placed), Some(capture), Some(drawn_as)) = (
-            state.region_at(id, output, region.id),
-            state.thumbnails.picture(subject),
-            state.thumbnails.id_of(&(id, monitor.clone(), region.id)),
-        ) else {
-            continue;
-        };
-        let at = |corner: Point<f64, Logical>| (corner - origin).to_physical(scale);
-        let (size, mesh) = match placed.turned {
-            Some(corners) => (
-                region.size.upscale(region.zoom()),
-                crate::warp::Mesh::between(corners.map(at)),
-            ),
-            None => (
-                placed.bounds.size,
-                crate::warp::Mesh::quad(Rectangle::new(
-                    at(placed.bounds.loc),
-                    placed.bounds.size.to_physical(scale),
-                )),
-            ),
-        };
-        let shape = crate::effect::beneath::Shape::of_part(
-            size.to_physical(scale),
-            radii_of(corners_times(placed.radii, scale)),
-        );
-        let clip = placed.clip.map(|clip| {
-            Rectangle::new(clip.loc - origin, clip.size)
-                .to_physical(scale)
-                .to_i32_round::<i32>()
-        });
-        let inherited = if region.own_opacity > 0.0 {
-            region.opacity / region.own_opacity
-        } else {
-            0.0
-        };
-        let surface = f64::from(surface_alpha * alpha);
-        let share =
-            crate::thumbnail::Share::of((region.own_opacity, inherited, surface), region.card);
-        let showing = crate::thumbnail::Showing::of(
-            region.part,
-            held.pictured.map(|of| of.size).unwrap_or_default(),
-            region.covers,
-        );
-        into.extend(
-            Picture::new(
-                drawn_as,
-                capture,
-                (mesh, shape, clip),
-                (share, region.under, showing),
-                program,
-            )
-            .map(Element::Picture),
-        );
+    let held = state.regions.of(id, &output.name());
+    let held = match which {
+        Pictures::Under(item) => {
+            let at = held.iter().position(|held| held.region.id == item);
+            held.get(..at.unwrap_or(0)).unwrap_or(&[])
+        }
+        Pictures::All | Pictures::Windows => held,
+    };
+    let all = which == Pictures::All;
+    let alpha = surface_alpha * alpha;
+    into.extend(
+        held.iter()
+            .rev()
+            .filter_map(|held| picture_element(state, id, output, held, from, (alpha, all))),
+    );
+}
+
+/// What is drawn just under a scene for its items, onto `into`, topmost
+/// first: what its `Thumbnail`s show and the materials behind its items, in
+/// the order the scene paints them, so a material that lies over a picture is
+/// over it.
+/// `state::tests::real_client::thumbnails::a_material_over_a_picture_is_drawn_over_it`.
+fn beneath_scene(
+    state: &Solium,
+    slots: &Slots,
+    id: crate::scripted::SurfaceId,
+    output: &smithay::output::Output,
+    (screen, scale): (Rectangle<i32, Logical>, f64),
+    into: &mut Vec<Element>,
+) {
+    let alpha = surface_drawn_at(state, id, output).map(|(_, alpha)| alpha);
+    for held in state.regions.of(id, &output.name()).iter().rev() {
+        into.extend(alpha.and_then(|alpha| {
+            let from = (screen.loc.to_f64(), scale);
+            picture_element(state, id, output, held, from, (alpha, true))
+        }));
+        let under = (Slot::Behind, screen, scale);
+        into.extend(region_element(state, slots, id, output, held, under));
     }
+}
+
+/// What one item of a scene's instance on `output` pictures, where the item is
+/// this frame ([`picture_elements`]).
+fn picture_element(
+    state: &Solium,
+    id: crate::scripted::SurfaceId,
+    output: &smithay::output::Output,
+    held: &crate::state::regions::Held,
+    (origin, scale): (Point<f64, Logical>, f64),
+    (alpha, all): (f32, bool),
+) -> Option<Element> {
+    use crate::thumbnail::{Picture, Subject};
+    if state.thumbnails.is_empty() {
+        return None;
+    }
+    let program = state.programs.picture_compiled()?;
+    let monitor = &output.name();
+    let region = &held.region;
+    let subject = region.picture.as_ref().filter(|subject| {
+        // Its scene draws it.
+        !region.texture && held.pictured.is_some() && (all || matches!(subject, Subject::Window(_)))
+    })?;
+    let (Some(placed), Some(capture), Some(drawn_as)) = (
+        state.region_at(id, output, region.id),
+        state.thumbnails.picture(subject),
+        state.thumbnails.id_of(&(id, monitor.to_owned(), region.id)),
+    ) else {
+        return None;
+    };
+    let at = |corner: Point<f64, Logical>| (corner - origin).to_physical(scale);
+    let (size, mesh) = match placed.turned {
+        Some(corners) => (
+            region.size.upscale(region.zoom()),
+            crate::warp::Mesh::between(corners.map(at)),
+        ),
+        None => (
+            placed.bounds.size,
+            crate::warp::Mesh::quad(Rectangle::new(
+                at(placed.bounds.loc),
+                placed.bounds.size.to_physical(scale),
+            )),
+        ),
+    };
+    let shape = crate::effect::beneath::Shape::of_part(
+        size.to_physical(scale),
+        radii_of(corners_times(placed.radii, scale)),
+    );
+    let clip = placed.clip.map(|clip| {
+        Rectangle::new(clip.loc - origin, clip.size)
+            .to_physical(scale)
+            .to_i32_round::<i32>()
+    });
+    let inherited = if region.own_opacity > 0.0 {
+        region.opacity / region.own_opacity
+    } else {
+        0.0
+    };
+    let surface = f64::from(alpha);
+    let share = crate::thumbnail::Share::of((region.own_opacity, inherited, surface), region.card);
+    let showing = crate::thumbnail::Showing::of(
+        region.part,
+        held.pictured.map(|of| of.size).unwrap_or_default(),
+        region.covers,
+    );
+    Picture::new(
+        drawn_as,
+        capture,
+        (mesh, shape, clip),
+        (share, region.under, showing),
+        program,
+    )
+    .map(Element::Picture)
 }
 
 /// What moves an item's result's commit beside the result itself: how it is

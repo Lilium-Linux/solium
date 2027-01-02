@@ -10,6 +10,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
+#include <QtCore/QVarLengthArray>
 #include <QtGui/QColor>
 #include <QtQml/QJSValue>
 #include <QtQml/qqml.h>
@@ -314,11 +315,61 @@ void solium_region_radii(QQuickItem *item, double out[4])
              item, out);
 }
 
+namespace {
+
+/* Where an item is in the order its scene paints: at each level down from the
+ * root its `z`, and its place among its siblings. */
+struct Painted
+{
+    const SoliumAttached *region;
+    QVarLengthArray<std::pair<qreal, qsizetype>, 16> path;
+
+    /* Siblings go by `z` and then as they were declared. What is in an item
+     * goes over it, unless its `z` is under 0. */
+    bool operator<(const Painted &other) const
+    {
+        const qsizetype shared = qMin(path.size(), other.path.size());
+        for (qsizetype level = 0; level < shared; ++level) {
+            if (path[level] != other.path[level]) {
+                return path[level] < other.path[level];
+            }
+        }
+        if (path.size() == other.path.size()) {
+            return false;
+        }
+        return path.size() > shared ? path[shared].first < 0 : other.path[shared].first >= 0;
+    }
+};
+
+/* The regions, put in the order their items are painted in. */
+void in_paint_order(QList<SoliumAttached *> &regions)
+{
+    if (regions.size() < 2) {
+        return;
+    }
+    QList<Painted> painted;
+    painted.reserve(regions.size());
+    for (SoliumAttached *each : std::as_const(regions)) {
+        Painted &one = painted.emplace_back(Painted{each, {}});
+        for (QQuickItem *item = each->regionItem(); item != nullptr; item = item->parentItem()) {
+            const QQuickItem *parent = item->parentItem();
+            one.path.append({item->z(), parent == nullptr ? 0 : parent->childItems().indexOf(item)});
+        }
+        std::reverse(one.path.begin(), one.path.end());
+    }
+    std::stable_sort(painted.begin(), painted.end());
+    for (qsizetype at = 0; at < painted.size(); ++at) {
+        regions[at] = const_cast<SoliumAttached *>(painted[at].region);
+    }
+}
+} // namespace
+
 int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, SoliumQmlRegion *out,
                         int cap)
 {
     names.clear();
     hosting->regions_dirty = false;
+    in_paint_order(hosting->regions);
     int count = 0;
     for (const SoliumAttached *each : std::as_const(hosting->regions)) {
         QQuickItem *item = each->regionItem();

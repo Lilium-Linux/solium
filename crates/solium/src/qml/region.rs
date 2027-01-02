@@ -433,6 +433,31 @@ mod tests {
         });
     }
 
+    /// **Regions are read in the order their items are painted**, not in the
+    /// order they were made: a material that lies over another is drawn over
+    /// it. By `z`, then as declared; what is in an item over it, but for a `z`
+    /// under 0.
+    #[test]
+    fn regions_are_read_in_the_order_their_items_are_painted() {
+        on_the_qt_thread(|| {
+            let (directory, mut scene) = scene(
+                "solium-region-paint-order",
+                r#"
+                Rectangle { width: 10; height: 10; z: 1; Solium.region: "over" }
+                Loader { active: true; sourceComponent: Rectangle {
+                    width: 10; height: 10; Solium.region: "under"
+                    Rectangle { width: 5; height: 5; Solium.region: "inside" }
+                    Rectangle { width: 5; height: 5; z: -1; Solium.region: "behind" } } }
+                Rectangle { width: 10; height: 10; Solium.region: "between" }"#,
+            );
+            let read = scene.read_regions().expect("new");
+            drop(scene);
+            let _ = std::fs::remove_dir_all(&directory);
+            let names: Vec<_> = read.iter().map(|region| region.name.as_str()).collect();
+            assert_eq!(names, ["behind", "under", "inside", "between", "over"]);
+        });
+    }
+
     /// **A region is where its item will be drawn before the scene ever is**:
     /// the scene is laid out at its monitor's size when it is put there, not
     /// by its first draw, and one laid out anew has its regions read again.
