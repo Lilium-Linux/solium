@@ -226,6 +226,15 @@ impl Registry {
                 pending.values.insert((interface, name), None);
             }
         }
+        // A player may come up stopped, with no track, and then tell of its
+        // track alone: what it does with it is asked.
+        // `tests::bus::a_player_already_on_the_bus_is_found_read_and_followed`.
+        if pending.values.contains_key(&(PLAYER, "Metadata")) {
+            pending
+                .values
+                .entry((PLAYER, "PlaybackStatus"))
+                .or_insert(None);
+        }
         let grew = pending.values.len() + usize::from(pending.seeked.is_some()) > before;
         if queue && !grew {
             // Nothing this reader follows: nothing to read.
