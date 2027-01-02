@@ -21,8 +21,10 @@ impl Solium {
     /// there is no picture of: a window, a monitor or a workspace that is not
     /// there, a window with nothing to draw, a window kept private, and
     /// anything at all while the session is locked. One whose application is
-    /// still on its way is pictured as it is drawn, with its loading scene.
+    /// still on its way is pictured as it is drawn, with its loading scene, and
+    /// one that has closed by the last it drew, for as long as it is leaving.
     /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`,
+    /// `tests::real_client::reflow_on_close::an_orderly_exit_leaves_the_picture_the_renderer_imported`,
     /// `tests::real_client::thumbnails::nothing_is_pictured_behind_the_lock`.
     fn pictured_at(&self, subject: &Subject) -> Option<Rectangle<i32, Logical>> {
         if self.lock.is_some() {
@@ -31,7 +33,12 @@ impl Solium {
         match subject {
             Subject::Window(id) => {
                 let pane = self.panes.by_script_id(*id)?;
-                let loading = pane.has_scene() && !self.private.contains(id);
+                let private = self.private.contains(id);
+                if let Some(left) = pane.left() {
+                    let drawn = matches!(left.remains, crate::pane::Remains::Picture(_));
+                    return (drawn && !private).then_some(left.outer);
+                }
+                let loading = pane.has_scene() && !private;
                 (loading || self.may_picture(pane.id())).then(|| self.pane_outer(pane))
             }
             Subject::Monitor(name) => self

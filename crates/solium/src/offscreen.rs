@@ -763,7 +763,8 @@ pub(crate) fn xray_job(
 }
 
 /// What a thumbnail shows, at its own size (`crate::thumbnail`): a window flat
-/// with its frame and no popups, as it is captured for a warp; a monitor as it
+/// with its frame and no popups, as it is captured for a warp, or the last it
+/// drew when it has closed; a monitor as it
 /// is drawn, less the scenes that picture one and the windows kept private; or
 /// a workspace, its windows where their layout has them over its monitors'
 /// background, in view or not. At its monitor's own scale, so every scene and
@@ -782,7 +783,20 @@ pub(crate) fn thumbnail_job(
             let (id, window) = (pane.id(), pane.client().cloned());
             let scale = state.scale_of(state.pane_outer_of(id)?);
             let ready = window.filter(|window| state.client_ready(window));
+            let left = state
+                .panes
+                .get(id)
+                .is_some_and(|pane| pane.ghost() && !pane.has_scene());
             let elements = match ready {
+                _ if left => crate::render::remains_in_capture(
+                    state,
+                    renderer,
+                    id,
+                    (0, 0).into(),
+                    scale,
+                    &prepared.slots,
+                    1.0,
+                ),
                 // The loading scene still going from a window that has just
                 // arrived is over it, as it is where the window is drawn.
                 Some(window) => {

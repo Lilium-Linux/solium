@@ -2841,6 +2841,14 @@ fn an_orderly_exit_leaves_the_picture_the_renderer_imported() {
         "both surfaces, topmost first, from the textures imported before \
          the client went"
     );
+
+    // And a scene may picture it by that for as long as it is leaving, unless
+    // it is one kept private.
+    let subject = crate::thumbnail::Subject::Window(opened.pane.get());
+    let stood = left_of(&desk.state, opened.pane).outer.size;
+    assert_eq!(desk.state.pictured(&subject), Some(stood));
+    desk.state.private.insert(opened.pane.get());
+    assert_eq!(desk.state.pictured(&subject), None, "private");
 }
 
 /// **#126: the same for a client that disconnects**, which is heard
