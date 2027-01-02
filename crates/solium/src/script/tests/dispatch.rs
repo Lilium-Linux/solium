@@ -2676,3 +2676,32 @@ fn a_window_rules_mistyped_key_is_reported_with_the_rule_it_is_in() {
         ]
     );
 }
+
+/// **A lock section naming a locker is not a typo**: `command` and
+/// `native` are nil in the defaults, so `merge` finds neither there, and
+/// `config.lua` names them in `open_sections`. A misspelled one is still
+/// reported, with the key that was meant.
+#[test]
+fn a_lock_section_naming_a_locker_is_not_a_typo() {
+    for (user, wanted) in [
+        (r#"return { lock = { command = "swaylock -f" } }"#, vec![]),
+        ("return { lock = { native = false } }", vec![]),
+        (
+            r#"return { lock = { comand = "swaylock -f" } }"#,
+            vec![("lock.comand".to_owned(), Some("lock.command".to_owned()))],
+        ),
+    ] {
+        let Some((directory, scripts)) =
+            shipped_init_with_user("solium-script-test-lock-keys", user)
+        else {
+            return;
+        };
+        let reported: Vec<_> = scripts
+            .unknown_settings()
+            .into_iter()
+            .map(|setting| (setting.key, setting.meant))
+            .collect();
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(reported, wanted, "{user}");
+    }
+}
