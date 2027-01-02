@@ -461,8 +461,8 @@ mod tests {
         });
     }
 
-    /// **A still scene is not asked for its regions**: a read after a render
-    /// that changed nothing says nothing, a move of the item's parent says
+    /// **A still scene is not asked for its regions**, nor drawn: a read after
+    /// a render that changed nothing says nothing, a move of the item's parent says
     /// where it is now, and a scene with no region never reads.
     #[test]
     fn a_still_scene_is_not_asked_for_its_regions() {
@@ -474,7 +474,10 @@ mod tests {
                     Rectangle { anchors.fill: parent; Solium.region: "a" } }"#,
             );
             assert_eq!(scene.read_regions().map(|read| read.len()), Some(1));
-            assert!(scene.render().is_ok());
+            // Qt asks for one frame more while it makes a scene's first.
+            let drawn: Vec<bool> = (0..4)
+                .map(|_| scene.render().is_ok_and(|drawn| drawn.changed))
+                .collect();
             let still = scene.read_regions();
             scene.set_json("at", &crate::json::Json::Number(30.5));
             let moved = scene.read_regions();
@@ -483,6 +486,7 @@ mod tests {
             drop((scene, none));
             let _ = std::fs::remove_dir_all(&directory);
             let _ = std::fs::remove_dir_all(&other);
+            assert_eq!(drawn[2..], [false; 2], "a still scene was drawn: {drawn:?}");
             assert_eq!(still, None, "a still scene was read");
             assert_eq!(without, None, "a scene without regions was read");
             let moved = moved.expect("moved");

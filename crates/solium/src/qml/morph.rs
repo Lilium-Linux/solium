@@ -461,7 +461,11 @@ mod tests {
                 Item { x: 50; y: 25; width: 100; height: 50; Solium.region: "inner" }"#,
             );
             let read = |two: &mut Two| {
-                let _ = two.popup.render();
+                // Once for the last change, and once for what Qt asks for
+                // while it draws a texture the first time.
+                for _ in 0..2 {
+                    let _ = two.popup.render();
+                }
                 two.popup.read_regions()
             };
             let rest = two.popup.read_regions().expect("new");

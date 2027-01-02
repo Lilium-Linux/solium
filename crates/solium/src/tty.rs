@@ -3356,7 +3356,7 @@ fn asks_for_a_frame<B: smithay::backend::input::InputBackend>(event: &InputEvent
 /// real devices to do them with.
 ///
 /// Called after each input event, and once a pass of the loop for a request
-/// made with no input behind it: `sol.reload()` or `sol.quit()` from a timer,
+/// made with no input behind it: a reload or a quit from a timer,
 /// a watch or a finished run, which otherwise waited for the next key or
 /// motion. The nested loop looks once a pass too. This needs a session, and no
 /// test reaches it.

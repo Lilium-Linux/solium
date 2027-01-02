@@ -603,7 +603,7 @@ fn rule(each: &Doc) -> Result<Rule, Refused> {
 
 /// `fade`: `{ duration = <ms>, easing = "<curve>" }`, the curve `outCubic`
 /// when not given, or four numbers, a cubic bezier's control points as
-/// `sol.animate`'s `easing` takes them; `false` is none. `tests::rules_read_fade`.
+/// an animation's `easing` takes them; `false` is none. `tests::rules_read_fade`.
 pub(crate) fn read_fade(fade: &Doc) -> Result<Option<Fade>, String> {
     const SHAPE: &str = "`fade` is { duration = <ms>, easing = \"<curve>\" }, or false";
     let fields = match fade {
@@ -656,7 +656,7 @@ const EASING_SHAPE: &str = "`fade.easing` is a curve's name, such as \"outCubic\
      bezier's four numbers, such as { 0.2, 0, 0, 1 }";
 
 /// The four control-point numbers of a cubic bezier, `x1` and `x2` held
-/// within 0 to 1 as `sol.animate`'s are: outside it time would run backwards.
+/// within 0 to 1 as an animation's are: outside it time would run backwards.
 /// `tests::rules_read_fade`.
 fn read_bezier(points: &[Doc]) -> Result<solium_animation::Curve, String> {
     let numbers = points
