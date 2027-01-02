@@ -4954,6 +4954,35 @@ end)"#,
     );
 }
 
+/// **A launched window says its application while it loads**: its row's
+/// `appId` is the entry's own from the frame it opens, before its client has
+/// said anything.
+#[test]
+fn a_launched_window_says_its_application_while_it_loads() {
+    let (mut desk, _, _) = window_under_a_scene(button_over_the_window);
+    desk.state.apps = std::rc::Rc::new(vec![crate::apps::Entry {
+        id: "org.example.Thing".to_owned(),
+        name: "Thing".to_owned(),
+        untranslated_name: "Thing".to_owned(),
+        generic_name: String::new(),
+        icon: String::new(),
+        exec: "true --thing %U".to_owned(),
+        categories: Vec::new(),
+        keywords: Vec::new(),
+        terminal: false,
+        path: None,
+        source: std::path::PathBuf::from("/nonexistent/org.example.Thing.desktop"),
+    }]);
+    desk.state.spawn("true", &["--thing".to_owned()]);
+    desk.state.spawn("true", &[]);
+    let said: Vec<String> = crate::models::windows::rows(&desk.state)
+        .iter()
+        .filter(|row| row.values["state"] == crate::json::Json::Text("loading".to_owned()))
+        .map(|row| format!("{:?}", row.values["appId"]))
+        .collect();
+    assert_eq!(said, [r#"Text("org.example.Thing")"#, r#"Text("")"#]);
+}
+
 /// **An action the compositor does not know is warned of the
 /// first time only**: asked for twice, the log says so once, and
 /// both `done`s still hear `unknown-action`.

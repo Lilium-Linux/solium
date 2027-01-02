@@ -35,6 +35,10 @@ struct SoliumQmlRegion
     /* How opaque what the scene draws under a picture is, as far as the
      * `Rectangle`s the item is in say: 1 on an opaque card, 0 on none. */
     double picture_card;
+    /* Whether the item is there instead of the window it pictures. */
+    int picture_instead;
+    /* Whether it keeps its own shape and covers the item. */
+    int picture_covers;
     /* The item's own size, before any transform. */
     double width, height;
     /* Its corners where it is drawn: top-left, top-right, bottom-right,
@@ -69,11 +73,13 @@ extern "C" void solium_qml_scene_set_region_drawn(SoliumQmlScene *scene, unsigne
                                                   int drawn);
 
 /* Say whether the region's item, a `Thumbnail`, has a picture, and how large
- * what it pictures is, in logical pixels.
+ * what it pictures is and where in the scene, in logical pixels.
  * `qml::region::tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`. */
 extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigned int id,
-                                                  int shown, double width, double height);
+                                                  int shown, double x, double y, double width,
+                                                  double height);
 
+class QRectF;
 class SoliumAttached;
 struct SoliumHosting;
 class QQuickItem;
@@ -84,8 +90,7 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                         int cap);
 void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn);
 
-void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, double width,
-                          double height);
+void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, const QRectF &place);
 /* An item's corners: its `Solium.radius`, or its own `radius`. Top-left
  * first and clockwise. */
 void solium_region_radii(QQuickItem *item, double out[4]);

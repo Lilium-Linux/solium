@@ -629,6 +629,10 @@ impl Solium {
         // Before the fork, so the window is on screen and the other windows
         // have moved aside by the time the program has been asked to start.
         let pane = self.begin_loading(program, None);
+        let entry = crate::apps::launched(&self.apps, program, args).map(|entry| entry.id.clone());
+        if let Some(pane) = self.panes.get_mut(pane) {
+            pane.set_launched_as(entry);
+        }
 
         // And a token in the child's environment, naming the window we just
         // opened for it.

@@ -313,6 +313,22 @@ pub(crate) struct LaunchContext {
     pub(crate) files: Vec<String>,
 }
 
+/// Which of `entries` a program and its arguments are the launch of: the one
+/// whose own command line, with nothing to open, is exactly that.
+/// `tests::a_command_line_is_known_for_the_entry_it_launches`.
+pub(crate) fn launched<'a>(
+    entries: &'a [Entry],
+    program: &str,
+    args: &[String],
+) -> Option<&'a Entry> {
+    entries.iter().find(|entry| {
+        launch_argv(entry, &LaunchContext::default()).is_ok_and(|argv| {
+            argv.split_first()
+                .is_some_and(|(first, rest)| first == program && rest == args)
+        })
+    })
+}
+
 /// `entry`'s `Exec=` expanded into a program and its arguments, field codes
 /// resolved per the Desktop Entry Specification:
 /// `tests::field_codes_expand_name_icon_and_the_desktop_file_itself`,
@@ -626,6 +642,25 @@ mod tests {
         let e = entry("thing %f %u");
         let argv = launch_argv(&e, &LaunchContext::default()).expect("expands");
         assert_eq!(argv, vec!["thing"]);
+    }
+
+    /// **A command line is known for the entry it launches**, by all of it and
+    /// not by its program alone, which several entries may share.
+    #[test]
+    fn a_command_line_is_known_for_the_entry_it_launches() {
+        let named = |id: &str, exec: &str| Entry {
+            id: id.to_owned(),
+            ..entry(exec)
+        };
+        let entries = [named("one", "run one %U"), named("two", "run two")];
+        let of = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            launched(&entries, "run", &args).map(|entry| entry.id.as_str())
+        };
+        assert_eq!(
+            (of(&["one"]), of(&["two"]), of(&[]), of(&["two", "more"])),
+            (Some("one"), Some("two"), None, None)
+        );
     }
 
     #[test]

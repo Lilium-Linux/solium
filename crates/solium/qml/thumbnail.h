@@ -1,6 +1,7 @@
 #ifndef SOLIUM_QML_THUMBNAIL_H
 #define SOLIUM_QML_THUMBNAIL_H
 
+#include <QtCore/QRectF>
 #include <QtCore/QString>
 #include <QtGui/QColor>
 #include <QtQuick/QQuickItem>
@@ -30,6 +31,15 @@ class SoliumThumbnail : public QQuickItem
     /* What is under it where the picture is see-through, as a translucent
      * window is; the desktop under the scene when it is not given. */
     Q_PROPERTY(QColor color READ color WRITE setColor NOTIFY colorChanged)
+    /* How a picture of another shape is laid in the item: `"stretch"`, all of
+     * it, or `"cover"`, in its own shape from its top, with what is past the
+     * item left out. */
+    Q_PROPERTY(QString fit READ fit WRITE setFit NOTIFY fitChanged)
+    /* Whether the item is here instead of the window: while it is drawn, the
+     * window is drawn nowhere else and takes no press, and in the frame it is
+     * not, the window is back where it is. So a window and what a scene makes
+     * of it are one thing, and never two on the screen. Of a window only. */
+    Q_PROPERTY(bool instead READ isInstead WRITE setInstead NOTIFY insteadChanged)
     /* Whether there is a picture: false for a window that is gone or is kept
      * private, so a scene shows something else in its place. */
     Q_PROPERTY(bool shown READ isShown NOTIFY shownChanged)
@@ -37,6 +47,9 @@ class SoliumThumbnail : public QQuickItem
      * size; 0 while nothing is shown. */
     Q_PROPERTY(qreal sourceWidth READ implicitWidth NOTIFY sourceChanged)
     Q_PROPERTY(qreal sourceHeight READ implicitHeight NOTIFY sourceChanged)
+    /* Where that is, in the scene's own coordinates: an item laid out there
+     * covers it exactly. Empty while nothing is shown. */
+    Q_PROPERTY(QRectF place READ place NOTIFY sourceChanged)
 public:
     explicit SoliumThumbnail(QQuickItem *parent = nullptr);
     int windowId() const { return m_window; }
@@ -50,13 +63,21 @@ public:
     QColor color() const { return m_color; }
     void setColor(const QColor &color);
     bool isShown() const { return m_shown; }
+    QString fit() const { return m_covers ? QStringLiteral("cover") : QStringLiteral("stretch"); }
+    void setFit(const QString &fit);
+    bool covers() const { return m_covers; }
+    bool isInstead() const { return m_instead; }
+    void setInstead(bool instead);
+    QRectF place() const { return m_place; }
     /* What the compositor found, before the scene is drawn in this frame. */
-    void setShown(bool shown, qreal width, qreal height);
+    void setShown(bool shown, const QRectF &place);
 
 signals:
     void subjectChanged();
     void radiusChanged();
     void colorChanged();
+    void fitChanged();
+    void insteadChanged();
     void shownChanged();
     void sourceChanged();
 
@@ -73,7 +94,10 @@ private:
     QString m_workspace;
     qreal m_radius = 0.0;
     QColor m_color = Qt::transparent;
+    bool m_covers = false;
+    bool m_instead = false;
     bool m_shown = false;
+    QRectF m_place;
 };
 
 #endif /* SOLIUM_QML_THUMBNAIL_H */

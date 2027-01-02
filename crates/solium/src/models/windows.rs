@@ -57,12 +57,20 @@ pub(crate) fn rows(state: &Solium) -> Vec<Row> {
             } else {
                 "shown"
             };
+            // What the window calls itself, and until it can, the entry it was
+            // launched from: a dock has its place for it from the first frame.
+            // `state::tests::real_client::reflow_on_close::hosted::a_launched_window_says_its_application_while_it_loads`.
+            let app_id = if client.is_none() && info.app_id.is_empty() {
+                pane.launched_as().unwrap_or_default().to_owned()
+            } else {
+                info.app_id.clone()
+            };
             Some(Row {
                 key: info.id.to_string(),
                 values: BTreeMap::from([
                     ("id", number(info.id)),
                     ("title", Json::Text(info.title.clone())),
-                    ("appId", Json::Text(info.app_id.clone())),
+                    ("appId", Json::Text(app_id)),
                     (
                         "pid",
                         info.pid

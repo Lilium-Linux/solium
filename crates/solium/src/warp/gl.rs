@@ -413,6 +413,7 @@ uniform vec2 mask_size;
 uniform vec2 samples;
 uniform vec4 under;
 uniform vec3 card;
+uniform vec4 part;
 varying highp vec3 v_uvq;
 varying highp vec2 v_screen;
 void main() {
@@ -431,7 +432,7 @@ void main() {
         if (float(y) >= samples.y) break;
         for (int x = 0; x < 8; x++) {
             if (float(x) >= samples.x) break;
-            sum += texture2D(tex, first + vec2(float(x), float(y)) * apart);
+            sum += texture2D(tex, part.xy + (first + vec2(float(x), float(y)) * apart) * part.zw);
         }
     }
     vec4 picture = sum / (samples.x * samples.y);
@@ -456,6 +457,7 @@ pub(crate) struct PictureProgram {
     samples: ffi::types::GLint,
     under: ffi::types::GLint,
     card: ffi::types::GLint,
+    part: ffi::types::GLint,
     position: ffi::types::GLuint,
     uvq: ffi::types::GLuint,
     buffer: ffi::types::GLuint,
@@ -490,6 +492,7 @@ impl PictureProgram {
                 samples: at(c"samples"),
                 under: at(c"under"),
                 card: at(c"card"),
+                part: at(c"part"),
                 position,
                 uvq,
                 buffer,
@@ -514,7 +517,8 @@ impl PictureProgram {
         texture: ffi::types::GLuint,
         vertices: &[f32],
         (size, radii): ([f32; 2], [f32; 4]),
-        ((alpha, card), under, samples): ((f32, [f32; 3]), [f32; 4], [f32; 2]),
+        ((alpha, card), under): ((f32, [f32; 3]), [f32; 4]),
+        (samples, part): ([f32; 2], [f32; 4]),
         scissors: &[[i32; 4]],
     ) {
         // SAFETY: the caller's contract.
@@ -527,6 +531,7 @@ impl PictureProgram {
             gl.Uniform1f(self.alpha, alpha);
             gl.Uniform4f(self.under, under[0], under[1], under[2], under[3]);
             gl.Uniform3f(self.card, card[0], card[1], card[2]);
+            gl.Uniform4f(self.part, part[0], part[1], part[2], part[3]);
             bind_texture(gl, 0, texture);
             gl.Uniform1i(self.tex, 0);
             gl.Enable(ffi::BLEND);

@@ -328,6 +328,11 @@ impl Solium {
     /// output bound yet must not decide that every window is unreachable — the
     /// caller would then refuse to focus anything at all. "Not known to be off
     /// stage" is the honest reading and the safe one.
+    ///
+    /// **An item of a scene that is the window is on the stage for it**
+    /// ([`Self::stood_in_for`]): a launched window comes out of its icon, and
+    /// has the keyboard as any other that opens does.
+    /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_may_have_the_keyboard`.
     pub(super) fn on_stage(
         &self,
         pane: &Pane,
@@ -335,7 +340,12 @@ impl Solium {
         landed: Duration,
     ) -> bool {
         let slot = self.pane_outer(pane);
-        staged(slot, self.drawn_at(pane, slot, landed), screens)
+        let drawn = if self.stood_in_for(pane.id()) && !pane.minimized() {
+            Frame::real(slot)
+        } else {
+            self.drawn_at(pane, slot, landed)
+        };
+        staged(slot, drawn, screens)
     }
 
     /// Whether the selections this pane is in are putting its desk away: on a

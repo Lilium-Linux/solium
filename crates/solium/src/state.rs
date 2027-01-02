@@ -2228,7 +2228,8 @@ impl Solium {
                 anchor: present::Anchor::Own,
             });
         }
-        if self.minimized_away(pane, now) || self.is_home(pane.id()) {
+        if self.minimized_away(pane, now) || self.is_home(pane.id()) || self.stood_in_for(pane.id())
+        {
             frame.with_opacity(0.0)
         } else {
             frame

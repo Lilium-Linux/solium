@@ -17,6 +17,8 @@ fn item(id: u32, subject: Subject) -> Region {
         picture: Some(subject),
         under: [0.0; 4],
         card: 0.0,
+        instead: false,
+        covers: false,
         size: (w, h).into(),
         corners: [
             (x, y).into(),
@@ -74,7 +76,7 @@ fn pass(fixture: &mut Fixture, on: &str, items: Vec<Region>) -> (SurfaceId, Vec<
     (
         id,
         told.into_iter()
-            .map(|(item, of)| (item, of.map(|size| (size.w, size.h))))
+            .map(|(item, of)| (item, of.map(|place| (place.size.w, place.size.h))))
             .collect(),
     )
 }
@@ -260,4 +262,126 @@ fn nothing_is_pictured_behind_the_lock() {
     fixture.state.lock = None;
     let (_, told) = pass(&mut fixture, &on, items);
     assert_eq!(told.first(), Some(&(1, Some(size))));
+}
+
+/// Whether `window` is drawn where it is, and whether a press reaches it.
+fn itself(fixture: &Fixture, window: u64) -> (bool, bool) {
+    let state = &fixture.state;
+    let pane = state.panes.by_script_id(window).expect("it is here").id();
+    let outer = state.pane_outer_of(pane).expect("it is here");
+    let middle = (
+        f64::from(outer.loc.x + outer.size.w / 2),
+        f64::from(outer.loc.y + outer.size.h / 2),
+    );
+    (
+        state.drawn_id_at(pane, outer, state.clock.now()).shows(),
+        state.window_under(middle.into()).is_some(),
+    )
+}
+
+/// **A window an item is there instead of is drawn nowhere else**: in the
+/// pass its item is there the window is not drawn and takes no press, whether
+/// or not it is put away meanwhile, and a picture beside it changes nothing.
+#[test]
+fn a_window_an_item_is_there_instead_of_is_drawn_nowhere_else() {
+    fx2_fixture!(fixture, "thumbnails-instead");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let of = |instead| Region {
+        instead,
+        ..item(1, Subject::Window(window))
+    };
+    pass(&mut fixture, &on, vec![of(false)]);
+    fixture.state.stand_items_in();
+    assert_eq!(itself(&fixture, window), (true, true), "a picture of it");
+
+    pass(&mut fixture, &on, vec![of(true)]);
+    fixture.state.stand_items_in();
+    assert_eq!(itself(&fixture, window), (false, false));
+    let pane = fixture.state.panes.by_script_id(window).expect("here").id();
+    fixture.state.minimize(pane);
+    fixture.state.unminimize(pane);
+    assert_eq!(
+        itself(&fixture, window),
+        (false, false),
+        "shown again, it is still the item"
+    );
+}
+
+/// **A window an item is there instead of may have the keyboard**, as one that
+/// opens does, and not once it is put away.
+#[test]
+fn a_window_an_item_is_there_instead_of_may_have_the_keyboard() {
+    fx2_fixture!(fixture, "thumbnails-instead-keyboard");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let item = Region {
+        instead: true,
+        ..item(1, Subject::Window(window))
+    };
+    pass(&mut fixture, &on, vec![item]);
+    fixture.state.stand_items_in();
+    let pane = fixture.state.panes.by_script_id(window).expect("here").id();
+    assert!(!itself(&fixture, window).0, "the item is there instead");
+    assert!(fixture.state.pane_on_stage(pane));
+    fixture.state.minimize(pane);
+    assert!(!fixture.state.pane_on_stage(pane));
+}
+
+/// **A window is back in its place in the frame its item goes**, hidden, gone
+/// or with no picture to show, and not wherever something was still moving it.
+#[test]
+fn a_window_is_back_in_its_place_in_the_frame_its_item_goes() {
+    fx2_fixture!(fixture, "thumbnails-instead-back");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let of = |opacity| Region {
+        instead: true,
+        opacity,
+        ..item(1, Subject::Window(window))
+    };
+    for left in [vec![of(0.0)], Vec::new()] {
+        pass(&mut fixture, &on, vec![of(1.0)]);
+        fixture.state.stand_items_in();
+        assert_eq!(itself(&fixture, window), (false, false));
+        let pane = fixture.state.panes.by_script_id(window).expect("here");
+        let real = fixture.state.pane_outer(pane);
+        let mut aside = crate::present::Frame::real(real);
+        aside.rect.loc.x += 300.0;
+        crate::present::from(
+            pane,
+            real,
+            aside,
+            fixture.state.clock.now(),
+            std::time::Duration::from_secs(1),
+            crate::present::Curve::default(),
+            None,
+        );
+        pass(&mut fixture, &on, left);
+        fixture.state.stand_items_in();
+        assert_eq!(itself(&fixture, window), (true, true));
+        let pane = fixture.state.panes.by_script_id(window).expect("here");
+        assert!(!crate::present::playing(pane, fixture.state.clock.now()));
+    }
+}
+
+/// **A thumbnail hears where its window is, in its own scene.**
+#[test]
+fn a_thumbnail_hears_where_its_window_is() {
+    fx2_fixture!(fixture, "thumbnails-place");
+    let on = monitor_of(&fixture);
+    let (window, _) = drawn_window(&mut fixture);
+    let (id, _) = pass(&mut fixture, &on, vec![item(1, Subject::Window(window))]);
+    let pane = fixture.state.panes.by_script_id(window).expect("here");
+    let outer = fixture.state.pane_outer(pane);
+    let screen = fixture.state.space.outputs().next().cloned();
+    let corner = screen
+        .and_then(|output| fixture.state.space.output_geometry(&output))
+        .expect("a monitor")
+        .loc;
+    let held = fixture.state.regions.of(id, &on);
+    assert_eq!(
+        held[0].pictured,
+        Some(Rectangle::new(outer.loc - corner, outer.size))
+    );
 }

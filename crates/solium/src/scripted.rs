@@ -800,7 +800,7 @@ impl Surface {
         &mut self,
         monitor: &str,
         item: u32,
-        of: Option<Size<i32, Logical>>,
+        of: Option<Rectangle<i32, Logical>>,
     ) {
         #[cfg(test)]
         if let Some(stand) = self.stand.as_mut() {
@@ -1042,7 +1042,7 @@ pub(crate) struct Stand {
     /// What its items were told of what is drawn behind them, in order.
     pub(crate) told: Vec<(u32, bool)>,
     /// What its `Thumbnail`s were told that they picture, in order.
-    pub(crate) shown: Vec<(u32, Option<Size<i32, Logical>>)>,
+    pub(crate) shown: Vec<(u32, Option<Rectangle<i32, Logical>>)>,
     /// Whether it is a `DropArea` all over, and every drag it was told.
     pub(crate) takes_drop: bool,
     pub(crate) drags: Vec<(

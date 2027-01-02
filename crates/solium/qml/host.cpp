@@ -3213,10 +3213,11 @@ extern "C" void solium_qml_scene_set_region_drawn(SoliumQmlScene *scene, unsigne
 }
 
 extern "C" void solium_qml_scene_set_region_shown(SoliumQmlScene *scene, unsigned int id,
-                                                  int shown, double width, double height)
+                                                  int shown, double x, double y,
+                                                  double width, double height)
 {
     if (scene != nullptr && scene->hosting != nullptr) {
-        solium_regions_shown(scene->hosting, id, shown != 0, width, height);
+        solium_regions_shown(scene->hosting, id, shown != 0, QRectF(x, y, width, height));
     }
 }
 

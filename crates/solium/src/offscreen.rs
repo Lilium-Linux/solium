@@ -779,16 +779,41 @@ pub(crate) fn thumbnail_job(
     let (elements, size, scale) = match subject {
         Subject::Window(id) => {
             let pane = state.panes.by_script_id(*id)?;
-            let (id, window) = (pane.id(), pane.client()?.clone());
+            let (id, window) = (pane.id(), pane.client().cloned());
             let scale = state.scale_of(state.pane_outer_of(id)?);
-            let elements = crate::render::flat_window_elements_at(
-                state,
-                renderer,
-                &window,
-                scale,
-                (0, 0).into(),
-                &prepared.slots,
-            );
+            let ready = window.filter(|window| state.client_ready(window));
+            let elements = match ready {
+                // The loading scene still going from a window that has just
+                // arrived is over it, as it is where the window is drawn.
+                Some(window) => {
+                    let mut elements = crate::render::scene_in_capture(
+                        state,
+                        renderer,
+                        id,
+                        (of, (0, 0).into()),
+                        scale,
+                        1.0,
+                    );
+                    elements.extend(crate::render::flat_window_elements_at(
+                        state,
+                        renderer,
+                        &window,
+                        scale,
+                        (0, 0).into(),
+                        &prepared.slots,
+                    ));
+                    elements
+                }
+                None => crate::render::standing_elements(
+                    state,
+                    renderer,
+                    id,
+                    (0, 0).into(),
+                    scale,
+                    &prepared.slots,
+                    1.0,
+                ),
+            };
             (elements, pixels(of, scale), scale)
         }
         Subject::Monitor(name) => {

@@ -338,6 +338,8 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                 region.picture_color[2] = under.blueF() * under.alphaF();
                 region.picture_color[3] = under.alphaF();
                 region.picture_card = card_under(item);
+                region.picture_instead = thumbnail->isInstead() ? 1 : 0;
+                region.picture_covers = thumbnail->covers() ? 1 : 0;
             }
             radii_of(each, item, region.radii);
             solium_morph_region(item, &region, region.radii);
@@ -357,13 +359,12 @@ void solium_regions_drawn(SoliumHosting *hosting, unsigned int id, bool drawn)
     }
 }
 
-void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, double width,
-                          double height)
+void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, const QRectF &place)
 {
     for (SoliumAttached *each : std::as_const(hosting->regions)) {
         if (each->regionId() == id) {
             if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
-                thumbnail->setShown(shown, width, height);
+                thumbnail->setShown(shown, place);
             }
             return;
         }

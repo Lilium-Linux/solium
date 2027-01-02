@@ -526,6 +526,8 @@ pub(crate) struct Pane {
     /// back is a swap rather than a build (#226). Only `Decorations` writes
     /// it, and it leaves with the pane as `frame` does.
     spare: Option<Box<crate::decoration::Decoration>>,
+    /// The installed application launched into it ([`Self::launched_as`]).
+    launched_as: Option<String>,
     /// The style this window's frame is in whatever every other window's is:
     /// `window-decoration(id, name)` (#234). `None` follows the rest. Kept
     /// through a fullscreen, which has no frame, and a reload.
@@ -798,6 +800,7 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            launched_as: None,
             own_style: None,
             handover: None,
             closing_at: None,
@@ -852,6 +855,7 @@ impl Pane {
             frame: Frame::Pending,
             frame_values: crate::decoration::Values::default(),
             spare: None,
+            launched_as: None,
             own_style: None,
             handover: None,
             closing_at: None,
@@ -1923,6 +1927,17 @@ impl Pane {
     /// How long this pane has been waiting for its application.
     pub(crate) fn waited(&self, now: Duration) -> Duration {
         now.saturating_sub(self.opened)
+    }
+
+    /// The installed application it was launched as, by its entry's id: known
+    /// from the launch on, where a client says what it is only as it maps.
+    pub(crate) fn launched_as(&self) -> Option<&str> {
+        self.launched_as.as_deref()
+    }
+
+    /// Say which installed application was launched into it.
+    pub(crate) fn set_launched_as(&mut self, entry: Option<String>) {
+        self.launched_as = entry;
     }
 
     /// What to call it, before a client has an opinion.

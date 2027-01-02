@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Point, Rectangle};
 
 use super::Solium;
 use crate::effect::host::Problem;
@@ -27,9 +27,9 @@ pub(crate) struct Held {
     problem: Option<Problem>,
     /// Whether its item was last told that something is drawn behind it.
     told: bool,
-    /// How large its item was last told that what it pictures is
+    /// Where its item was last told that what it pictures is, in its scene
     /// (`state/thumbnails.rs`).
-    pub(crate) pictured: Option<Size<i32, Logical>>,
+    pub(crate) pictured: Option<Rectangle<i32, Logical>>,
 }
 
 impl Held {
@@ -49,6 +49,9 @@ pub(crate) struct Regions {
     /// item is given another effect, so what the one before it drew is never
     /// taken for the new one's.
     generation: u32,
+    /// The windows an item is drawn instead of, as of this pass
+    /// (`state/thumbnails.rs`).
+    pub(super) instead: Vec<u64>,
 }
 
 impl Regions {
@@ -80,7 +83,7 @@ impl Regions {
         id: SurfaceId,
         monitor: &str,
         item: u32,
-        of: Option<Size<i32, Logical>>,
+        of: Option<Rectangle<i32, Logical>>,
     ) {
         if let Some(each) = self.held.get_mut(&(id, monitor.to_owned())) {
             for held in each.iter_mut().filter(|held| held.region.id == item) {

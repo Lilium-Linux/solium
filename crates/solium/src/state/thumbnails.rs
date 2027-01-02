@@ -11,28 +11,34 @@ use crate::thumbnail::{Shower, Subject};
 
 impl Solium {
     /// How large what `subject` names is, in logical pixels; `None` for one
+    /// there is no picture of ([`Self::pictured_at`]).
+    pub(crate) fn pictured(&self, subject: &Subject) -> Option<Size<i32, Logical>> {
+        self.pictured_at(subject).map(|place| place.size)
+    }
+
+    /// Where what `subject` names is, in global logical pixels; `None` for one
     /// there is no picture of: a window, a monitor or a workspace that is not
-    /// there, a window with nothing drawn yet, a window kept private, and
-    /// anything at all while the session is locked.
+    /// there, a window with nothing to draw, a window kept private, and
+    /// anything at all while the session is locked. One whose application is
+    /// still on its way is pictured as it is drawn, with its loading scene.
     /// `tests::real_client::thumbnails::a_private_window_is_in_no_thumbnail`,
     /// `tests::real_client::thumbnails::nothing_is_pictured_behind_the_lock`.
-    pub(crate) fn pictured(&self, subject: &Subject) -> Option<Size<i32, Logical>> {
+    fn pictured_at(&self, subject: &Subject) -> Option<Rectangle<i32, Logical>> {
         if self.lock.is_some() {
             return None;
         }
         match subject {
             Subject::Window(id) => {
                 let pane = self.panes.by_script_id(*id)?;
-                self.may_picture(pane.id())
-                    .then(|| self.pane_outer(pane).size)
+                let loading = pane.has_scene() && !self.private.contains(id);
+                (loading || self.may_picture(pane.id())).then(|| self.pane_outer(pane))
             }
             Subject::Monitor(name) => self
                 .space
                 .outputs()
                 .find(|output| output.name() == *name)
-                .and_then(|output| self.space.output_geometry(output))
-                .map(|screen| screen.size),
-            Subject::Workspace(id) => self.workspace_spans(id).map(|spans| spans.size),
+                .and_then(|output| self.space.output_geometry(output)),
+            Subject::Workspace(id) => self.workspace_spans(id),
         }
     }
 
@@ -161,7 +167,17 @@ impl Solium {
             let Some(subject) = &held.region.picture else {
                 continue;
             };
-            let of = can.then(|| self.pictured(subject)).flatten();
+            let scene = self
+                .space
+                .outputs()
+                .find(|output| output.name() == *monitor)
+                .and_then(|output| crate::render::surface_drawn_at(self, *id, output))
+                .map(|(area, _)| area.loc)
+                .unwrap_or_default();
+            let of = can
+                .then(|| self.pictured_at(subject))
+                .flatten()
+                .map(|place| Rectangle::new(place.loc - scene, place.size));
             if of != held.pictured {
                 told.push((*id, monitor.clone(), held.region.id, of));
             }
@@ -176,5 +192,58 @@ impl Solium {
             }
         }
         self.read_regions();
+    }
+
+    /// Settle which windows an item is drawn instead of this pass: those of
+    /// every `Thumbnail { instead: true }` that has its picture and is not
+    /// hidden. Once its scene is laid out for the frame and before anything of
+    /// the frame is, so the window goes in the frame the item comes and is
+    /// back in the frame it goes, with no moment of both or of neither.
+    ///
+    /// A window that is back is where it is: what was still moving it home
+    /// was played where nobody saw it.
+    /// `tests::real_client::thumbnails::a_window_an_item_is_there_instead_of_is_drawn_nowhere_else`,
+    /// `tests::real_client::thumbnails::a_window_is_back_in_its_place_in_the_frame_its_item_goes`.
+    pub(crate) fn stand_items_in(&mut self) {
+        let mut instead: Vec<u64> = Vec::new();
+        if self.lock.is_none() {
+            for (_, held) in self.regions.all() {
+                if let Some(Subject::Window(id)) = held.region.picture
+                    && held.region.instead
+                    && held.pictured.is_some()
+                    && held.region.opacity > 0.0
+                    && !instead.contains(&id)
+                {
+                    instead.push(id);
+                }
+            }
+        }
+        // Nothing else moves it meanwhile: what a configuration plays as it is
+        // put away or shown again would be drawn for nobody.
+        for id in &instead {
+            if let Some(pane) = self.panes.by_script_id(*id)
+                && (pane.minimized() || !crate::present::presented(pane))
+            {
+                crate::present::release(pane);
+            }
+        }
+        if instead == self.regions.instead {
+            return;
+        }
+        let was = std::mem::replace(&mut self.regions.instead, instead);
+        for id in was {
+            if let Some(pane) = self.panes.by_script_id(id)
+                && !self.stood_in_for(pane.id())
+                && !crate::present::presented(pane)
+            {
+                crate::present::release(pane);
+            }
+        }
+        self.redraw = true;
+    }
+
+    /// Whether an item of a scene is drawn instead of `pane`.
+    pub(crate) fn stood_in_for(&self, pane: PaneId) -> bool {
+        self.regions.instead.contains(&pane.get())
     }
 }

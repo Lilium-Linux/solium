@@ -508,7 +508,7 @@ impl ShellSurface {
     }
 
     /// Tell a `Thumbnail` how large what it pictures is, or that it has none.
-    pub(crate) fn set_region_shown(&mut self, item: u32, of: Option<Size<i32, Logical>>) {
+    pub(crate) fn set_region_shown(&mut self, item: u32, of: Option<Rectangle<i32, Logical>>) {
         self.scene.set_region_shown(item, of);
     }
 

@@ -20,6 +20,8 @@ fn region(id: u32, name: &str, material: Option<&str>, revision: u64) -> Region 
         picture: None,
         under: [0.0; 4],
         card: 0.0,
+        instead: false,
+        covers: false,
         size: (w, h).into(),
         corners: [
             (x, y).into(),

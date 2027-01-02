@@ -192,10 +192,34 @@ void SoliumThumbnail::setColor(const QColor &color)
     }
 }
 
-void SoliumThumbnail::setShown(bool shown, qreal width, qreal height)
+void SoliumThumbnail::setFit(const QString &fit)
 {
-    if (width != implicitWidth() || height != implicitHeight()) {
-        setImplicitSize(width, height);
+    const bool covers = fit == QLatin1String("cover");
+    if (covers != m_covers) {
+        m_covers = covers;
+        if (SoliumAttached *own = attached(this)) {
+            own->readAgain();
+        }
+        emit fitChanged();
+    }
+}
+
+void SoliumThumbnail::setInstead(bool instead)
+{
+    if (instead != m_instead) {
+        m_instead = instead;
+        if (SoliumAttached *own = attached(this)) {
+            own->readAgain();
+        }
+        emit insteadChanged();
+    }
+}
+
+void SoliumThumbnail::setShown(bool shown, const QRectF &place)
+{
+    if (place != m_place) {
+        m_place = place;
+        setImplicitSize(place.width(), place.height());
         emit sourceChanged();
     }
     if (shown != m_shown) {

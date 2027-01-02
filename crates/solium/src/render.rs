@@ -1862,6 +1862,7 @@ pub(crate) fn frame_tick(state: &mut Solium) -> std::time::Duration {
     // `state::tests::real_client::regions::a_material_is_drawn_behind_its_item`.
     state.settle_popouts();
     state.read_regions();
+    state.stand_items_in();
     now
 }
 
@@ -2077,6 +2078,7 @@ impl Phases for Gpu<'_> {
             let can = state.programs.picture(self.renderer).is_some();
             state.tell_thumbnails(can);
         }
+        state.stand_items_in();
         slots
     }
 
@@ -7833,7 +7835,7 @@ pub(crate) fn picture_elements(
                 drawn_as,
                 capture,
                 (mesh, shape, clip),
-                (share, region.under),
+                (share, region.under, region.covers),
                 program,
             )
             .map(Element::Picture),

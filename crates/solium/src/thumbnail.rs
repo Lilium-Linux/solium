@@ -196,6 +196,30 @@ pub(crate) fn samples(from: f64, over: f64) -> f32 {
     (from / over.max(1.0) / 2.0).ceil().clamp(1.0, 8.0) as f32
 }
 
+/// The part of a picture of `from` that an item of `over` shows when the
+/// picture keeps its own shape and covers the item: its corner and its size,
+/// as shares of the picture. From the top, where a window has its header, and
+/// of the middle across.
+/// `tests::a_picture_that_covers_its_item_keeps_its_shape`.
+#[expect(clippy::cast_possible_truncation, reason = "shares, given to GL")]
+pub(crate) fn covering(from: (f64, f64), over: (f64, f64)) -> [f32; 4] {
+    let wide = from.0 * over.1;
+    let tall = from.1 * over.0;
+    if wide <= 0.0 || tall <= 0.0 {
+        return WHOLE;
+    }
+    let (across, down) = ((tall / wide).min(1.0), (wide / tall).min(1.0));
+    [
+        ((1.0 - across) / 2.0) as f32,
+        0.0,
+        across as f32,
+        down as f32,
+    ]
+}
+
+/// All of a picture.
+pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
 /// One item's picture in a frame: the capture through the item's mesh, cut to
 /// its rounded shape.
 #[derive(Clone, Debug)]
@@ -208,6 +232,7 @@ pub(crate) struct Picture {
     share: Share,
     under: [f32; 4],
     samples: [f32; 2],
+    part: [f32; 4],
     program: PictureProgram,
     bounds: Rectangle<i32, Physical>,
 }
@@ -220,7 +245,7 @@ impl Picture {
         id: Id,
         capture: &Capture<Target<GlesTexture>>,
         (mesh, shape, clip): (Mesh, Shape, Option<Rectangle<i32, Physical>>),
-        (share, under): (Share, [f32; 4]),
+        (share, under, covers): (Share, [f32; 4], bool),
         program: PictureProgram,
     ) -> Option<Self> {
         use std::hash::{Hash as _, Hasher as _};
@@ -237,17 +262,24 @@ impl Picture {
             .chain(&shape.radii)
             .chain(&share.numbers())
             .chain(&under)
+            .chain(&[f32::from(u8::from(covers))])
         {
             value.to_bits().hash(&mut hasher);
         }
         let size = texture.size();
+        let (from, over) = (
+            (f64::from(size.w), f64::from(size.h)),
+            (f64::from(shape.size[0]), f64::from(shape.size[1])),
+        );
+        let part = if covers { covering(from, over) } else { WHOLE };
         Some(Self {
             id,
             commit: crate::effect::element::looked(capture.commit(), hasher.finish()),
             samples: [
-                samples(f64::from(size.w), f64::from(shape.size[0])),
-                samples(f64::from(size.h), f64::from(shape.size[1])),
+                samples(from.0 * f64::from(part[2]), over.0),
+                samples(from.1 * f64::from(part[3]), over.1),
             ],
+            part,
             texture,
             mesh,
             shape,
@@ -323,11 +355,8 @@ impl RenderElement<GlesRenderer> for Picture {
                     self.texture.tex_id(),
                     vertices,
                     (self.shape.size, self.shape.radii),
-                    (
-                        (self.share.weight, self.share.card),
-                        self.under,
-                        self.samples,
-                    ),
+                    ((self.share.weight, self.share.card), self.under),
+                    (self.samples, self.part),
                     &scissors,
                 );
             }
@@ -342,7 +371,7 @@ impl RenderElement<GlesRenderer> for Picture {
 
 #[cfg(test)]
 mod tests {
-    use super::{Share, Subject, Thumbnails, samples, weight};
+    use super::{Share, Subject, Thumbnails, WHOLE, covering, samples, weight};
     use crate::pool::Pool;
 
     #[test]
@@ -382,6 +411,23 @@ mod tests {
             assert!(now >= last, "a fade never turns back: {now} after {last}");
             last = now;
         }
+    }
+
+    /// **A picture that covers its item keeps its shape**: it loses its
+    /// sides in an item that is narrower than it, and its foot in one that is
+    /// wider, and nothing in one of its own shape.
+    #[test]
+    fn a_picture_that_covers_its_item_keeps_its_shape() {
+        assert_eq!(covering((1600.0, 800.0), (400.0, 200.0)), WHOLE);
+        assert_eq!(
+            covering((1600.0, 800.0), (50.0, 50.0)),
+            [0.25, 0.0, 0.5, 1.0]
+        );
+        assert_eq!(
+            covering((800.0, 800.0), (400.0, 100.0)),
+            [0.0, 0.0, 1.0, 0.25]
+        );
+        assert_eq!(covering((800.0, 800.0), (0.0, 100.0)), WHOLE);
     }
 
     /// **Nothing of the desktop shows round a picture on an opaque card**:

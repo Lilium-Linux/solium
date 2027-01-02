@@ -18,11 +18,15 @@ impl Solium {
     /// present on it plays out (`present::playing`), so a configuration's
     /// genie finishes before the window goes, and while a configuration shows
     /// it anyway (`Pane::shown_minimized`) -- but never while it is being
-    /// closed, where the close's own fade would draw it back.
+    /// closed, where the close's own fade would draw it back. Nor is one put
+    /// away while an item of a scene is drawn instead of it
+    /// (`Self::stood_in_for`): it is on the screen, as that item, with the
+    /// effects it has.
     /// `tests::real_client::reflow_on_close::minimize::a_minimized_window_is_drawn_until_its_present_lands`.
     pub(crate) fn minimized_away(&self, pane: &Pane, now: Duration) -> bool {
         pane.minimized()
             && !self.flies(pane.id())
+            && !self.stood_in_for(pane.id())
             && (pane.leaving() || !(present::playing(pane, now) || pane.shown_minimized()))
     }
 

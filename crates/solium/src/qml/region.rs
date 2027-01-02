@@ -29,6 +29,8 @@ mod ffi {
             scene: *mut super::super::ffi::Scene,
             id: c_uint,
             shown: c_int,
+            x: f64,
+            y: f64,
             width: f64,
             height: f64,
         );
@@ -46,6 +48,8 @@ struct Raw {
     picture: *const c_char,
     picture_color: [f64; 4],
     picture_card: f64,
+    picture_instead: c_int,
+    picture_covers: c_int,
     width: f64,
     height: f64,
     corners: [f64; 8],
@@ -65,6 +69,8 @@ impl Raw {
         picture: std::ptr::null(),
         picture_color: [0.0; 4],
         picture_card: 0.0,
+        picture_instead: 0,
+        picture_covers: 0,
         width: 0.0,
         height: 0.0,
         corners: [0.0; 8],
@@ -100,6 +106,11 @@ pub(crate) struct Region {
     pub(crate) under: [f32; 4],
     /// How opaque the card is that its picture is on, its opacity with it.
     pub(crate) card: f64,
+    /// Whether it is there instead of the window it pictures: that window is
+    /// drawn nowhere else meanwhile.
+    pub(crate) instead: bool,
+    /// Whether its picture keeps its own shape and covers it.
+    pub(crate) covers: bool,
     /// The item's own size, before any transform.
     pub(crate) size: Size<f64, Logical>,
     /// Where its corners are drawn: top-left, top-right, bottom-right and
@@ -196,6 +207,8 @@ impl From<&Raw> for Region {
             picture: crate::thumbnail::Subject::read(&text(raw.picture)),
             under: raw.picture_color.map(colour),
             card: raw.picture_card,
+            instead: raw.picture_instead != 0,
+            covers: raw.picture_covers != 0,
             size: (raw.width, raw.height).into(),
             corners: [
                 (ax, ay).into(),
@@ -253,21 +266,23 @@ impl Scene {
         Some(raw.iter().take(held).map(Region::from).collect())
     }
 
-    /// Tell a `Thumbnail` how large what it pictures is, or that it has no
-    /// picture.
+    /// Tell a `Thumbnail` how large what it pictures is and where in the
+    /// scene, or that it has no picture.
     /// `tests::a_thumbnail_is_a_hole_in_its_scene_while_it_is_shown`.
     #[expect(unsafe_code, reason = "calling into the Qt host")]
-    pub(crate) fn set_region_shown(&mut self, id: u32, of: Option<Size<i32, Logical>>) {
+    pub(crate) fn set_region_shown(&mut self, id: u32, of: Option<Rectangle<i32, Logical>>) {
         super::hosted::touched();
-        let size = of.unwrap_or_default();
+        let place = of.unwrap_or_default();
         // SAFETY: the scene lives as long as `self`.
         unsafe {
             ffi::solium_qml_scene_set_region_shown(
                 self.scene,
                 id,
                 c_int::from(of.is_some()),
-                f64::from(size.w),
-                f64::from(size.h),
+                f64::from(place.loc.x),
+                f64::from(place.loc.y),
+                f64::from(place.size.w),
+                f64::from(place.size.h),
             );
         }
     }
@@ -626,7 +641,8 @@ mod tests {
                     Thumbnail { id: picture; window: 12; radius: 20
                         width: 200; height: 100; opacity: half ? 0.5 : 1
                         Rectangle { visible: over; x: 90; y: 40; width: 20; height: 20; color: "#00ff00" } } }
-                property string told: picture.shown + " " + picture.sourceWidth + "x" + picture.implicitHeight"##,
+                property string told: picture.shown + " " + picture.sourceWidth + "x" + picture.implicitHeight
+                    + " " + picture.place.x + "," + picture.place.y"##,
             );
             // The four bytes of a pixel, blue first.
             let pixel = |scene: &mut crate::qml::Scene, x: usize, y: usize| {
@@ -639,7 +655,13 @@ mod tests {
             let whole = pixel(&mut scene, 100, 50);
             let before = scene.get_string_for_test("told");
             let id = read[0].id;
-            scene.set_region_shown(id, Some((1600, 800).into()));
+            scene.set_region_shown(
+                id,
+                Some(smithay::utils::Rectangle::new(
+                    (40, -30).into(),
+                    (1600, 800).into(),
+                )),
+            );
             crate::qml::tick(now() + std::time::Duration::from_millis(16));
             let hole = pixel(&mut scene, 100, 50);
             let corner = pixel(&mut scene, 1, 1);
@@ -662,9 +684,9 @@ mod tests {
                 Some(crate::thumbnail::Subject::Window(12)),
                 "{read:?}"
             );
-            assert_eq!(before, "false 0x0");
+            assert_eq!(before, "false 0x0 0,0");
             assert_eq!(whole, red, "nothing is taken out with no picture");
-            assert_eq!(told, "true 1600x800");
+            assert_eq!(told, "true 1600x800 40,-30");
             assert_eq!(hole, vec![0; 4]);
             assert_eq!(corner, red, "outside its rounded corner");
             assert_eq!(beside, red);
