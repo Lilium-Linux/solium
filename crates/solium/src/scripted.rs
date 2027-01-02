@@ -812,6 +812,20 @@ impl Surface {
         }
     }
 
+    /// Tell a `Thumbnail` of one instance where the picture it looks for was
+    /// found.
+    /// `state::tests::real_client::thumbnails::a_picture_looked_for_is_found_in_its_window`.
+    pub(crate) fn set_region_found(&mut self, monitor: &str, item: u32, squares: &[[f64; 3]]) {
+        #[cfg(test)]
+        if let Some(stand) = self.stand.as_mut() {
+            stand.found.push((item, squares.to_vec()));
+            return;
+        }
+        if let Some(instance) = self.instances.get_mut(monitor) {
+            instance.set_region_found(item, squares);
+        }
+    }
+
     /// Tell an item of one instance whether something is drawn behind it.
     /// `state::tests::real_client::regions::an_item_hears_that_its_material_is_drawn_and_that_it_is_not`.
     pub(crate) fn set_region_drawn(&mut self, monitor: &str, item: u32, drawn: bool) {
@@ -1043,6 +1057,8 @@ pub(crate) struct Stand {
     pub(crate) told: Vec<(u32, bool)>,
     /// What its `Thumbnail`s were told that they picture, in order.
     pub(crate) shown: Vec<(u32, Option<Rectangle<i32, Logical>>)>,
+    /// Where its `Thumbnail`s were told that what they look for is, in order.
+    pub(crate) found: Vec<(u32, Vec<[f64; 3]>)>,
     /// Whether it is a `DropArea` all over, and every drag it was told.
     pub(crate) takes_drop: bool,
     pub(crate) drags: Vec<(
@@ -1071,6 +1087,7 @@ impl Stand {
             regions: Vec::new(),
             told: Vec::new(),
             shown: Vec::new(),
+            found: Vec::new(),
             takes_drop: false,
             drags: Vec::new(),
             popouts: Vec::new(),

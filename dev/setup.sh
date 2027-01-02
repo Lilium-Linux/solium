@@ -106,6 +106,9 @@ if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists Qt6Gui; then
     if [[ ! -f "$qt_include_dir/QtGui/$qt_base_version/QtGui/private/qpointingdevice_p.h" ]]; then
         absent+=("QtBase $qt_base_version private development headers")
     fi
+    if [[ ! -f "$qt_include_dir/QtQuick/$qt_base_version/QtQuick/private/qquickpixmap_p.h" ]]; then
+        absent+=("QtDeclarative $qt_base_version private development headers")
+    fi
 fi
 
 gate="dev/gate.sh"

@@ -512,6 +512,11 @@ impl ShellSurface {
         self.scene.set_region_shown(item, of);
     }
 
+    /// Tell a `Thumbnail` where the picture it looks for was found.
+    pub(crate) fn set_region_found(&mut self, item: u32, squares: &[[f64; 3]]) {
+        self.scene.set_region_found(item, squares);
+    }
+
     /// How high it is drawn over the others of its monitor, and its place on
     /// the monitor; kept for the scene a reload builds.
     /// `qml::morph::tests::a_thing_lands_where_its_scene_begins`.

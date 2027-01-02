@@ -2337,11 +2337,15 @@ impl Phases for Gpu<'_> {
 
     fn thumbnails(&mut self, slots: &mut Slots) {
         let (state, renderer) = (&mut *self.state, &mut *self.renderer);
-        let showing = if state.regions.is_empty() {
+        state.look(renderer);
+        let mut showing = if state.regions.is_empty() {
             Vec::new()
         } else {
             state.thumbnails_shown()
         };
+        // What is looked through is captured for it, shown or not.
+        let looking = state.due_to_look();
+        showing.extend(looking.iter().cloned());
         // Every pass of a desktop with no thumbnail.
         if showing.is_empty() && state.thumbnails.is_empty() {
             return;
@@ -2371,6 +2375,7 @@ impl Phases for Gpu<'_> {
         }
         *slots = prepared.slots;
         let _ = crate::offscreen::draw(state, renderer, jobs);
+        state.look_through(renderer, &looking);
     }
 
     fn warps(&mut self, slots: &Slots) {
@@ -7830,12 +7835,17 @@ pub(crate) fn picture_elements(
         let surface = f64::from(surface_alpha * alpha);
         let share =
             crate::thumbnail::Share::of((region.own_opacity, inherited, surface), region.card);
+        let showing = crate::thumbnail::Showing::of(
+            region.part,
+            held.pictured.map(|of| of.size).unwrap_or_default(),
+            region.covers,
+        );
         into.extend(
             Picture::new(
                 drawn_as,
                 capture,
                 (mesh, shape, clip),
-                (share, region.under, region.covers),
+                (share, region.under, showing),
                 program,
             )
             .map(Element::Picture),

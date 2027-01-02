@@ -2,9 +2,16 @@
 #define SOLIUM_QML_THUMBNAIL_H
 
 #include <QtCore/QRectF>
+#include <QtCore/QByteArray>
 #include <QtCore/QString>
+#include <QtCore/QUrl>
+#include <QtCore/QVariantList>
 #include <QtGui/QColor>
 #include <QtQuick/QQuickItem>
+
+#include <memory>
+
+class QQuickPixmap;
 
 /* `Thumbnail { window; monitor; workspace; radius }`: a window, a monitor or
  * a workspace, live, at the item's size.
@@ -35,6 +42,19 @@ class SoliumThumbnail : public QQuickItem
      * it, or `"cover"`, in its own shape from its top, with what is past the
      * item left out. */
     Q_PROPERTY(QString fit READ fit WRITE setFit NOTIFY fitChanged)
+    /* The part of it the item shows, in the logical pixels of what it pictures;
+     * all of it when empty. So an item can be a window seen closer, or what is
+     * left of one as it closes round a thing that is in it. */
+    Q_PROPERTY(QRectF source READ source WRITE setSource NOTIFY partChanged)
+    /* A picture to look for in the window: a cover in the window of what plays
+     * it, an icon in a page. `found` is where it is, in the window's logical
+     * pixels, the most alike first, and empty while it is not there. It is
+     * looked for beside the frames and never in one, so it is there some
+     * frames after it was asked for; again when the window has drawn, at most
+     * every `findEvery` milliseconds, and less often while it is not found. */
+    Q_PROPERTY(QUrl find READ find WRITE setFind NOTIFY findChanged)
+    Q_PROPERTY(int findEvery READ findEvery WRITE setFindEvery NOTIFY findChanged)
+    Q_PROPERTY(QVariantList found READ found NOTIFY foundChanged)
     /* Whether the item is here instead of the window: while it is drawn, the
      * window is drawn nowhere else and takes no press, and in the frame it is
      * not, the window is back where it is. So a window and what a scene makes
@@ -52,6 +72,7 @@ class SoliumThumbnail : public QQuickItem
     Q_PROPERTY(QRectF place READ place NOTIFY sourceChanged)
 public:
     explicit SoliumThumbnail(QQuickItem *parent = nullptr);
+    ~SoliumThumbnail() override;
     int windowId() const { return m_window; }
     void setWindowId(int window);
     QString monitor() const { return m_monitor; }
@@ -68,6 +89,18 @@ public:
     bool covers() const { return m_covers; }
     bool isInstead() const { return m_instead; }
     void setInstead(bool instead);
+    QRectF source() const { return m_source; }
+    void setSource(const QRectF &source);
+    QUrl find() const { return m_find; }
+    void setFind(const QUrl &find);
+    int findEvery() const { return m_find_every; }
+    void setFindEvery(int every);
+    QVariantList found() const { return m_found; }
+    void setFound(const QVariantList &found);
+    /* The picture looked for, as 32 by 32 pixels of red, green and blue, and
+     * how many times it has changed; empty while there is none. */
+    const QByteArray &sought() const { return m_sought; }
+    unsigned long long soughtRevision() const { return m_sought_revision; }
     QRectF place() const { return m_place; }
     /* What the compositor found, before the scene is drawn in this frame. */
     void setShown(bool shown, const QRectF &place);
@@ -77,6 +110,9 @@ signals:
     void radiusChanged();
     void colorChanged();
     void fitChanged();
+    void partChanged();
+    void findChanged();
+    void foundChanged();
     void insteadChanged();
     void shownChanged();
     void sourceChanged();
@@ -89,6 +125,17 @@ protected:
 
 private:
     void say();
+    void again();
+    void load();
+    Q_SLOT void loaded();
+    void seek(const QByteArray &sought);
+    QRectF m_source;
+    QUrl m_find;
+    int m_find_every = 1000;
+    QVariantList m_found;
+    QByteArray m_sought;
+    unsigned long long m_sought_revision = 0;
+    std::unique_ptr<QQuickPixmap> m_picture;
     int m_window = 0;
     QString m_monitor;
     QString m_workspace;

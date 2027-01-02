@@ -15,7 +15,7 @@ use smithay::{
         gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture, ffi},
         utils::{CommitCounter, OpaqueRegions},
     },
-    utils::{Buffer, Physical, Rectangle, Scale},
+    utils::{Buffer, Logical, Physical, Rectangle, Scale, Size},
 };
 
 use crate::{
@@ -217,6 +217,49 @@ pub(crate) fn covering(from: (f64, f64), over: (f64, f64)) -> [f32; 4] {
     ]
 }
 
+/// How much of a picture an item shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Showing {
+    Whole,
+    /// As much as [`covering`] says.
+    Covering,
+    /// Its corner and its size, as shares of the picture.
+    Part([f32; 4]),
+}
+
+impl Showing {
+    /// `part` of something of `of`, both in its logical pixels.
+    /// `tests::an_item_shows_the_part_of_its_window_it_is_given`.
+    #[expect(clippy::cast_possible_truncation, reason = "shares, given to GL")]
+    pub(crate) fn of(
+        part: Option<Rectangle<f64, Logical>>,
+        of: Size<i32, Logical>,
+        covers: bool,
+    ) -> Self {
+        match part {
+            Some(part) if of.w > 0 && of.h > 0 => {
+                let (w, h) = (f64::from(of.w), f64::from(of.h));
+                Self::Part([
+                    (part.loc.x / w) as f32,
+                    (part.loc.y / h) as f32,
+                    (part.size.w / w) as f32,
+                    (part.size.h / h) as f32,
+                ])
+            }
+            _ if covers => Self::Covering,
+            _ => Self::Whole,
+        }
+    }
+
+    fn numbers(self) -> [f32; 5] {
+        match self {
+            Self::Whole => [0.0; 5],
+            Self::Covering => [1.0, 0.0, 0.0, 0.0, 0.0],
+            Self::Part([x, y, w, h]) => [2.0, x, y, w, h],
+        }
+    }
+}
+
 /// All of a picture.
 pub(crate) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
@@ -245,7 +288,7 @@ impl Picture {
         id: Id,
         capture: &Capture<Target<GlesTexture>>,
         (mesh, shape, clip): (Mesh, Shape, Option<Rectangle<i32, Physical>>),
-        (share, under, covers): (Share, [f32; 4], bool),
+        (share, under, showing): (Share, [f32; 4], Showing),
         program: PictureProgram,
     ) -> Option<Self> {
         use std::hash::{Hash as _, Hasher as _};
@@ -262,7 +305,7 @@ impl Picture {
             .chain(&shape.radii)
             .chain(&share.numbers())
             .chain(&under)
-            .chain(&[f32::from(u8::from(covers))])
+            .chain(&showing.numbers())
         {
             value.to_bits().hash(&mut hasher);
         }
@@ -271,7 +314,11 @@ impl Picture {
             (f64::from(size.w), f64::from(size.h)),
             (f64::from(shape.size[0]), f64::from(shape.size[1])),
         );
-        let part = if covers { covering(from, over) } else { WHOLE };
+        let part = match showing {
+            Showing::Whole => WHOLE,
+            Showing::Covering => covering(from, over),
+            Showing::Part(part) => part,
+        };
         Some(Self {
             id,
             commit: crate::effect::element::looked(capture.commit(), hasher.finish()),
@@ -476,5 +523,22 @@ mod tests {
         );
         held.keep(&[], &mut pool);
         assert!(held.is_empty());
+    }
+
+    /// **An item shows the part of its window it is given**, and one given
+    /// none shows all of it or as much as covers it.
+    #[test]
+    fn an_item_shows_the_part_of_its_window_it_is_given() {
+        use super::Showing;
+        let part = smithay::utils::Rectangle::new((40.0, 300.0).into(), (200.0, 100.0).into());
+        assert_eq!(
+            Showing::of(Some(part), (800, 400).into(), true),
+            Showing::Part([0.05, 0.75, 0.25, 0.25])
+        );
+        assert_eq!(
+            Showing::of(None, (800, 400).into(), true),
+            Showing::Covering
+        );
+        assert_eq!(Showing::of(None, (800, 400).into(), false), Showing::Whole);
     }
 }

@@ -120,7 +120,11 @@ bool has_gradient(const QQuickItem *rectangle)
  * `qml::region::tests::a_thumbnail_knows_how_opaque_the_card_it_is_on_is`. */
 double card_under(const QQuickItem *item)
 {
-    const QRectF own(0.0, 0.0, item->width(), item->height());
+    /* Less a hair: one laid out by division to lie on the whole of its card
+     * comes out a rounding larger than it. */
+    constexpr double hair = 0.01;
+    const QRectF own = QRectF(0.0, 0.0, item->width(), item->height())
+                           .adjusted(hair, hair, -hair, -hair);
     double through = 1.0;
     for (const QQuickItem *each = item->parentItem(); each != nullptr; each = each->parentItem()) {
         if (!each->inherits("QQuickRectangle")
@@ -340,6 +344,14 @@ int solium_regions_read(SoliumHosting *hosting, QList<QByteArray> &names, Solium
                 region.picture_card = card_under(item);
                 region.picture_instead = thumbnail->isInstead() ? 1 : 0;
                 region.picture_covers = thumbnail->covers() ? 1 : 0;
+                thumbnail->source().getRect(&region.picture_part[0], &region.picture_part[1],
+                                            &region.picture_part[2], &region.picture_part[3]);
+                if (!thumbnail->sought().isEmpty()) {
+                    region.picture_sought =
+                        reinterpret_cast<const unsigned char *>(thumbnail->sought().constData());
+                }
+                region.picture_sought_revision = thumbnail->soughtRevision();
+                region.picture_sought_every = thumbnail->findEvery();
             }
             radii_of(each, item, region.radii);
             solium_morph_region(item, &region, region.radii);
@@ -365,6 +377,24 @@ void solium_regions_shown(SoliumHosting *hosting, unsigned int id, bool shown, c
         if (each->regionId() == id) {
             if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
                 thumbnail->setShown(shown, place);
+            }
+            return;
+        }
+    }
+}
+
+void solium_regions_found(SoliumHosting *hosting, unsigned int id, const double *squares,
+                          int count)
+{
+    QVariantList found;
+    for (int each = 0; each < count; ++each) {
+        const double *square = squares + 3 * each;
+        found.append(QRectF(square[0], square[1], square[2], square[2]));
+    }
+    for (SoliumAttached *each : std::as_const(hosting->regions)) {
+        if (each->regionId() == id) {
+            if (auto *thumbnail = qobject_cast<SoliumThumbnail *>(each->regionItem())) {
+                thumbnail->setFound(found);
             }
             return;
         }

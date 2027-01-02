@@ -8,10 +8,14 @@
 #include <QtGui/QOpenGLContext>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
+#include <QtGui/QImage>
+#include <QtQml/QQmlContext>
+#include <QtQml/QQmlEngine>
 #include <QtQml/qqml.h>
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGRenderNode>
 #include <QtQuick/QSGRendererInterface>
+#include <QtQuick/private/qquickpixmap_p.h>
 
 #include <algorithm>
 #include <cmath>
@@ -122,6 +126,113 @@ SoliumAttached *attached(QObject *item)
 SoliumThumbnail::SoliumThumbnail(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
+}
+
+SoliumThumbnail::~SoliumThumbnail() = default;
+
+/* Nothing of the scene is drawn again for what the compositor draws by, so its
+ * regions are asked to be read. */
+void SoliumThumbnail::again()
+{
+    if (SoliumAttached *own = attached(this)) {
+        own->readAgain();
+    }
+}
+
+void SoliumThumbnail::setSource(const QRectF &source)
+{
+    if (source != m_source) {
+        m_source = source;
+        again();
+        emit partChanged();
+    }
+}
+
+void SoliumThumbnail::setFind(const QUrl &find)
+{
+    if (find != m_find) {
+        m_find = find;
+        load();
+        emit findChanged();
+    }
+}
+
+void SoliumThumbnail::setFindEvery(int every)
+{
+    if (every != m_find_every) {
+        m_find_every = every;
+        again();
+        emit findChanged();
+    }
+}
+
+void SoliumThumbnail::setFound(const QVariantList &found)
+{
+    if (found != m_found) {
+        m_found = found;
+        emit foundChanged();
+    }
+}
+
+/* Loaded as an `Image` loads it, whatever it is: a file, a picture of a
+ * provider's, one over the network. */
+void SoliumThumbnail::load()
+{
+    if (!isComponentComplete()) {
+        return;
+    }
+    m_picture.reset();
+    if (m_find.isEmpty()) {
+        seek(QByteArray());
+        return;
+    }
+    QQmlEngine *engine = qmlEngine(this);
+    if (engine == nullptr) {
+        return;
+    }
+    m_picture = std::make_unique<QQuickPixmap>();
+    m_picture->load(engine, qmlContext(this)->resolvedUrl(m_find),
+                    QQuickPixmap::Asynchronous | QQuickPixmap::Cache);
+    if (m_picture->isLoading()) {
+        m_picture->connectFinished(this, SLOT(loaded()));
+    } else {
+        loaded();
+    }
+}
+
+/* The middle square of it, which is what is left of one that is shown in a
+ * square, made small: it is looked for by its colours and not by its detail. */
+void SoliumThumbnail::loaded()
+{
+    QByteArray sought;
+    const QImage image = m_picture && m_picture->isReady() ? m_picture->image() : QImage();
+    m_picture.reset();
+    if (!image.isNull()) {
+        constexpr int side = 32;
+        const int least = std::min(image.width(), image.height());
+        const QImage small =
+            image.copy((image.width() - least) / 2, (image.height() - least) / 2, least, least)
+                .scaled(side, side, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                .convertToFormat(QImage::Format_RGB888);
+        sought.reserve(side * side * 3);
+        for (int y = 0; y < side; ++y) {
+            sought.append(reinterpret_cast<const char *>(small.constScanLine(y)), side * 3);
+        }
+    }
+    seek(sought);
+}
+
+void SoliumThumbnail::seek(const QByteArray &sought)
+{
+    if (sought == m_sought) {
+        return;
+    }
+    m_sought = sought;
+    ++m_sought_revision;
+    if (sought.isEmpty()) {
+        setFound(QVariantList());
+    }
+    again();
 }
 
 /* Tell the scene's regions what this one is a picture of (`region.h`). */
@@ -238,6 +349,7 @@ void SoliumThumbnail::componentComplete()
         connect(own, &SoliumAttached::radiusChanged, this, &QQuickItem::update);
     }
     say();
+    load();
 }
 
 void SoliumThumbnail::itemChange(ItemChange change, const ItemChangeData &data)
